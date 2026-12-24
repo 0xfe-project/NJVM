@@ -171,7 +171,7 @@ impl X86_64Backend<'_> {
                 !self.core.is_fp_reg(*reg),
                 "x86_64 declares no preserved FP lanes"
             );
-            if let Ok(mapped) = map_reg(*reg) {
+            if let Ok(mapped) = abi::map_reg_with_config(*reg, self.core.compiled.backend()) {
                 saves.push(mapped);
             }
         }
@@ -960,7 +960,7 @@ impl<'a> X86_64Backend<'a> {
     #[inline]
     pub(super) fn map_gp_reg(&self, reg: MachineReg) -> Result<X86Reg, WasmError> {
         crate::arch::common::helpers::validate_gp_reg(self, reg)?;
-        map_reg(reg)
+        abi::map_reg_with_config(reg, self.core.compiled.backend())
     }
 
     pub(super) fn map_fp_reg(&self, reg: MachineReg) -> Result<u32, WasmError> {

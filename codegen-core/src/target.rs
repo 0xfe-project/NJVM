@@ -216,7 +216,10 @@ impl TargetSpec {
     #[inline]
     pub const fn backend_config(&self) -> BackendConfig {
         match self.arch {
-            TargetArch::X86_64 => crate::arch::x86_64::abi::compile_backend_config(),
+            TargetArch::X86_64 => match self.exec_mode {
+                ExecMode::Native64 => crate::arch::x86_64::abi::compile_native_backend_config(),
+                ExecMode::WasmSandbox { .. } => crate::arch::x86_64::abi::compile_backend_config(),
+            },
             TargetArch::AArch64 => crate::arch::arm64::abi::compile_backend_config(),
             TargetArch::Riscv64 => crate::arch::riscv64::abi::compile_backend_config(),
         }

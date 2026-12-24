@@ -191,7 +191,7 @@ impl X86_64Backend<'_> {
     fn live_c_clobbered_lanes(
         &self,
     ) -> Result<(collections::Vec<X86Reg>, collections::Vec<u32>), WasmError> {
-        let config = abi::compile_backend_config();
+        let config = self.core.compiled.backend();
         let position = self
             .core
             .current_block
@@ -209,7 +209,7 @@ impl X86_64Backend<'_> {
         let mut gp = collections::Vec::new();
         for index in 0..u16::from(config.gp_dynamic_budget) {
             let reg = MachineReg(MACHINE_FIXED_REG_COUNT + index);
-            let mapped = abi::map_reg(reg)?;
+            let mapped = abi::map_reg_with_config(reg, config)?;
             if !CALLEE_SAVED_GP.contains(&mapped) && live(reg) {
                 gp.push(mapped);
             }

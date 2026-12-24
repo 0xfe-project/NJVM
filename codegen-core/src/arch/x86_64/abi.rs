@@ -121,9 +121,28 @@ pub(super) const W2W_FP_RET0: u32 = REG_PLAN.fp_scratch[0];
 
 const SCALAR_CALL_SCRATCH_SLOTS: u16 = 3;
 
+/// Native64 GP dynamic bank: RBX (Wasm ctx) and R12 (Wasm mem0_base) are unused
+/// as fixed registers in Native64 and are already saved/restored in the SysV
+/// native prologue/epilogue, so regalloc2 can allocate them as preserved lanes.
+const NATIVE_GP_DYNAMIC: &[X86Reg] = &[
+    X86Reg::RSI,
+    X86Reg::RDI,
+    X86Reg::R8,
+    X86Reg::R9,
+    X86Reg::R10,
+    X86Reg::RCX,
+    X86Reg::R14,
+    X86Reg::R15,
+    X86Reg::R13,
+    X86Reg::RBX,
+    X86Reg::R12,
+    X86Reg::R11,
+];
+
 // Lane-class widths over `REG_PLAN.gp_dynamic`, in positional order.
 const GP_VOLATILE_DYNAMIC: u8 = 6;
 const GP_PRESERVED_DYNAMIC: u8 = 3;
+const NATIVE_GP_PRESERVED_DYNAMIC: u8 = 5;
 const GP_INTERNAL_SCRATCH: u8 = 1;
 const GP_ARG_LANES: u8 = 4;
 const FP_ARG_LANES: u8 = 4;
@@ -133,6 +152,31 @@ const _: () = assert!(
         == REG_PLAN.gp_dynamic.len(),
     "x86_64 GP volatility counts must match gp_dynamic"
 );
+const _: () = assert!(
+    GP_VOLATILE_DYNAMIC as usize
+        + NATIVE_GP_PRESERVED_DYNAMIC as usize
+        + GP_INTERNAL_SCRATCH as usize
+        == NATIVE_GP_DYNAMIC.len(),
+    "x86_64 Native64 GP volatility counts must match NATIVE_GP_DYNAMIC"
+);
+
+#[inline]
+pub(crate) const fn compile_native_backend_config() -> BackendConfig {
+    BackendConfig::with_volatility(
+        REG_PLAN.gp_unit_bytes,
+        GP_VOLATILE_DYNAMIC,
+        NATIVE_GP_PRESERVED_DYNAMIC,
+        GP_INTERNAL_SCRATCH,
+        REG_PLAN.fp_dynamic.len() as u8,
+        0,
+        GP_ARG_LANES,
+        FP_ARG_LANES,
+        true,
+        SCALAR_CALL_SCRATCH_SLOTS,
+    )
+    .with_preserved_lane_save_overhead(5)
+    .with_gp32_zero_extending_defs()
+}
 
 #[inline]
 pub(crate) const fn compile_backend_config() -> BackendConfig {
@@ -175,7 +219,7 @@ pub(super) const FP_MACHINE_REG_COUNT: usize = REG_PLAN.fp_dynamic.len();
 
 #[inline]
 pub(super) const fn max_gp_mapped_regs() -> usize {
-    MACHINE_FIXED_REG_COUNT as usize + REG_PLAN.gp_dynamic.len()
+    MACHINE_FIXED_REG_COUNT as usize + NATIVE_GP_DYNAMIC.len()
 }
 
 #[inline]
@@ -217,7 +261,7 @@ pub(super) fn mem0_size_addr() -> (X86Reg, i32) {
 }
 
 #[inline]
-pub(super) fn map_reg(reg: MachineReg) -> Result<X86Reg, WasmError> {
+pub(super) fn map_reg_with_config(reg: MachineReg, config: BackendConfig) -> Result<X86Reg, WasmError> {
     if reg == MACHINE_MEM0_SIZE_REG {
         return Err(WasmError::internal(
             "x86_64 keeps memory 0's size in the runtime context, not a register",
@@ -226,10 +270,19 @@ pub(super) fn map_reg(reg: MachineReg) -> Result<X86Reg, WasmError> {
     if reg.0 < MACHINE_FIXED_REG_COUNT {
         return Ok(map_fixed_reg(reg));
     }
-    let config = compile_backend_config();
+    let bank = if usize::from(config.gp_dynamic_budget) == NATIVE_GP_DYNAMIC.len() {
+        NATIVE_GP_DYNAMIC
+    } else {
+        REG_PLAN.gp_dynamic
+    };
     gp_dynamic_index(reg, config)
-        .and_then(|index| REG_PLAN.gp_dynamic.get(index).copied())
+        .and_then(|index| bank.get(index).copied())
         .ok_or_else(|| WasmError::invalid("x86_64 has no GP mapping for machine reg"))
+}
+
+#[inline]
+pub(super) fn map_reg(reg: MachineReg) -> Result<X86Reg, WasmError> {
+    map_reg_with_config(reg, compile_backend_config())
 }
 
 #[inline]
