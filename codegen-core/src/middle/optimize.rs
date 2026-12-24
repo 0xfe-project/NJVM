@@ -101,6 +101,7 @@ fn optimize_program_inner(
         }
         if schedule.supports(crate::Pass::Licm) {
             changed |= super::ssa_passes::licm(program);
+            changed |= super::ssa_passes::strength_reduce_iv_pointers(program);
         }
         changed |= super::ssa_passes::dce(program);
         changed |= super::ssa_passes::eliminate_dead_block_params(program);
@@ -699,6 +700,8 @@ fn can_accept_const_operand(kind: &PrimitiveOpKind) -> bool {
             | P::I64Rotr
             | P::NativePtrAdd
             | P::NativePtrSub
+            | P::NativeIntToPtr
+            | P::NativePtrToInt
             | P::F32Add
             | P::F32Sub
             | P::F32Mul

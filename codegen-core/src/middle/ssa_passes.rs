@@ -479,6 +479,10 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
 
     for block in &mut program.blocks {
         let mut remove = vec![false; block.ops.len()];
+        // Track block-local NativeIntToPtr / NativePtrToInt definitions to cancel round-trips:
+        // NativePtrToInt(NativeIntToPtr(x)) => x and NativeIntToPtr(NativePtrToInt(x)) => x.
+        let mut int_to_ptr_src: Vec<Option<SsaValue>> = vec![None; nv];
+        let mut ptr_to_int_src: Vec<Option<SsaValue>> = vec![None; nv];
         for (idx, inst) in block.ops.iter_mut().enumerate() {
             rewrite_operand(&mut inst.args[0], &aliases);
             rewrite_operand(&mut inst.args[1], &aliases);
@@ -501,6 +505,34 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
 
             use PrimitiveOpKind as P;
             let forwarded: Option<SsaValue> = match kind {
+                P::NativePtrToInt => {
+                    if let Some(v) = lhs.as_value() {
+                        if let Some(orig_int) = int_to_ptr_src.get(v.0 as usize).copied().flatten() {
+                            Some(orig_int)
+                        } else {
+                            if let Some(slot) = ptr_to_int_src.get_mut(inst.result.0 as usize) {
+                                *slot = Some(v);
+                            }
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                P::NativeIntToPtr => {
+                    if let Some(v) = lhs.as_value() {
+                        if let Some(orig_ptr) = ptr_to_int_src.get(v.0 as usize).copied().flatten() {
+                            Some(orig_ptr)
+                        } else {
+                            if let Some(slot) = int_to_ptr_src.get_mut(inst.result.0 as usize) {
+                                *slot = Some(v);
+                            }
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
                 P::I32Add | P::I32Or | P::I32Xor => {
                     if c_rhs.is_some_and(|c| c as u32 == 0) {
                         lhs.as_value()
@@ -814,7 +846,9 @@ pub(crate) fn dce(program: &mut SsaProgram) -> bool {
                 let Some(kind) = program.primitive_pool.get(pool_idx as usize) else {
                     continue;
                 };
-                if !is_strictly_pure_scalar(kind)
+                if !(is_strictly_pure_scalar(kind)
+                    || is_licm_hoistable(kind)
+                    || matches!(kind, PrimitiveOpKind::NativeFrameAddr { .. }))
                     || !Effect::for_primitive(kind).can_eliminate(AliasClass::Unknown)
                 {
                     continue;
@@ -1394,6 +1428,134 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             }
         }
 
+        // Reassociate NativePtrAdd(NativePtrAdd(inv1, var), inv2) (or commuted)
+        // inside the loop so NativePtrAdd(inv1, inv2) becomes loop-invariant
+        // and can be hoisted by the loop below (e.g. b[k][j] in matmul).
+        {
+            let mut pure_const_in_loop = vec![false; nv];
+            for (bi, &in_loop) in body.iter().enumerate() {
+                if !in_loop { continue; }
+                for inst in &program.blocks[bi].ops {
+                    if inst.result.is_none() { continue; }
+                    if let Some(pidx) = inst.op.as_primitive_idx() {
+                        if let Some(kind) = program.primitive_pool.get(pidx as usize) {
+                            if matches!(
+                                kind,
+                                PrimitiveOpKind::NativeExternGlobalAddr { .. }
+                                    | PrimitiveOpKind::NativeIntToPtr
+                            ) && inst.args.iter().all(|a| a.as_value().is_none()) {
+                                pure_const_in_loop[inst.result.0 as usize] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let is_inv_val = |def_in: &[bool], inv_s: &[InvState], pure_c: &[bool], v: SsaValue| -> bool {
+                if !def_in.get(v.0 as usize).copied().unwrap_or(true) {
+                    true
+                } else if pure_c.get(v.0 as usize).copied().unwrap_or(false) {
+                    true
+                } else {
+                    matches!(
+                        inv_s.get(v.0 as usize).copied().unwrap_or(InvState::Bottom),
+                        InvState::Val(_)
+                    )
+                }
+            };
+            let is_add64_op = |op: SsaOp, pool: &[PrimitiveOpKind]| -> bool {
+                op.as_primitive_idx()
+                    .and_then(|i| pool.get(i as usize))
+                    .is_some_and(|k| matches!(k, PrimitiveOpKind::NativePtrAdd | PrimitiveOpKind::I64Add))
+            };
+            let mut ptr_add_defs: Vec<Option<(usize, SsaOp, SsaOperand, SsaOperand)>> = vec![None; nv];
+            let mut use_counts = vec![0u32; nv];
+            for bi in 0..n {
+                for inst in &program.blocks[bi].ops {
+                    for arg in &inst.args {
+                        if let Some(v) = arg.as_value() {
+                            if let Some(c) = use_counts.get_mut(v.0 as usize) {
+                                *c = c.saturating_add(1);
+                            }
+                        }
+                    }
+                    if body[bi] && is_add64_op(inst.op, &program.primitive_pool) && inst.result.is_some() {
+                        if let Some(slot) = ptr_add_defs.get_mut(inst.result.0 as usize) {
+                            *slot = Some((bi, inst.op, inst.args[0], inst.args[1]));
+                        }
+                    }
+                }
+                visit_term_edges(&program.blocks[bi].terminator, &mut |e| {
+                    for b in &e.bindings {
+                        if let Some(c) = use_counts.get_mut(b.value.0 as usize) {
+                            *c = c.saturating_add(1);
+                        }
+                    }
+                });
+            }
+            for bi in 0..n {
+                if !body[bi] {
+                    continue;
+                }
+                let mut new_ops = Vec::with_capacity(program.blocks[bi].ops.len());
+                let old_ops = core::mem::take(&mut program.blocks[bi].ops);
+                for mut inst in old_ops {
+                    if is_add64_op(inst.op, &program.primitive_pool) && inst.result.is_some() {
+                        let candidates = [
+                            (inst.args[0], inst.args[1]),
+                            (inst.args[1], inst.args[0]),
+                        ];
+                        for (outer_var_op, outer_inv_op) in candidates {
+                            let outer_is_inv = outer_inv_op
+                                .as_value()
+                                .map_or(true, |v| is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v));
+                            if !outer_is_inv {
+                                continue;
+                            }
+                            let Some(inner_v) = outer_var_op.as_value() else { continue };
+                            if use_counts.get(inner_v.0 as usize).copied().unwrap_or(2) != 1 {
+                                continue;
+                            }
+                            let Some((inner_bi, inner_op, a, b)) = ptr_add_defs.get(inner_v.0 as usize).copied().flatten() else {
+                                continue;
+                            };
+                            if inner_bi != bi || inner_op != inst.op {
+                                continue;
+                            }
+                            let a_inv = a.as_value().map_or(true, |v| is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v));
+                            let b_inv = b.as_value().map_or(true, |v| is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v));
+                            let inner_pair = if a_inv && !b_inv {
+                                Some((a, b))
+                            } else if b_inv && !a_inv {
+                                Some((b, a))
+                            } else {
+                                None
+                            };
+                            if let Some((inv1, var_op)) = inner_pair {
+                                let res_ty = program.value_types[inst.result.0 as usize];
+                                let inv_sum = SsaValue(program.value_types.len() as u32);
+                                program.value_types.push(res_ty);
+                                def_in_loop.push(true);
+                                inv_state.push(InvState::Bottom);
+                                pure_const_in_loop.push(false);
+                                new_ops.push(SsaInst::primitive(
+                                    inst.op.as_primitive_idx().unwrap(),
+                                    inv_sum,
+                                    [inv1, outer_inv_op],
+                                    0,
+                                ));
+                                inst.args = [SsaOperand::value(inv_sum), var_op];
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                    new_ops.push(inst);
+                }
+                program.blocks[bi].ops = new_ops;
+            }
+        }
+        let nv = program.value_types.len();
+
         let mut hoisted: Vec<(SsaInst, Vec<SsaValue>)> = Vec::new();
         let mut orig_to_pre: Vec<Option<SsaValue>> = vec![None; nv];
         let needs_param_threading = !program.blocks[header].params.is_empty();
@@ -1592,6 +1754,451 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             }
         }
         changed = true;
+    }
+
+    changed
+}
+
+/// Pass 4b: Proven-no-wrap Induction Variable Pointer Strength Reduction.
+///
+/// For natural loops with a constant-bounded I32 induction variable
+/// (iv = init; while (iv < bound) { ... iv += step; } with init >= 0, step > 0),
+/// replaces NativePtrAdd(inv_base, I64ExtendI32{S,U}(I32Shl(iv, shift))) when
+/// (bound << shift) <= i32::MAX with a derived pointer induction variable
+/// initialized in the preheader and stepped by step << shift on the latch.
+pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
+    let n = program.blocks.len();
+    if n < 2 || program.value_types.is_empty() {
+        return false;
+    }
+    let (preds, dom) = compute_dominators(program);
+
+    let mut loops: Vec<(usize, usize, Vec<bool>)> = Vec::new();
+    for (tail, block) in program.blocks.iter().enumerate() {
+        visit_term_edges(&block.terminator, &mut |edge| {
+            let header = edge.target.as_usize();
+            if header < n && dominates(&dom, header, tail) {
+                if let Some((_, existing_tail, _)) = loops.iter_mut().find(|(h, _, _)| *h == header) {
+                    *existing_tail = usize::MAX;
+                    return;
+                }
+                let mut body = vec![false; n];
+                body[header] = true;
+                let mut work = Vec::new();
+                if !body[tail] {
+                    body[tail] = true;
+                    work.push(tail);
+                }
+                while let Some(curr) = work.pop() {
+                    for &p in &preds[curr] {
+                        if !body[p] {
+                            body[p] = true;
+                            work.push(p);
+                        }
+                    }
+                }
+                loops.push((header, tail, body));
+            }
+        });
+    }
+    loops.retain(|(_, tail, _)| *tail != usize::MAX);
+    if loops.is_empty() {
+        return false;
+    }
+
+    let mut i32_consts: Vec<Option<i32>> = vec![None; program.value_types.len()];
+    for block in &program.blocks {
+        for inst in &block.ops {
+            if inst.result.is_some() {
+                if let Some(pidx) = inst.op.as_primitive_idx() {
+                    if let Some(PrimitiveOpKind::I32Const { value }) = program.primitive_pool.get(pidx as usize) {
+                        i32_consts[inst.result.0 as usize] = Some(*value as i32);
+                    }
+                }
+            }
+        }
+    }
+    let decode_i32_const = |opnd: SsaOperand, const_pool: &[u64], i32_c: &[Option<i32>]| -> Option<i32> {
+        match opnd.decode() {
+            DecodedOperand::Const(ci) => Some(const_pool[ci as usize] as u32 as i32),
+            DecodedOperand::Value(v) => i32_c.get(v.0 as usize).copied().flatten(),
+            DecodedOperand::None => None,
+        }
+    };
+
+    let Ok(ptr_add_idx) = program.intern_primitive(PrimitiveOpKind::NativePtrAdd) else {
+        return false;
+    };
+
+    let mut changed = false;
+
+    for (header, latch, body) in loops {
+        let reducible = body.iter().enumerate().all(|(bi, &in_loop)| {
+            !in_loop || bi == header || preds[bi].iter().all(|&p| body[p])
+        });
+        if !reducible || program.blocks[header].params.is_empty() {
+            continue;
+        }
+        let outside: Vec<usize> = preds[header].iter().copied().filter(|&p| !body[p]).collect();
+        if outside.len() != 1 {
+            continue;
+        }
+        let preheader = outside[0];
+        let pre_edge_ok = matches!(
+            &program.blocks[preheader].terminator,
+            SsaTerminator::Goto(e) if e.target.as_usize() == header
+        );
+        if !pre_edge_ok {
+            continue;
+        }
+
+        let nv = program.value_types.len();
+        let mut def_in_loop = vec![false; nv];
+        for (bi, &in_loop) in body.iter().enumerate() {
+            if !in_loop { continue; }
+            for &p in &program.blocks[bi].params {
+                if let Some(s) = def_in_loop.get_mut(p.0 as usize) { *s = true; }
+            }
+            for inst in &program.blocks[bi].ops {
+                if inst.result.is_some() {
+                    if let Some(s) = def_in_loop.get_mut(inst.result.0 as usize) { *s = true; }
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Inv { Top, Val(SsaValue), Bot }
+        let meet = |a: Inv, b: Inv| match (a, b) {
+            (Inv::Top, x) | (x, Inv::Top) => x,
+            (Inv::Val(x), Inv::Val(y)) if x == y => Inv::Val(x),
+            _ => Inv::Bot,
+        };
+        let mut inv_state = vec![Inv::Bot; nv];
+        for (bi, &in_loop) in body.iter().enumerate() {
+            if in_loop {
+                for &p in &program.blocks[bi].params {
+                    inv_state[p.0 as usize] = Inv::Top;
+                }
+            }
+        }
+        loop {
+            let mut upd = false;
+            for (bi, &in_loop) in body.iter().enumerate() {
+                if !in_loop { continue; }
+                for &p in &program.blocks[bi].params {
+                    let mut acc = Inv::Top;
+                    for &pred in &preds[bi] {
+                        visit_term_edges(&program.blocks[pred].terminator, &mut |edge| {
+                            if edge.target.as_usize() != bi { return; }
+                            for b in &edge.bindings {
+                                if b.param != p { continue; }
+                                let inc = if !def_in_loop.get(b.value.0 as usize).copied().unwrap_or(true) {
+                                    Inv::Val(b.value)
+                                } else {
+                                    inv_state.get(b.value.0 as usize).copied().unwrap_or(Inv::Bot)
+                                };
+                                acc = meet(acc, inc);
+                            }
+                        });
+                    }
+                    if inv_state[p.0 as usize] != acc {
+                        inv_state[p.0 as usize] = acc;
+                        upd = true;
+                    }
+                }
+            }
+            if !upd { break; }
+        }
+
+        let mut carries_header_param: Vec<Option<SsaValue>> = vec![None; nv];
+        for &hp in &program.blocks[header].params {
+            carries_header_param[hp.0 as usize] = Some(hp);
+        }
+        loop {
+            let mut upd = false;
+            for (bi, &in_loop) in body.iter().enumerate() {
+                if !in_loop || bi == header { continue; }
+                for &p in &program.blocks[bi].params {
+                    let mut src_hp: Option<Option<SsaValue>> = None;
+                    for &pred in &preds[bi] {
+                        visit_term_edges(&program.blocks[pred].terminator, &mut |edge| {
+                            if edge.target.as_usize() != bi { return; }
+                            for b in &edge.bindings {
+                                if b.param != p { continue; }
+                                let c = carries_header_param.get(b.value.0 as usize).copied().flatten();
+                                src_hp = match src_hp {
+                                    None => Some(c),
+                                    Some(prev) if prev == c => Some(prev),
+                                    Some(_) => Some(None),
+                                };
+                            }
+                        });
+                    }
+                    if let Some(Some(hp)) = src_hp {
+                        if carries_header_param[p.0 as usize] != Some(hp) {
+                            carries_header_param[p.0 as usize] = Some(hp);
+                            upd = true;
+                        }
+                    }
+                }
+            }
+            if !upd { break; }
+        }
+
+        let mut iv_candidates: Vec<(SsaValue, i32, i32, i32)> = Vec::new();
+        for &hp in &program.blocks[header].params {
+            if program.value_types[hp.0 as usize] != crate::middle::ssa_ir::core::Type::I32 {
+                continue;
+            }
+            let mut init_val = None;
+            if let SsaTerminator::Goto(ref e) = program.blocks[preheader].terminator {
+                for b in &e.bindings {
+                    if b.param == hp {
+                        init_val = decode_i32_const(SsaOperand::value(b.value), &program.const_pool, &i32_consts);
+                    }
+                }
+            }
+            let Some(init) = init_val else { continue };
+            if init < 0 { continue; }
+
+            let mut back_val = None;
+            visit_term_edges(&program.blocks[latch].terminator, &mut |e| {
+                if e.target.as_usize() == header {
+                    for b in &e.bindings {
+                        if b.param == hp {
+                            back_val = Some(b.value);
+                        }
+                    }
+                }
+            });
+            let Some(bv) = back_val else { continue };
+            let mut step_val = None;
+            for inst in &program.blocks[latch].ops {
+                if inst.result != bv { continue; }
+                let Some(pidx) = inst.op.as_primitive_idx() else { continue };
+                if !matches!(program.primitive_pool.get(pidx as usize), Some(PrimitiveOpKind::I32Add)) {
+                    continue;
+                }
+                let pairs = [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
+                for (a, b) in pairs {
+                    if let Some(av) = a.as_value() {
+                        if carries_header_param.get(av.0 as usize).copied().flatten() == Some(hp) {
+                            if let Some(st) = decode_i32_const(b, &program.const_pool, &i32_consts) {
+                                if st > 0 {
+                                    step_val = Some(st);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(step) = step_val else { continue };
+
+            let mut max_bound = None;
+            for check_blk in [header, latch] {
+                if let SsaTerminator::Branch { cond, then_edge, else_edge } = &program.blocks[check_blk].terminator {
+                    let then_in = body.get(then_edge.target.as_usize()).copied().unwrap_or(false);
+                    let else_in = body.get(else_edge.target.as_usize()).copied().unwrap_or(false);
+                    if then_in == else_in { continue; }
+                    for inst in &program.blocks[check_blk].ops {
+                        if inst.result != *cond { continue; }
+                        let Some(pidx) = inst.op.as_primitive_idx() else { continue };
+                        let Some(kind) = program.primitive_pool.get(pidx as usize) else { continue };
+                        let lhs_is_iv = inst.args[0].as_value().and_then(|v| carries_header_param.get(v.0 as usize).copied().flatten()) == Some(hp);
+                        if !lhs_is_iv { continue; }
+                        let Some(bnd) = decode_i32_const(inst.args[1], &program.const_pool, &i32_consts) else { continue };
+                        if bnd < 0 { continue; }
+                        match (kind, then_in) {
+                            (PrimitiveOpKind::I32LtS, true) | (PrimitiveOpKind::I32GeS, false) => {
+                                max_bound = Some(bnd);
+                            }
+                            (PrimitiveOpKind::I32LeS, true) | (PrimitiveOpKind::I32GtS, false) => {
+                                max_bound = Some(bnd.saturating_add(1));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if let Some(bnd) = max_bound {
+                iv_candidates.push((hp, init, step, bnd));
+            }
+        }
+        if iv_candidates.is_empty() {
+            continue;
+        }
+
+        // Map scaled IV expressions: res -> (header_iv, byte_scale: i64).
+        let mut scale_map: Vec<Option<(SsaValue, i64)>> = vec![None; nv];
+        let mut ext_map: Vec<Option<(SsaValue, i64)>> = vec![None; nv];
+        // (orig_res, add_prim_idx, pre_base, init, step, scale)
+        let mut derived: Vec<(SsaValue, u32, SsaValue, i32, i32, i64)> = Vec::new();
+
+        for bi in 0..n {
+            if !body[bi] { continue; }
+            for inst in &program.blocks[bi].ops {
+                if inst.result.is_none() { continue; }
+                let Some(pidx) = inst.op.as_primitive_idx() else { continue };
+                let Some(kind) = program.primitive_pool.get(pidx as usize) else { continue };
+                match kind {
+                    PrimitiveOpKind::I32Shl => {
+                        if let Some(av) = inst.args[0].as_value() {
+                            if let Some(hp) = carries_header_param.get(av.0 as usize).copied().flatten() {
+                                if let Some(sh) = decode_i32_const(inst.args[1], &program.const_pool, &i32_consts) {
+                                    if (1..=20).contains(&sh) {
+                                        scale_map[inst.result.0 as usize] = Some((hp, 1i64 << (sh as u32)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PrimitiveOpKind::I32Mul => {
+                        let pairs = [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
+                        for (a, b) in pairs {
+                            if let Some(av) = a.as_value() {
+                                if let Some(hp) = carries_header_param.get(av.0 as usize).copied().flatten() {
+                                    if let Some(sc) = decode_i32_const(b, &program.const_pool, &i32_consts) {
+                                        if sc > 0 && sc <= (1 << 20) {
+                                            scale_map[inst.result.0 as usize] = Some((hp, i64::from(sc)));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PrimitiveOpKind::I64ExtendI32S | PrimitiveOpKind::I64ExtendI32U => {
+                        if let Some(av) = inst.args[0].as_value() {
+                            if let Some(pair) = scale_map.get(av.0 as usize).copied().flatten() {
+                                ext_map[inst.result.0 as usize] = Some(pair);
+                            }
+                        }
+                    }
+                    PrimitiveOpKind::NativePtrAdd | PrimitiveOpKind::I64Add => {
+                        if derived.len() >= 4 { continue; }
+                        let pairs = [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
+                        for (base_op, ext_op) in pairs {
+                            let Some(ext_v) = ext_op.as_value() else { continue };
+                            let Some((hp, scale)) = ext_map.get(ext_v.0 as usize).copied().flatten() else { continue };
+                            let Some(&(_, init, step, max_bound)) = iv_candidates.iter().find(|(h, _, _, _)| *h == hp) else { continue };
+                            if i64::from(max_bound).saturating_mul(scale) > i64::from(i32::MAX) {
+                                continue;
+                            }
+                            let Some(base_v) = base_op.as_value() else { continue };
+                            let pre_base = if !def_in_loop.get(base_v.0 as usize).copied().unwrap_or(true) {
+                                Some(base_v)
+                            } else if let Inv::Val(pv) = inv_state.get(base_v.0 as usize).copied().unwrap_or(Inv::Bot) {
+                                Some(pv)
+                            } else {
+                                None
+                            };
+                            if let Some(pre_b) = pre_base {
+                                derived.push((inst.result, pidx, pre_b, init, step, scale));
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if derived.is_empty() {
+            continue;
+        }
+
+        let mut loop_blocks: Vec<usize> = Vec::new();
+        for (bi, &in_loop) in body.iter().enumerate() {
+            if in_loop {
+                loop_blocks.push(bi);
+            }
+        }
+
+        for (orig_ptr, add_pidx, pre_base, init, step, scale) in derived {
+            let ptr_ty = program.value_types[orig_ptr.0 as usize];
+            let pre_ptr = if init == 0 {
+                pre_base
+            } else {
+                let init_off = program.intern_const((i64::from(init) * scale) as u64);
+                let v = SsaValue(program.value_types.len() as u32);
+                program.value_types.push(ptr_ty);
+                program.blocks[preheader].ops.push(SsaInst::primitive(
+                    add_pidx,
+                    v,
+                    [SsaOperand::value(pre_base), init_off],
+                    0,
+                ));
+                v
+            };
+
+            let mut blk_param: Vec<Option<SsaValue>> = vec![None; n];
+            for &bi in &loop_blocks {
+                let pv = SsaValue(program.value_types.len() as u32);
+                program.value_types.push(ptr_ty);
+                program.blocks[bi].params.push(pv);
+                blk_param[bi] = Some(pv);
+            }
+            let header_pv = blk_param[header].unwrap();
+            let latch_pv = blk_param[latch].unwrap();
+
+            if let SsaTerminator::Goto(ref mut e) = program.blocks[preheader].terminator {
+                e.bindings.push(SsaBinding {
+                    param: header_pv,
+                    value: pre_ptr,
+                });
+            }
+
+            let stride = program.intern_const((i64::from(step) * scale) as u64);
+            let ptr_next = SsaValue(program.value_types.len() as u32);
+            program.value_types.push(ptr_ty);
+            program.blocks[latch].ops.push(SsaInst::primitive(
+                add_pidx,
+                ptr_next,
+                [SsaOperand::value(latch_pv), stride],
+                0,
+            ));
+
+            for &src in &loop_blocks {
+                let src_pv = blk_param[src].unwrap();
+                visit_term_edges_mut(&mut program.blocks[src].terminator, &mut |edge| {
+                    let dst = edge.target.as_usize();
+                    if let Some(dst_pv) = blk_param.get(dst).copied().flatten() {
+                        let val = if src == latch && dst == header {
+                            ptr_next
+                        } else {
+                            src_pv
+                        };
+                        edge.bindings.push(SsaBinding {
+                            param: dst_pv,
+                            value: val,
+                        });
+                    }
+                });
+            }
+
+            for bi in 0..n {
+                let Some(replacement) = blk_param[bi] else { continue };
+                let mut block_alias = vec![None; program.value_types.len()];
+                block_alias[orig_ptr.0 as usize] = Some(replacement);
+                let block = &mut program.blocks[bi];
+                for inst in &mut block.ops {
+                    rewrite_operand(&mut inst.args[0], &block_alias);
+                    rewrite_operand(&mut inst.args[1], &block_alias);
+                }
+                for opnd in &mut block.extra_args {
+                    rewrite_operand(opnd, &block_alias);
+                }
+                rewrite_terminator(&mut block.terminator, &block_alias);
+                for inst in &block.ops {
+                    if inst.op == SsaOp::CALL {
+                        if let Some(call) = program.call_ops.get_mut(inst.meta as usize) {
+                            rewrite_call(call, &block_alias);
+                        }
+                    }
+                }
+            }
+            changed = true;
+        }
     }
 
     changed
