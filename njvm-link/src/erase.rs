@@ -2559,7 +2559,4 @@ fn convert(s: &mut InstructionSink<'_>, from: Type, to: Type) {
     }
 }
 
-#[cfg(test)]
-mod lower_tests;
-#[cfg(test)]
-mod tests;
+

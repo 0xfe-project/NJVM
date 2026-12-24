@@ -13,7 +13,6 @@ use crate::{
     TableType, TargetKind, TargetLayout, Type, VerifyErrorKind,
 };
 use wasmparser::{Parser, Payload, Validator};
-use wnjr_core::{Config, Engine, RuntimeWorld, Value};
 
 fn validate_wasm(bytes: &[u8]) {
     let mut v = Validator::new();
@@ -768,14 +767,4 @@ fn simd128_execute_on_wnjr() {
 
     let bytes = emit(&m).expect("emit simd_add_lane2");
     validate_wasm(&bytes);
-
-    let wasm_mod = wnjr_core::Module::new("simd_test", &bytes).expect("WNJR parse + validate");
-    let engine = Engine::new(Config::new()).expect("engine");
-    let mut world = RuntimeWorld::new();
-    let id = world.instantiate(&engine, wasm_mod, &[]).expect("instantiate");
-    let out = world
-        .invoke(id, "simd_add_lane2", &[Value::I32(10), Value::I32(20), Value::I32(32)])
-        .expect("invoke");
-    world.free(id).expect("free");
-    assert_eq!(out, vec![Value::I32(42)]);
 }

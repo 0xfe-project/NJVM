@@ -66,30 +66,13 @@ fn duplicate_backends_and_legacy_native_emitter_are_deleted() {
         );
     }
 
-    // wnjr-core duplicate middle/ and machine/ directories must contain only thin mod.rs shims.
-    for dir in ["wnjr-core/src/vm/jit/middle", "wnjr-core/src/vm/jit/machine"] {
-        let entries: Vec<String> = fs::read_dir(root.join(dir))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            entries,
-            vec!["mod.rs"],
-            "duplicate backend directory `{dir}` must only contain thin re-export mod.rs, found {entries:?}"
+    // NJVM repository must not contain any wnjr-* crates.
+    for forbidden_dir in ["wnjr-core", "wnjr-cli", "wnjr-wasi", "wnjr-tests"] {
+        assert!(
+            !root.join(forbidden_dir).exists(),
+            "NJVM workspace must not contain WNJR crate directory: {forbidden_dir}"
         );
     }
-
-    // wnjr-core duplicate arch/ ISA backends must not exist; only thin host bridge files remain.
-    let mut arch_entries: Vec<String> = fs::read_dir(root.join("wnjr-core/src/vm/jit/arch"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    arch_entries.sort();
-    assert_eq!(
-        arch_entries,
-        vec!["eval.rs", "mod.rs", "shared_64.rs"],
-        "wnjr-core/src/vm/jit/arch must contain only thin host JIT bridge files, found {arch_entries:?}"
-    );
 }
 
 #[test]
@@ -124,19 +107,5 @@ fn production_paths_have_no_legacy_fallback_or_bypass() {
         "njvm/src/lib.rs must not reference legacy native::compile_module"
     );
 
-    // wcc-aot/src/main.rs must route through njvm::compile_artifact + aot_core::emit_artifact_elf.
-    let wcc_aot = read_to_string(&root.join("wcc-aot/src/main.rs"));
-    assert!(wcc_aot.contains("njvm::compile_artifact"));
-    assert!(wcc_aot.contains("aot_core::emit_artifact_elf"));
-
-    // wnjr-core/src/vm/jit/arch/mod.rs must delegate function compilation to codegen_core::arch.
-    let wnjr_arch = read_to_string(&root.join("wnjr-core/src/vm/jit/arch/mod.rs"));
-    assert!(wnjr_arch.contains("codegen_core::arch::compile_function"));
-    assert!(wnjr_arch.contains("codegen_core::arch::emit_nop_padding_for"));
-
-    // wnjr-core/src/vm/jit/middle/mod.rs and machine/mod.rs must re-export from codegen_core.
-    let wnjr_middle = read_to_string(&root.join("wnjr-core/src/vm/jit/middle/mod.rs"));
-    assert!(wnjr_middle.contains("codegen_core::middle"));
-    let wnjr_machine = read_to_string(&root.join("wnjr-core/src/vm/jit/machine/mod.rs"));
-    assert!(wnjr_machine.contains("codegen_core::machine"));
+    // NJVM repo owns backend crates only; wcc-aot lives in WCC and wnjr-core lives in WNJR.
 }

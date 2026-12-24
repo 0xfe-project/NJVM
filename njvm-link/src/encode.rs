@@ -527,7 +527,7 @@ mod tests {
         let module = mb.build();
         let bytes = encode(&module).expect("encode");
         // The bytes must parse and validate.
-        wnjr_core::Module::new("minimal", &bytes).expect("parse and validate");
+        Validator::new().validate_all(&bytes).expect("parse and validate");
         assert_eq!(defined_functions(&bytes), 1);
     }
 
@@ -547,7 +547,7 @@ mod tests {
         assert!(module.exports.is_empty(), "producer exported nothing");
 
         let bytes = encode(&module).expect("encode");
-        wnjr_core::Module::new("synthesized", &bytes).expect("parse and validate");
+        Validator::new().validate_all(&bytes).expect("parse and validate");
 
         // (name is "memory", kind is memory, index) per export, in order.
         let mut found: Option<(bool, bool, u32)> = None;
@@ -628,8 +628,8 @@ mod tests {
         let module = mb.build();
         let bytes = encode(&module).expect("encode");
 
-        // Parse and validate with WNJR runtime.
-        wnjr_core::Module::new("comprehensive", &bytes).expect("parse and validate");
+        // Parse and validate with wasmparser.
+        Validator::new().validate_all(&bytes).expect("parse and validate");
 
         // Parse with wasmparser and assert section counts.
         let mut validator = Validator::new();

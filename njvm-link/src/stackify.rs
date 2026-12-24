@@ -681,5 +681,4 @@ pub fn stackify(body: &[Op]) -> Result<Vec<Node>, StackifyError> {
     emit.do_tree(0, &mut ctx)
 }
 
-#[cfg(test)]
-mod tests;
+

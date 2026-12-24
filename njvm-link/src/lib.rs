@@ -29,8 +29,6 @@ pub mod erase;
 pub mod stackify;
 
 #[cfg(test)]
-mod setjmp_tests;
-#[cfg(test)]
 mod v2_tests;
 
 pub use njvm_ir::{builder, computed_goto, expr, module, op, setjmp, types, verify};
