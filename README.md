@@ -69,7 +69,7 @@ cargo build --release
 
 # Build the Native64 JIT CLI (runs .mp modules directly on host x86_64/ARM64)
 cargo build --release -p njvm --features jit --bin njvm-jit
-./target/release/njvm-jit -O2 program.mp
+./target/release/njvm-jit program.mp -O2
 
 # Lower an NJVM-IR .mp module to WebAssembly (.wasm)
 cargo run --release -p njvm-io --bin njvm -- program.mp program.wasm
