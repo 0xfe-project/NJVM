@@ -98,6 +98,7 @@ pub fn prepare(m: &mut Module) -> Result<Option<Image>, String> {
     m.stack_pointer = None;
     let mut helpers = [None; 2];
     for mut f in std::mem::take(&mut m.functions) {
+        strip_unused_software_stack_frame(&mut f);
         for mut op in std::mem::take(&mut f.body) {
             computed_goto::for_each_expr_mut(&mut op, &mut |x| bind(x, base, sp));
             let fill = matches!(op, Op::MemoryFill { .. });
@@ -143,4 +144,127 @@ pub fn prepare(m: &mut Module) -> Result<Option<Image>, String> {
         _memory: memory,
         _sp: stack,
     }))
+}
+
+/// Remove the wcc software stack-pointer prologue/epilogue (global 0) from
+/// functions that never actually read or write their software frame local.
+fn strip_unused_software_stack_frame(f: &mut Function) {
+    if f.body.len() < 5 {
+        return;
+    }
+    let (sp_local, frame_size) = match &f.body[0] {
+        Op::LocalSet {
+            idx,
+            val:
+                Expr::Binary {
+                    op: BinaryOp::Sub,
+                    lhs,
+                    rhs,
+                    .. 
+                },
+        } if matches!(lhs.as_ref(), Expr::GlobalGet(0)) => match rhs.as_ref() {
+            Expr::Const {
+                val: ConstVal::I64(n),
+                ..
+            } if *n >= 0 => (*idx, *n),
+            _ => return,
+        },
+        _ => return,
+    };
+    let ok1 = matches!(
+        &f.body[1],
+        Op::GlobalSet { idx: 0, val: Expr::LocalGet(l) } if *l == sp_local
+    );
+    let ok2_target = match &f.body[2] {
+        Op::JmpIf {
+            cond:
+                Expr::Binary {
+                    op: BinaryOp::Ge,
+                    lhs,
+                    ..
+                },
+            target,
+        } if matches!(lhs.as_ref(), Expr::GlobalGet(0)) => Some(*target),
+        _ => None,
+    };
+    let Some(guard_lbl) = ok2_target else {
+        return;
+    };
+    if !ok1 || !matches!(f.body[3], Op::Unreachable) {
+        return;
+    }
+    if !matches!(&f.body[4], Op::Label { id, params } if *id == guard_lbl && params.is_empty()) {
+        return;
+    }
+
+    let is_restore = |op: &Op| -> bool {
+        matches!(
+            op,
+            Op::GlobalSet {
+                idx: 0,
+                val: Expr::Binary {
+                    op: BinaryOp::Add,
+                    lhs,
+                    rhs,
+                    ..
+                },
+            } if matches!(lhs.as_ref(), Expr::LocalGet(l) if *l == sp_local)
+                && matches!(rhs.as_ref(), Expr::Const { val: ConstVal::I64(n), .. } if *n == frame_size)
+        )
+    };
+
+    fn expr_mentions_sp_or_g0(e: &mut Expr, sp_local: u32) -> bool {
+        let mut found = false;
+        fn walk(e: &mut Expr, sp_local: u32, found: &mut bool) {
+            if *found {
+                return;
+            }
+            match e {
+                Expr::LocalGet(l) if *l == sp_local => {
+                    *found = true;
+                    return;
+                }
+                Expr::GlobalGet(0) => {
+                    *found = true;
+                    return;
+                }
+                _ => {}
+            }
+            e.visit_operands_mut(&mut |child| walk(child, sp_local, found));
+        }
+        walk(e, sp_local, &mut found);
+        found
+    }
+
+    for op in &mut f.body[5..] {
+        if is_restore(op) {
+            continue;
+        }
+        match op {
+            Op::LocalSet { idx, .. } if *idx == sp_local => return,
+            Op::GlobalSet { idx: 0, .. } => return,
+            Op::Jmp { target } | Op::JmpIf { target, .. } if *target == guard_lbl => return,
+            Op::BrTable {
+                targets, default, ..
+            } if *default == guard_lbl || targets.contains(&guard_lbl) => return,
+            _ => {}
+        }
+        let mut bad = false;
+        computed_goto::for_each_expr_mut(op, &mut |e| {
+            if expr_mentions_sp_or_g0(e, sp_local) {
+                bad = true;
+            }
+        });
+        if bad {
+            return;
+        }
+    }
+
+    let mut new_body = Vec::with_capacity(f.body.len().saturating_sub(5));
+    for op in f.body.drain(5..) {
+        if !is_restore(&op) {
+            new_body.push(op);
+        }
+    }
+    f.body = new_body;
 }
