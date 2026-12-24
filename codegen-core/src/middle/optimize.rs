@@ -337,12 +337,21 @@ fn is_cse_safe(kind: &PrimitiveOpKind) -> bool {
             | P::I32And
             | P::I32Or
             | P::I32Xor
+            | P::I32Shl
             | P::I64Add
             | P::I64Sub
             | P::I64Mul
             | P::I64And
             | P::I64Or
             | P::I64Xor
+            | P::I64Shl
+            | P::I64ExtendI32S
+            | P::I64ExtendI32U
+            | P::NativeExternGlobalAddr { .. }
+            | P::NativePtrAdd
+            | P::NativePtrSub
+            | P::NativePtrToInt
+            | P::NativeIntToPtr
     )
 }
 
@@ -688,6 +697,8 @@ fn can_accept_const_operand(kind: &PrimitiveOpKind) -> bool {
             | P::I64ShrU
             | P::I64Rotl
             | P::I64Rotr
+            | P::NativePtrAdd
+            | P::NativePtrSub
             | P::F32Add
             | P::F32Sub
             | P::F32Mul
@@ -1917,5 +1928,55 @@ mod tests {
                 }
             }
         );
+    }
+
+    #[test]
+    fn local_cse_deduplicates_native_extern_global_addr_and_ptr_add() {
+        let mut p = SsaProgram::default();
+        p.value_types = collections::vec![
+            crate::middle::ssa_ir::core::Type::I64,
+            crate::middle::ssa_ir::core::Type::I64,
+            crate::middle::ssa_ir::core::Type::I64,
+            crate::middle::ssa_ir::core::Type::I64,
+            crate::middle::ssa_ir::core::Type::I64,
+        ];
+        let ga = p
+            .intern_primitive(PrimitiveOpKind::NativeExternGlobalAddr { global_idx: 0 })
+            .unwrap();
+        let padd = p.intern_primitive(PrimitiveOpKind::NativePtrAdd).unwrap();
+        let add = p.intern_primitive(PrimitiveOpKind::I64Add).unwrap();
+        let off = p.intern_const(0x3d1948);
+        p.blocks.push(SsaBlock {
+            id: SsaTarget(0),
+            params: collections::Vec::new(),
+            ops: collections::vec![
+                SsaInst::primitive(ga, SsaValue(0), [SsaOperand::NONE, SsaOperand::NONE], 0),
+                SsaInst::primitive(padd, SsaValue(1), [SsaOperand::value(SsaValue(0)), off], 0),
+                SsaInst::primitive(ga, SsaValue(2), [SsaOperand::NONE, SsaOperand::NONE], 0),
+                SsaInst::primitive(padd, SsaValue(3), [SsaOperand::value(SsaValue(2)), off], 0),
+                SsaInst::primitive(
+                    add,
+                    SsaValue(4),
+                    [SsaOperand::value(SsaValue(1)), SsaOperand::value(SsaValue(3))],
+                    0,
+                ),
+            ],
+            extra_args: collections::Vec::new(),
+            terminator: SsaTerminator::Branch {
+                cond: SsaValue(4),
+                then_edge: SsaEdge {
+                    target: SsaTarget(1),
+                    bindings: collections::Vec::new(),
+                },
+                else_edge: SsaEdge {
+                    target: SsaTarget(2),
+                    bindings: collections::Vec::new(),
+                },
+            },
+        });
+        assert!(local_cse(&mut p, 0));
+        assert_eq!(p.blocks[0].ops.len(), 3);
+        assert_eq!(p.blocks[0].ops[2].args[0].as_value(), Some(SsaValue(1)));
+        assert_eq!(p.blocks[0].ops[2].args[1].as_value(), Some(SsaValue(1)));
     }
 }

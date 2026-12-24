@@ -1394,10 +1394,10 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             }
         }
 
-        let mut hoisted: Vec<(SsaInst, SsaValue)> = Vec::new();
+        let mut hoisted: Vec<(SsaInst, Vec<SsaValue>)> = Vec::new();
         let mut orig_to_pre: Vec<Option<SsaValue>> = vec![None; nv];
         let needs_param_threading = !program.blocks[header].params.is_empty();
-        let max_hoisted = if needs_param_threading { 6usize } else { 32usize };
+        let max_hoisted = if needs_param_threading { 8usize } else { 32usize };
 
         loop {
             let mut hoisted_round = false;
@@ -1462,6 +1462,21 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         continue;
                     }
                     let orig_res = inst.result;
+                    if let Some((existing_inst, orig_list)) = hoisted
+                        .iter_mut()
+                        .find(|(h, _)| h.op == inst.op && h.args == new_args)
+                    {
+                        let existing_pre = existing_inst.result;
+                        orig_list.push(orig_res);
+                        if needs_param_threading {
+                            orig_to_pre[orig_res.0 as usize] = Some(existing_pre);
+                        } else {
+                            def_in_loop[orig_res.0 as usize] = false;
+                        }
+                        remove[ii] = true;
+                        hoisted_round = true;
+                        continue;
+                    }
                     let mut hoisted_inst = *inst;
                     hoisted_inst.args = new_args;
                     if needs_param_threading {
@@ -1470,10 +1485,10 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         program.value_types.push(ty);
                         hoisted_inst.result = pre_val;
                         orig_to_pre[orig_res.0 as usize] = Some(pre_val);
-                        hoisted.push((hoisted_inst, orig_res));
+                        hoisted.push((hoisted_inst, vec![orig_res]));
                     } else {
                         def_in_loop[orig_res.0 as usize] = false;
-                        hoisted.push((hoisted_inst, orig_res));
+                        hoisted.push((hoisted_inst, vec![orig_res]));
                     }
                     remove[ii] = true;
                     hoisted_round = true;
@@ -1497,9 +1512,17 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
         }
 
         if !needs_param_threading {
-            for (inst, _) in hoisted {
+            let mut aliases = vec![None; program.value_types.len()];
+            for (inst, orig_list) in hoisted {
+                let canonical = inst.result;
                 program.blocks[preheader].ops.push(inst);
+                for orig_res in orig_list {
+                    if orig_res != canonical {
+                        aliases[orig_res.0 as usize] = Some(canonical);
+                    }
+                }
             }
+            apply_value_aliases(program, &aliases);
             changed = true;
             continue;
         }
@@ -1515,7 +1538,7 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             }
         }
 
-        for (pre_inst, orig_res) in hoisted {
+        for (pre_inst, orig_list) in hoisted {
             let pre_val = pre_inst.result;
             let ty = program.value_types[pre_val.0 as usize];
             let mut blk_param: Vec<Option<SsaValue>> = vec![None; n];
@@ -1546,27 +1569,23 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             }
             for bi in 0..n {
                 let replacement = blk_param[bi].unwrap_or(pre_val);
+                let mut block_alias = vec![None; program.value_types.len()];
+                for &orig_res in &orig_list {
+                    block_alias[orig_res.0 as usize] = Some(replacement);
+                }
                 let block = &mut program.blocks[bi];
                 for inst in &mut block.ops {
-                    if inst.args[0].as_value() == Some(orig_res) {
-                        inst.args[0] = SsaOperand::value(replacement);
-                    }
-                    if inst.args[1].as_value() == Some(orig_res) {
-                        inst.args[1] = SsaOperand::value(replacement);
-                    }
+                    rewrite_operand(&mut inst.args[0], &block_alias);
+                    rewrite_operand(&mut inst.args[1], &block_alias);
                 }
                 for opnd in &mut block.extra_args {
-                    if opnd.as_value() == Some(orig_res) {
-                        *opnd = SsaOperand::value(replacement);
-                    }
+                    rewrite_operand(opnd, &block_alias);
                 }
-                let mut single_alias = vec![None; program.value_types.len()];
-                single_alias[orig_res.0 as usize] = Some(replacement);
-                rewrite_terminator(&mut block.terminator, &single_alias);
+                rewrite_terminator(&mut block.terminator, &block_alias);
                 for inst in &block.ops {
                     if inst.op == SsaOp::CALL {
                         if let Some(call) = program.call_ops.get_mut(inst.meta as usize) {
-                            rewrite_call(call, &single_alias);
+                            rewrite_call(call, &block_alias);
                         }
                     }
                 }
