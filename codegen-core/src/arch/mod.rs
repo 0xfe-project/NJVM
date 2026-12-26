@@ -162,7 +162,7 @@ pub fn compile_module_to_object_with_offsets(
     }
 
     // Pre-assign function symbol IDs and compute aligned base offsets in .text
-    let mut func_sym_map: collections::Vec<Option<SymbolId>> = collections::Vec::new();
+    let mut func_sym_map: collections::Vec<Option<(SymbolId, i64)>> = collections::Vec::new();
     let mut func_offsets: collections::Vec<usize> = collections::Vec::with_capacity(artifacts.len());
     let mut cursor = 0usize;
     for (func_id, artifact) in &artifacts {
@@ -182,7 +182,7 @@ pub fn compile_module_to_object_with_offsets(
         if func_sym_map.len() <= idx {
             func_sym_map.resize(idx + 1, None);
         }
-        func_sym_map[idx] = Some(sym_id);
+        func_sym_map[idx] = Some((sym_id, artifact.internal_entry_offset as i64));
         func_offsets.push(aligned);
         cursor = aligned + func_len;
     }
@@ -233,7 +233,7 @@ pub fn compile_module_to_object_with_offsets(
         }
 
         for patch in artifact.direct_call_patches {
-            let callee_sym = func_sym_map
+            let (callee_sym, internal_off) = func_sym_map
                 .get(patch.callee.0 as usize)
                 .copied()
                 .flatten()
@@ -245,7 +245,7 @@ pub fn compile_module_to_object_with_offsets(
                         offset: (base_offset + rel32_offset) as u64,
                         kind: RelocKind::X64CallRel32,
                         target: RelocTarget::LocalSymbol(callee_sym),
-                        addend: -4,
+                        addend: internal_off - 4,
                     });
                 }
                 DirectCallPatchSite::Arm64Bl { inst_offset, .. }
@@ -255,7 +255,7 @@ pub fn compile_module_to_object_with_offsets(
                         offset: (base_offset + inst_offset) as u64,
                         kind: RelocKind::Arm64Call26,
                         target: RelocTarget::LocalSymbol(callee_sym),
-                        addend: 0,
+                        addend: internal_off,
                     });
                 }
                 DirectCallPatchSite::AddressLiteral { offset } => {
@@ -264,7 +264,7 @@ pub fn compile_module_to_object_with_offsets(
                         offset: (base_offset + offset) as u64,
                         kind: RelocKind::Abs64,
                         target: RelocTarget::LocalSymbol(callee_sym),
-                        addend: 0,
+                        addend: internal_off,
                     });
                 }
             }
