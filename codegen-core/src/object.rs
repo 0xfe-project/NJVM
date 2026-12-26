@@ -242,6 +242,33 @@ impl CompiledArtifact {
         bytes: collections::Vec<u8>,
         bind_extern_name: Option<&str>,
     ) -> SectionId {
+        let bindings = bind_extern_name.map(|s| (s, 0u64));
+        self.attach_section(
+            name,
+            SectionKind::Data,
+            align,
+            bytes,
+            0,
+            bindings.as_slice(),
+        )
+    }
+
+    /// Attach a static section (`Rodata`, `Data`, or `Bss`) and bind one or
+    /// more external symbol names to offsets within that section.
+    ///
+    /// Relocations referencing bound external symbols are rewritten from GOT
+    /// indirections to direct PC-relative local addressing (`LEA [rip+disp32]`
+    /// on x86_64, `ADRP + ADD` on AArch64) so PIE, non-PIE, `ld.bfd`, `lld`,
+    /// `mold`, `ld64`, and `jit-core` all resolve them without a GOT slot.
+    pub fn attach_section(
+        &mut self,
+        name: &str,
+        kind: SectionKind,
+        align: u32,
+        bytes: collections::Vec<u8>,
+        bss_size: u64,
+        bindings: &[(&str, u64)],
+    ) -> SectionId {
         let next_id = self
             .object
             .sections
@@ -250,57 +277,113 @@ impl CompiledArtifact {
             .max()
             .map_or(0, |m| m + 1);
         let section = SectionId(next_id);
+        let section_len = if kind == SectionKind::Bss {
+            bss_size
+        } else {
+            bytes.len() as u64
+        };
         self.object.sections.push(SectionData {
             id: section,
-            kind: SectionKind::Data,
+            kind,
             name: String::from(name),
             align: align.max(1).next_power_of_two(),
-            bytes,
-            bss_size: 0,
+            bytes: if kind == SectionKind::Bss {
+                collections::Vec::new()
+            } else {
+                bytes
+            },
+            bss_size: if kind == SectionKind::Bss {
+                bss_size
+            } else {
+                0
+            },
         });
-        if let Some(ext_name) = bind_extern_name {
-            if let Some(i) = self
+
+        let use_local_sym = matches!(
+            self.object.target.os,
+            crate::target::TargetOs::Darwin | crate::target::TargetOs::Ios
+        );
+
+        for &(ext_name, offset) in bindings {
+            let Some(i) = self
                 .object
                 .extern_symbols
                 .iter()
                 .position(|s| s.name.as_str() == ext_name)
-            {
-                let id = self.object.extern_symbols.remove(i).id;
-                // On Darwin/iOS Mach-O, GOT relocations (X86_64_RELOC_GOT_LOAD,
-                // ARM64_RELOC_GOT_LOAD_PAGE21/PAGEOFF12) require a symbol target
-                // (r_extern == 1). Define a local data symbol at section offset 0
-                // so Mach-O GOT relocs remain valid, while ELF/COFF can use SectionOffset.
-                let new_target = if matches!(self.object.target.os, crate::target::TargetOs::Darwin | crate::target::TargetOs::Ios) {
-                    let sym_id = SymbolId(
-                        self.object
-                            .symbols
-                            .iter()
-                            .map(|s| s.id.0)
-                            .max()
-                            .map_or(0, |m| m + 1),
-                    );
-                    let len = self
-                        .object
-                        .sections
-                        .last()
-                        .map_or(0, |s| s.bytes.len() as u64);
-                    self.object.symbols.push(SymbolDef {
-                        id: sym_id,
-                        name: String::from(ext_name),
-                        section,
-                        offset: 0,
-                        size: len,
-                        linkage: SymbolLinkage::Local,
-                        kind: SymbolKind::Data,
-                    });
-                    RelocTarget::LocalSymbol(sym_id)
-                } else {
-                    RelocTarget::SectionOffset { section, offset: 0 }
-                };
-                for r in &mut self.object.relocations {
-                    if r.target == RelocTarget::ExternSymbol(id) {
-                        r.target = new_target;
+            else {
+                continue;
+            };
+            let ext_id = self.object.extern_symbols.remove(i).id;
+            let new_target = if use_local_sym {
+                let sym_id = SymbolId(
+                    self.object
+                        .symbols
+                        .iter()
+                        .map(|s| s.id.0)
+                        .max()
+                        .map_or(0, |m| m + 1),
+                );
+                self.object.symbols.push(SymbolDef {
+                    id: sym_id,
+                    name: String::from(ext_name),
+                    section,
+                    offset,
+                    size: section_len.saturating_sub(offset),
+                    linkage: SymbolLinkage::Local,
+                    kind: SymbolKind::Data,
+                });
+                RelocTarget::LocalSymbol(sym_id)
+            } else {
+                RelocTarget::SectionOffset { section, offset }
+            };
+
+            for r in &mut self.object.relocations {
+                if r.target != RelocTarget::ExternSymbol(ext_id) {
+                    continue;
+                }
+                r.target = new_target;
+                // Relax GOT-slot loads into direct PC-relative address loads for
+                // module-local static sections (compatible with ld.bfd/lld/mold/ld64
+                // in both -pie and -no-pie, and avoids unnecessary GOT slots).
+                match r.kind {
+                    RelocKind::X64GotPcRel32 => {
+                        if let Some(sec) = self
+                            .object
+                            .sections
+                            .iter_mut()
+                            .find(|s| s.id == r.section)
+                        {
+                            let off = r.offset as usize;
+                            // REX.W (0x48/0x4C) + MOV (0x8B) + ModRM (0x05 | reg<<3) + disp32
+                            if off >= 2 && sec.bytes.get(off - 2) == Some(&0x8B) {
+                                sec.bytes[off - 2] = 0x8D; // MOV -> LEA
+                                r.kind = RelocKind::X64PcRel32;
+                            }
+                        }
                     }
+                    RelocKind::Arm64GotAdrpPage21 => {
+                        r.kind = RelocKind::Arm64AdrpPage21;
+                    }
+                    RelocKind::Arm64GotLdPageOff12 => {
+                        if let Some(sec) = self
+                            .object
+                            .sections
+                            .iter_mut()
+                            .find(|s| s.id == r.section)
+                        {
+                            let off = r.offset as usize;
+                            if let Some(slot) = sec.bytes.get_mut(off..off + 4) {
+                                let inst = u32::from_le_bytes([slot[0], slot[1], slot[2], slot[3]]);
+                                // LDR Xt, [Xn, #imm] (0xF940_0000) -> ADD Xt, Xn, #imm (0x9100_0000)
+                                if (inst & 0xFFC0_0000) == 0xF940_0000 {
+                                    let add_inst = 0x9100_0000 | (inst & 0x0000_03FF);
+                                    slot.copy_from_slice(&add_inst.to_le_bytes());
+                                    r.kind = RelocKind::Arm64AddPageOff12;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

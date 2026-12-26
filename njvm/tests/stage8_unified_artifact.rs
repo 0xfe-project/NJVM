@@ -148,12 +148,12 @@ fn same_artifact_jit_load_and_aot_link_match_return_side_effects_and_extern_call
             target,
             &module,
             level,
-            Some(StaticDataInput {
-                section_name: ".data".into(),
-                align: 8,
-                bytes: init_counter.clone(),
-                bind_extern_symbol: Some("__static_counter".into()),
-            }),
+            Some(StaticDataInput::data(
+                ".data",
+                8,
+                init_counter.clone(),
+                Some("__static_counter".into()),
+            )),
         )
         .expect("compile_artifact");
 
@@ -255,12 +255,12 @@ fn jit_loader_covers_symbol_failure_relocation_error_permissions_and_release() {
         target,
         &module,
         OptimizationLevel::O0,
-        Some(StaticDataInput {
-            section_name: ".data".into(),
-            align: 8,
-            bytes: 42i64.to_le_bytes().to_vec(),
-            bind_extern_symbol: Some("__static_counter".into()),
-        }),
+        Some(StaticDataInput::data(
+            ".data",
+            8,
+            42i64.to_le_bytes().to_vec(),
+            Some("__static_counter".into()),
+        )),
     )
     .expect("compile_artifact");
 

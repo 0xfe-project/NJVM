@@ -475,7 +475,9 @@ fn validate_value_dominance(
                                     }
                                 }
                             }
-                            P::NativeFrameAddr { .. } | P::NativeExternGlobalAddr { .. } => {
+                            P::NativeFrameAddr { .. }
+                            | P::NativeExternGlobalAddr { .. }
+                            | P::NativeLocalFuncAddr { .. } => {
                                 if !matches!(
                                     program.value_types.get(result.0 as usize),
                                     Some(Type::Ptr {

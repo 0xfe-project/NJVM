@@ -110,10 +110,11 @@ pub(crate) fn is_pure(e: &Expr) -> bool {
         | Expr::GlobalGet(_)
         | Expr::MemorySize
         | Expr::LabelAddr(_)
-        | Expr::ExternGlobalAddr(_) => true,
+        | Expr::ExternGlobalAddr(_)
+        | Expr::FuncAddr(_) => true,
         Expr::Binary { lhs, rhs, .. } => is_pure(lhs) && is_pure(rhs),
         Expr::Unary { val, .. } => is_pure(val),
-        Expr::Convert { val, .. } => is_pure(val),
+        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => is_pure(val),
         Expr::Select {
             cond,
             then_val,
@@ -138,7 +139,7 @@ pub(crate) fn is_memory_free(e: &Expr) -> bool {
         Expr::Load { .. } | Expr::SimdLoadExt { .. } | Expr::SimdLoadLane { .. } => false,
         Expr::Binary { lhs, rhs, .. } => is_memory_free(lhs) && is_memory_free(rhs),
         Expr::Unary { val, .. } => is_memory_free(val),
-        Expr::Convert { val, .. } => is_memory_free(val),
+        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => is_memory_free(val),
         Expr::Select {
             cond,
             then_val,
@@ -241,7 +242,7 @@ pub(crate) fn rewrite(e: &mut Expr, env: &Env, types: &[Type]) -> bool {
             changed |= rewrite(rhs, env, types);
         }
         Expr::Unary { val, .. } => changed |= rewrite(val, env, types),
-        Expr::Convert { val, .. } => changed |= rewrite(val, env, types),
+        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => changed |= rewrite(val, env, types),
         Expr::Select {
             cond,
             then_val,
@@ -304,7 +305,8 @@ pub(crate) fn rewrite(e: &mut Expr, env: &Env, types: &[Type]) -> bool {
         | Expr::GlobalGet(_)
         | Expr::MemorySize
         | Expr::LabelAddr(_)
-        | Expr::ExternGlobalAddr(_) => {}
+        | Expr::ExternGlobalAddr(_)
+        | Expr::FuncAddr(_) => {}
     }
     changed
 }
@@ -511,7 +513,9 @@ fn count_reads(e: &Expr, counts: &mut Vec<u32>) {
             count_reads(lhs, counts);
             count_reads(rhs, counts);
         }
-        Expr::Unary { val, .. } | Expr::Convert { val, .. } => count_reads(val, counts),
+        Expr::Unary { val, .. } | Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => {
+            count_reads(val, counts)
+        }
         Expr::Select {
             cond,
             then_val,

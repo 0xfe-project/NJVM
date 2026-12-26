@@ -165,6 +165,7 @@ fn expr_has_call_c(expr: &Expr) -> bool {
         | Expr::SimdShuffle { lhs, rhs, .. } => expr_has_call_c(lhs) || expr_has_call_c(rhs),
         Expr::Unary { val, .. }
         | Expr::Convert { val, .. }
+        | Expr::Bitcast { val, .. }
         | Expr::Load { ptr: val, .. }
         | Expr::LocalTee { val, .. }
         | Expr::MemoryGrow { delta: val }
@@ -192,7 +193,8 @@ fn expr_has_call_c(expr: &Expr) -> bool {
         | Expr::GlobalGet(_)
         | Expr::MemorySize
         | Expr::LabelAddr(_)
-        | Expr::ExternGlobalAddr(_) => false,
+        | Expr::ExternGlobalAddr(_)
+        | Expr::FuncAddr(_) => false,
     }
 }
 
@@ -1141,6 +1143,11 @@ impl<'a> FnLowerer<'a> {
                 ty,
             },
             Expr::Convert { from, to, val } => Expr::Convert {
+                from,
+                to,
+                val: Box::new(self.lower_expr(*val, out)?),
+            },
+            Expr::Bitcast { from, to, val } => Expr::Bitcast {
                 from,
                 to,
                 val: Box::new(self.lower_expr(*val, out)?),

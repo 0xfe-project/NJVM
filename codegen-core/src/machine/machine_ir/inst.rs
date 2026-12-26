@@ -751,6 +751,11 @@ pub enum MachineInstKind {
         dst: MachineReg,
         global_idx: u32,
     },
+    /// Address of a local function in this module (resolved via PC-rel LEA / ADRP+ADD).
+    NativeLocalFuncAddr {
+        dst: MachineReg,
+        func_idx: u32,
+    },
     /// Fixed-size native byte copy `memcpy(dst_ptr, src_ptr, size)`.
     NativeMemcpy {
         dst_ptr: MachineValue,
@@ -881,7 +886,8 @@ impl MachineInstKind {
             | Self::AtomicWait64 { .. }
             | Self::AtomicNotify { .. }
             | Self::NativeFrameAddr { .. }
-            | Self::NativeExternGlobalAddr { .. } => Some(MachineRegOwner::LinearValue),
+            | Self::NativeExternGlobalAddr { .. }
+            | Self::NativeLocalFuncAddr { .. } => Some(MachineRegOwner::LinearValue),
             Self::NativeCallC { result, .. } => match result {
                 Some(_) => Some(MachineRegOwner::LinearValue),
                 None => None,
@@ -972,7 +978,8 @@ impl MachineInstKind {
             | Self::AtomicWait64 { dst, .. }
             | Self::AtomicNotify { dst, .. }
             | Self::NativeFrameAddr { dst, .. }
-            | Self::NativeExternGlobalAddr { dst, .. } => f(*dst),
+            | Self::NativeExternGlobalAddr { dst, .. }
+            | Self::NativeLocalFuncAddr { dst, .. } => f(*dst),
             Self::NativeCallC { result, .. } => {
                 if let Some((dst, _)) = result {
                     f(*dst);

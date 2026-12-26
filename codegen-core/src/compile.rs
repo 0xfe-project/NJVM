@@ -24,16 +24,83 @@ use crate::optimization::OptimizationLevel;
 use crate::runtime_abi::{SelfAbsoluteFunctionRange, TableDispatchMode};
 use crate::target::TargetSpec;
 
-/// Static data section attached during compilation (for example WCC's
-/// initialized static image `__wcc_data`).
+/// Static data section (`.rodata`, `.data`, or `.bss`) attached during
+/// compilation (for example WCC's `__wcc_data` or Tachyon's read-only/writable/BSS tables).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaticDataInput {
     pub section_name: String,
+    pub kind: SectionKind,
     pub align: u32,
     pub bytes: Vec<u8>,
+    /// Zero-initialized byte size when `kind == SectionKind::Bss`.
+    pub bss_size: u64,
     /// If present, external relocations targeting this symbol name are bound
-    /// directly to offset 0 of this data section inside the produced artifact.
+    /// directly to offset 0 of this section inside the produced artifact.
     pub bind_extern_symbol: Option<String>,
+    /// Additional `(extern_symbol_name, byte_offset)` bindings within this section.
+    pub symbol_bindings: Vec<(String, u64)>,
+}
+
+impl StaticDataInput {
+    /// Construct a writable initialized `.data` section.
+    pub fn data(
+        section_name: impl Into<String>,
+        align: u32,
+        bytes: Vec<u8>,
+        bind_extern_symbol: Option<String>,
+    ) -> Self {
+        Self {
+            section_name: section_name.into(),
+            kind: SectionKind::Data,
+            align,
+            bytes,
+            bss_size: 0,
+            bind_extern_symbol,
+            symbol_bindings: Vec::new(),
+        }
+    }
+
+    /// Construct a read-only `.rodata` section.
+    pub fn rodata(
+        section_name: impl Into<String>,
+        align: u32,
+        bytes: Vec<u8>,
+        bind_extern_symbol: Option<String>,
+    ) -> Self {
+        Self {
+            section_name: section_name.into(),
+            kind: SectionKind::Rodata,
+            align,
+            bytes,
+            bss_size: 0,
+            bind_extern_symbol,
+            symbol_bindings: Vec::new(),
+        }
+    }
+
+    /// Construct a zero-initialized writable `.bss` section.
+    pub fn bss(
+        section_name: impl Into<String>,
+        align: u32,
+        bss_size: u64,
+        bind_extern_symbol: Option<String>,
+    ) -> Self {
+        Self {
+            section_name: section_name.into(),
+            kind: SectionKind::Bss,
+            align,
+            bytes: Vec::new(),
+            bss_size,
+            bind_extern_symbol,
+            symbol_bindings: Vec::new(),
+        }
+    }
+
+    /// Bind an additional `ExternGlobal` symbol name to `offset` bytes inside this section.
+    pub fn with_symbol(mut self, extern_symbol: impl Into<String>, offset: u64) -> Self {
+        self.symbol_bindings.push((extern_symbol.into(), offset));
+        self
+    }
 }
 
 /// Wasm frontend input lowered to shared SSA-IR and ready for unified
@@ -55,7 +122,7 @@ pub struct WasmCompileInput {
 pub struct NjvmCompileInput {
     pub module: NativeSsaModule,
     pub level: OptimizationLevel,
-    pub static_data: Option<StaticDataInput>,
+    pub static_data: Vec<StaticDataInput>,
 }
 
 /// Unified compilation request accepted by `codegen_core::compile_artifact`.
@@ -108,12 +175,21 @@ fn compile_njvm_artifact(input: NjvmCompileInput) -> Result<CompiledArtifact, Co
         },
     };
 
-    if let Some(static_data) = input.static_data {
-        artifact.attach_data_section(
+    for static_data in input.static_data {
+        let mut bindings: Vec<(&str, u64)> = Vec::new();
+        if let Some(ref sym) = static_data.bind_extern_symbol {
+            bindings.push((sym.as_str(), 0));
+        }
+        for (sym, off) in &static_data.symbol_bindings {
+            bindings.push((sym.as_str(), *off));
+        }
+        artifact.attach_section(
             &static_data.section_name,
+            static_data.kind,
             static_data.align,
             static_data.bytes,
-            static_data.bind_extern_symbol.as_deref(),
+            static_data.bss_size,
+            &bindings,
         );
     }
 

@@ -480,6 +480,28 @@ impl<'a> X86_64Backend<'a> {
         Ok(())
     }
 
+    pub(super) fn lower_native_local_func_addr_x64(
+        &mut self,
+        dst: MachineReg,
+        func_idx: u32,
+    ) -> Result<(), WasmError> {
+        let dst_gp = self.map_gp_reg(dst)?;
+        let rex = 0x48 | if dst_gp.needs_rex_ext() { 0x04 } else { 0 };
+        self.core.text.emit_u8(rex);
+        // lea dst, [rip + disp32]
+        self.core.text.emit_u8(0x8D);
+        self.core.text.emit_u8(0x05 | (dst_gp.idx3() << 3));
+        let reloc_off = self.core.text.len();
+        self.core.text.emit_bytes(&0i32.to_le_bytes());
+        self.core.native_relocs.push(NativeRelocPatch {
+            offset: reloc_off,
+            kind: RelocKind::X64PcRel32,
+            target: NativeRelocTarget::LocalFunc(crate::machine::machine_ir::MachineFuncId(func_idx)),
+            addend: -4,
+        });
+        Ok(())
+    }
+
     pub(super) fn lower_native_memcpy_x64(
         &mut self,
         dst_ptr: MachineValue,

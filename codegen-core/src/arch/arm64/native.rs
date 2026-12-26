@@ -385,6 +385,35 @@ impl<'a> Arm64Backend<'a> {
         Ok(())
     }
 
+    pub(super) fn lower_native_local_func_addr_arm64(
+        &mut self,
+        dst: MachineReg,
+        func_idx: u32,
+    ) -> Result<(), WasmError> {
+        let dst_gp = self.map_gp_reg(dst)?;
+        let adrp_off = self.core.text.len();
+        // adrp Xd, sym@PAGE
+        self.core.text.emit_u32(0x9000_0000 | (dst_gp.index() as u32));
+        self.core.native_relocs.push(NativeRelocPatch {
+            offset: adrp_off,
+            kind: RelocKind::Arm64AdrpPage21,
+            target: NativeRelocTarget::LocalFunc(crate::machine::machine_ir::MachineFuncId(func_idx)),
+            addend: 0,
+        });
+        let add_off = self.core.text.len();
+        // add Xd, Xd, sym@PAGEOFF (64-bit ADD immediate, shift=0)
+        self.core
+            .text
+            .emit_u32(0x9100_0000 | ((dst_gp.index() as u32) << 5) | (dst_gp.index() as u32));
+        self.core.native_relocs.push(NativeRelocPatch {
+            offset: add_off,
+            kind: RelocKind::Arm64AddPageOff12,
+            target: NativeRelocTarget::LocalFunc(crate::machine::machine_ir::MachineFuncId(func_idx)),
+            addend: 0,
+        });
+        Ok(())
+    }
+
     pub(super) fn lower_native_memcpy_arm64(
         &mut self,
         dst_ptr: MachineValue,

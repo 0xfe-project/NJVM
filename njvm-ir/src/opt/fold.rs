@@ -403,6 +403,30 @@ pub(crate) fn expr(e: &mut Expr) -> bool {
                 }
             }
         }
+        Expr::Bitcast { from, to, val } => {
+            changed |= expr(val);
+            if let Some((_, v)) = as_const(val) {
+                let folded = match (*from, *to, v) {
+                    (Type::F64, Type::I64 | Type::U64, ConstVal::F64(bits)) => {
+                        Some(ConstVal::I64(bits as i64))
+                    }
+                    (Type::I64 | Type::U64, Type::F64, ConstVal::I64(bits)) => {
+                        Some(ConstVal::F64(bits as u64))
+                    }
+                    (Type::F32, Type::I32 | Type::U32, ConstVal::F32(bits)) => {
+                        Some(ConstVal::I32(bits as i32))
+                    }
+                    (Type::I32 | Type::U32, Type::F32, ConstVal::I32(bits)) => {
+                        Some(ConstVal::F32(bits as u32))
+                    }
+                    _ => None,
+                };
+                if let Some(out) = folded {
+                    *e = Expr::Const { ty: *to, val: out };
+                    return true;
+                }
+            }
+        }
         Expr::Select {
             cond,
             then_val,
@@ -471,7 +495,8 @@ pub(crate) fn expr(e: &mut Expr) -> bool {
         | Expr::GlobalGet(_)
         | Expr::MemorySize
         | Expr::LabelAddr(_)
-        | Expr::ExternGlobalAddr(_) => {}
+        | Expr::ExternGlobalAddr(_)
+        | Expr::FuncAddr(_) => {}
     }
     changed
 }

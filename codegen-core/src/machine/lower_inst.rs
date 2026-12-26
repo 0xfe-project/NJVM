@@ -1049,6 +1049,16 @@ impl<'a> BlockLowerContext<'a> {
                 });
                 LeafLowering::InPlace
             }
+            P::NativeLocalFuncAddr { func_idx } => {
+                let dst = self.alloc_result_value(single_result(results)?)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::NativeLocalFuncAddr {
+                        dst,
+                        func_idx: *func_idx,
+                    },
+                });
+                LeafLowering::InPlace
+            }
             P::NativePtrAdd | P::NativePtrSub => {
                 let (lhs_arg, rhs_arg) = two_args(args)?;
                 let lhs = self.lower_operand(lhs_arg)?;

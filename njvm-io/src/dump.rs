@@ -574,6 +574,10 @@ impl Printer {
                 self.line(format_args!("convert {} -> {}", ty(*from), ty(*to)));
                 self.exprs(&[val]);
             }
+            Expr::Bitcast { from, to, val } => {
+                self.line(format_args!("bitcast {} -> {}", ty(*from), ty(*to)));
+                self.exprs(&[val]);
+            }
             Expr::Select {
                 cond,
                 then_val,
@@ -686,6 +690,7 @@ impl Printer {
                 self.exprs(&[ptr, vec]);
             }
             Expr::ExternGlobalAddr(i) => self.line(format_args!("extern_global.addr {i}")),
+            Expr::FuncAddr(i) => self.line(format_args!("func.addr {i}")),
             Expr::CallC {
                 func_idx,
                 sig_override,

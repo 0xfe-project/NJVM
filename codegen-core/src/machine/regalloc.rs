@@ -1765,6 +1765,7 @@ fn is_rewritable_inst(kind: &MachineInstKind) -> bool {
             | MachineInstKind::TrapIf { .. }
             | MachineInstKind::NativeFrameAddr { .. }
             | MachineInstKind::NativeExternGlobalAddr { .. }
+            | MachineInstKind::NativeLocalFuncAddr { .. }
             | MachineInstKind::NativeMemcpy { .. }
             | MachineInstKind::NativeCallC { .. }
     )
@@ -1811,7 +1812,8 @@ fn rewrite_dynamic_uses(
         MachineInstKind::FloatConst { .. }
         | MachineInstKind::V128Const { .. }
         | MachineInstKind::NativeFrameAddr { .. }
-        | MachineInstKind::NativeExternGlobalAddr { .. } => {}
+        | MachineInstKind::NativeExternGlobalAddr { .. }
+        | MachineInstKind::NativeLocalFuncAddr { .. } => {}
         MachineInstKind::Load { addr, .. } | MachineInstKind::SimdLoad { addr, .. } => {
             rewrite_reg_dyn(&mut addr.base, config, &mut f);
         }
@@ -1944,7 +1946,8 @@ fn rewrite_dynamic_defs(
         | MachineInstKind::Convert { dst, .. }
         | MachineInstKind::Select { dst, .. }
         | MachineInstKind::NativeFrameAddr { dst, .. }
-        | MachineInstKind::NativeExternGlobalAddr { dst, .. } => {
+        | MachineInstKind::NativeExternGlobalAddr { dst, .. }
+        | MachineInstKind::NativeLocalFuncAddr { dst, .. } => {
             rewrite_reg_dyn(dst, config, &mut f);
         }
         MachineInstKind::NativeCallC { result, .. } => {

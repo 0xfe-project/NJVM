@@ -595,7 +595,10 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             walk_expr(lhs, f);
             walk_expr(rhs, f);
         }
-        Expr::Unary { val, .. } | Expr::Convert { val, .. } | Expr::LocalTee { val, .. } => {
+        Expr::Unary { val, .. }
+        | Expr::Convert { val, .. }
+        | Expr::Bitcast { val, .. }
+        | Expr::LocalTee { val, .. } => {
             walk_expr(val, f)
         }
         Expr::Select {
@@ -649,7 +652,8 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | Expr::LocalGet(_)
         | Expr::GlobalGet(_)
         | Expr::LabelAddr(_)
-        | Expr::ExternGlobalAddr(_) => {}
+        | Expr::ExternGlobalAddr(_)
+        | Expr::FuncAddr(_) => {}
     }
 }
 
@@ -677,7 +681,10 @@ impl Expr {
                 f(lhs);
                 f(rhs);
             }
-            Expr::Unary { val, .. } | Expr::Convert { val, .. } | Expr::LocalTee { val, .. } => {
+            Expr::Unary { val, .. }
+            | Expr::Convert { val, .. }
+            | Expr::Bitcast { val, .. }
+            | Expr::LocalTee { val, .. } => {
                 f(val)
             }
             Expr::Select {
@@ -731,7 +738,8 @@ impl Expr {
             | Expr::LocalGet(_)
             | Expr::GlobalGet(_)
             | Expr::LabelAddr(_)
-            | Expr::ExternGlobalAddr(_) => {}
+            | Expr::ExternGlobalAddr(_)
+            | Expr::FuncAddr(_) => {}
         }
     }
 }

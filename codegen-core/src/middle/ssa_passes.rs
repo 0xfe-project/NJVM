@@ -1258,6 +1258,7 @@ fn is_licm_hoistable(kind: &PrimitiveOpKind) -> bool {
         || matches!(
             kind,
             P::NativeExternGlobalAddr { .. }
+                | P::NativeLocalFuncAddr { .. }
                 | P::NativePtrAdd
                 | P::NativePtrSub
                 | P::NativePtrToInt
@@ -1442,6 +1443,7 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                             if matches!(
                                 kind,
                                 PrimitiveOpKind::NativeExternGlobalAddr { .. }
+                                    | PrimitiveOpKind::NativeLocalFuncAddr { .. }
                                     | PrimitiveOpKind::NativeIntToPtr
                             ) && inst.args.iter().all(|a| a.as_value().is_none()) {
                                 pure_const_in_loop[inst.result.0 as usize] = true;

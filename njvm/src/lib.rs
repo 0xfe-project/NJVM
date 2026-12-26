@@ -107,6 +107,17 @@ pub fn compile_artifact(
     level: OptimizationLevel,
     static_data: Option<StaticDataInput>,
 ) -> Result<CompiledArtifact, CodegenError> {
+    compile_artifact_with_sections(target, input, level, static_data.into_iter().collect())
+}
+
+/// Compile a verified Native64 NJVM-IR module with multiple static sections
+/// (`.rodata`, `.data`, `.bss`) and optional multi-symbol bindings per section.
+pub fn compile_artifact_with_sections(
+    target: TargetSpec,
+    input: &Module,
+    level: OptimizationLevel,
+    static_data: codegen_core::collections::Vec<StaticDataInput>,
+) -> Result<CompiledArtifact, CodegenError> {
     let ssa = lower_to_ssa(target, input, level)?;
     codegen_core::compile_artifact(CompileInput::NjvmNative(NjvmCompileInput {
         module: ssa,

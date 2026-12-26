@@ -107,12 +107,12 @@ fn cross_compile_windows_x86_64_and_run_in_wsl() {
     verify_module(&m).expect("verify windows_x86_64 module");
 
     for level in [OptimizationLevel::O0, OptimizationLevel::O2] {
-        let static_data = Some(StaticDataInput {
-            section_name: ".data".into(),
-            align: 16,
-            bytes: fmt.clone(),
-            bind_extern_symbol: Some("__wcc_data".into()),
-        });
+        let static_data = Some(StaticDataInput::data(
+            ".data",
+            16,
+            fmt.clone(),
+            Some("__wcc_data".into()),
+        ));
         let artifact = njvm::compile_artifact(
             TargetSpec::windows_x86_64_aot(),
             &m,
@@ -166,12 +166,12 @@ fn cross_compile_darwin_arm64_macho() {
     verify_module(&m).expect("verify darwin_arm64 module");
 
     for level in [OptimizationLevel::O0, OptimizationLevel::O2] {
-        let static_data = Some(StaticDataInput {
-            section_name: ".data".into(),
-            align: 16,
-            bytes: fmt.clone(),
-            bind_extern_symbol: Some("__wcc_data".into()),
-        });
+        let static_data = Some(StaticDataInput::data(
+            ".data",
+            16,
+            fmt.clone(),
+            Some("__wcc_data".into()),
+        ));
         let artifact = njvm::compile_artifact(
             TargetSpec::darwin_arm64_aot(),
             &m,
@@ -196,7 +196,10 @@ fn cross_compile_darwin_arm64_macho() {
             assert!(out.contains("_aot_main"), "missing _aot_main symbol");
             assert!(out.contains("_printf"), "missing _printf extern symbol");
             assert!(out.contains("ARM64_RELOC_BRANCH26"), "missing BRANCH26 reloc");
-            assert!(out.contains("ARM64_RELOC_GOT_LOAD_PAGE21"), "missing GOT_LOAD_PAGE21 reloc");
+            assert!(
+                out.contains("ARM64_RELOC_PAGE21") && out.contains("ARM64_RELOC_PAGEOFF12"),
+                "missing direct PAGE21/PAGEOFF12 local section relocs"
+            );
         }
         let _ = std::fs::remove_file(&obj_path);
     }

@@ -426,7 +426,8 @@ pub fn visit_source_values(kind: &MachineInstKind, mut f: impl FnMut(&MachineVal
         MachineInstKind::DataDrop { .. }
         | MachineInstKind::ElemDrop { .. }
         | MachineInstKind::NativeFrameAddr { .. }
-        | MachineInstKind::NativeExternGlobalAddr { .. } => {}
+        | MachineInstKind::NativeExternGlobalAddr { .. }
+        | MachineInstKind::NativeLocalFuncAddr { .. } => {}
         MachineInstKind::NativeMemcpy { dst_ptr, src_ptr, .. } => {
             f(dst_ptr);
             f(src_ptr);

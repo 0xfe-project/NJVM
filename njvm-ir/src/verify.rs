@@ -1458,6 +1458,23 @@ impl FnCx<'_, '_> {
                 }
                 Ok(*to)
             }
+            Expr::Bitcast { from, to, val } => {
+                self.expect(val, &[*from])?;
+                let valid = matches!(
+                    (*from, *to),
+                    (Type::F64, Type::I64 | Type::U64)
+                        | (Type::I64 | Type::U64, Type::F64)
+                        | (Type::F32, Type::I32 | Type::U32)
+                        | (Type::I32 | Type::U32, Type::F32)
+                );
+                if !valid {
+                    return Err(VerifyErrorKind::TypeMismatch {
+                        expected: vec![*to],
+                        got: *from,
+                    });
+                }
+                Ok(*to)
+            }
             Expr::Select {
                 cond,
                 then_val,
@@ -1623,6 +1640,15 @@ impl FnCx<'_, '_> {
                     return Err(VerifyErrorKind::ExternGlobalOutOfRange {
                         idx: *idx,
                         count: self.env.module.extern_globals.len() as u32,
+                    });
+                }
+                Ok(Type::Ptr)
+            }
+            Expr::FuncAddr(idx) => {
+                if *idx as usize >= self.env.module.functions.len() {
+                    return Err(VerifyErrorKind::FuncOutOfRange {
+                        idx: *idx,
+                        count: self.env.module.functions.len() as u32,
                     });
                 }
                 Ok(Type::Ptr)

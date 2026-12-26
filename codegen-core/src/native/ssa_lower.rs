@@ -622,9 +622,11 @@ impl<'a> FunctionLowerer<'a> {
                 | Expr::GlobalGet(_)
                 | Expr::MemorySize
                 | Expr::LabelAddr(_)
-                | Expr::ExternGlobalAddr(_) => {}
+                | Expr::ExternGlobalAddr(_)
+                | Expr::FuncAddr(_) => {}
                 Expr::Unary { val, .. }
                 | Expr::Convert { val, .. }
+                | Expr::Bitcast { val, .. }
                 | Expr::Load { ptr: val, .. }
                 | Expr::MemoryGrow { delta: val }
                 | Expr::SimdUnary { val, .. }
@@ -1275,6 +1277,17 @@ impl<'a> FunctionLowerer<'a> {
                 )?;
                 Ok((ptr, native_ptr_type()))
             }
+            Expr::FuncAddr(idx) => {
+                if self.module.functions.get(*idx as usize).is_none() {
+                    return Err(bad("unknown local function"));
+                }
+                let ptr = self.emit_prim(
+                    P::NativeLocalFuncAddr { func_idx: *idx },
+                    &[],
+                    native_ptr_type(),
+                )?;
+                Ok((ptr, native_ptr_type()))
+            }
             Expr::Load {
                 ty, ptr, offset, ..
             } => {
@@ -1321,6 +1334,18 @@ impl<'a> FunctionLowerer<'a> {
             Expr::Binary { op, lhs, rhs, ty } => self.lower_binary(*op, lhs, rhs, *ty),
             Expr::Unary { op, val, ty } => self.lower_unary(*op, val, *ty),
             Expr::Convert { from, to, val } => self.lower_convert(*from, *to, val),
+            Expr::Bitcast { from, to, val } => {
+                let (v, _) = self.lower_expr(val)?;
+                let (op, res_ty) = match (*from, *to) {
+                    (Type::F64, Type::I64 | Type::U64) => (P::I64ReinterpretF64, SsaType::I64),
+                    (Type::I64 | Type::U64, Type::F64) => (P::F64ReinterpretI64, SsaType::F64),
+                    (Type::F32, Type::I32 | Type::U32) => (P::I32ReinterpretF32, SsaType::I32),
+                    (Type::I32 | Type::U32, Type::F32) => (P::F32ReinterpretI32, SsaType::F32),
+                    _ => return Err(bad("unsupported bitcast types")),
+                };
+                let res = self.emit_prim(op, &[v], res_ty)?;
+                Ok((res, res_ty))
+            }
             Expr::Select {
                 cond,
                 then_val,

@@ -29,6 +29,12 @@ pub enum Expr {
         to: Type,
         val: Box<Expr>,
     },
+    /// Zero-cost same-width bitwise reinterpret (e.g. `F64 <-> I64/U64`, `F32 <-> I32/U32`).
+    Bitcast {
+        from: Type,
+        to: Type,
+        val: Box<Expr>,
+    },
     Select {
         cond: Box<Expr>,
         then_val: Box<Expr>,
@@ -111,8 +117,10 @@ pub enum Expr {
         align: u32,
     },
 
-    // NJVM v2: ExternGlobal & CallC expressions
+    // NJVM v2: ExternGlobal, FuncAddr & CallC expressions
     ExternGlobalAddr(u32),
+    /// Address of a function defined in this module (`module.functions[idx]`), producing `Type::Ptr`.
+    FuncAddr(u32),
     CallC {
         func_idx: u32,
         sig_override: Option<u32>,

@@ -800,6 +800,17 @@ impl Cx<'_, '_> {
                 convert(s, *from, *to);
                 Ok(*to)
             }
+            Expr::Bitcast { from, to, val } => {
+                self.expect(s, val, *from)?;
+                match (*from, *to) {
+                    (Type::F64, Type::I64 | Type::U64) => { s.i64_reinterpret_f64(); }
+                    (Type::I64 | Type::U64, Type::F64) => { s.f64_reinterpret_i64(); }
+                    (Type::F32, Type::I32 | Type::U32) => { s.i32_reinterpret_f32(); }
+                    (Type::I32 | Type::U32, Type::F32) => { s.f32_reinterpret_i32(); }
+                    _ => return Err(EraseErrorKind::Unsupported { op: "Bitcast" }),
+                }
+                Ok(*to)
+            }
             Expr::Select {
                 cond,
                 then_val,
@@ -935,6 +946,7 @@ impl Cx<'_, '_> {
                 align,
             } => self.simd_load_lane(s, *width_bits, *lane, ptr, vec, *offset, *align),
             Expr::ExternGlobalAddr(_) => Err(EraseErrorKind::Unsupported { op: "ExternGlobalAddr" }),
+            Expr::FuncAddr(_) => Err(EraseErrorKind::Unsupported { op: "FuncAddr" }),
             Expr::CallC { .. } => Err(EraseErrorKind::Unsupported { op: "CallC" }),
             Expr::CallCIndirect { .. } => Err(EraseErrorKind::Unsupported { op: "CallCIndirect" }),
         }
