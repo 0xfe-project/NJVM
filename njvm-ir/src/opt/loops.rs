@@ -329,7 +329,7 @@ pub(crate) fn body(f: &mut Function) -> bool {
 
         // Statements that could move: pure, memory-free, and somewhere that runs
         // on every way out of the loop.
-        let mut candidates: Vec<(u32, &Expr, usize)> = Vec::new();
+        let mut candidates: Vec<(u32, &Expr, usize, usize)> = Vec::new();
         for m in members.iter() {
             if !must_run(&dom, &exits, *m) {
                 continue;
@@ -347,7 +347,7 @@ pub(crate) fn body(f: &mut Function) -> bool {
                 if !uses_under(ops, &blocks, members, &dom, *idx, *m) {
                     continue;
                 }
-                candidates.push((*idx, val, k));
+                candidates.push((*idx, val, *m, k));
             }
         }
         if candidates.is_empty() {
@@ -357,10 +357,10 @@ pub(crate) fn body(f: &mut Function) -> bool {
         // Invariant: a value whose reads the loop never writes, or that an
         // already chosen statement defines earlier in the same iteration.
         let mut chosen: Vec<usize> = Vec::new();
-        let mut known: Vec<(u32, usize)> = Vec::new();
+        let mut known: Vec<(u32, usize, usize)> = Vec::new();
         loop {
             let mut grew = false;
-            for (i, (local, val, block)) in candidates.iter().enumerate() {
+            for (i, (local, val, block, op_idx)) in candidates.iter().enumerate() {
                 if chosen.contains(&i) {
                     continue;
                 }
@@ -368,13 +368,15 @@ pub(crate) fn body(f: &mut Function) -> bool {
                 reads_of(val, &mut reads);
                 let settled = reads.iter().all(|r| {
                     !written.contains(r)
-                        || known
-                            .iter()
-                            .any(|(l, def)| l == r && has(&dom[*block], *def))
+                        || known.iter().any(|(l, def_blk, def_op)| {
+                            l == r
+                                && ((*def_blk == *block && *def_op < *op_idx)
+                                    || (*def_blk != *block && has(&dom[*block], *def_blk)))
+                        })
                 });
                 if settled {
                     chosen.push(i);
-                    known.push((*local, *block));
+                    known.push((*local, *block, *op_idx));
                     grew = true;
                 }
             }
@@ -382,14 +384,14 @@ pub(crate) fn body(f: &mut Function) -> bool {
                 break;
             }
         }
-        chosen.sort_by_key(|i| candidates[*i].2);
+        chosen.sort_by_key(|i| candidates[*i].3);
         if chosen.is_empty() {
             continue;
         }
 
         let mut target: Option<usize> = None;
         for i in chosen {
-            let (_, val, k) = candidates[i];
+            let (_, val, _, k) = candidates[i];
             if moved[k] {
                 continue;
             }

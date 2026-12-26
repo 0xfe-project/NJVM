@@ -333,6 +333,13 @@ impl<'a> CompilerCore<'a> {
         for slot in &mut self.fp_reg_widths {
             *slot = None;
         }
+        if let Some(function) = self.body.mir_function() {
+            for (i, width) in function.program.fp_reg_init_widths.iter().copied().enumerate() {
+                if i < self.fp_reg_widths.len() {
+                    self.fp_reg_widths[i] = width;
+                }
+            }
+        }
         for param in &block.params {
             if let Some(width) = param.ty.float_width() {
                 self.set_fp_reg_width(param.reg, width)?;

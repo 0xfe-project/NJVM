@@ -350,7 +350,7 @@ pub(crate) fn optimize(program: &mut MachineProgram, config: BackendConfig) {
         entry,
         config,
     );
-    eliminate_dead_params::eliminate_dead_params(&mut program.blocks);
+    eliminate_dead_params::eliminate_dead_params_preserving_entry(&mut program.blocks, entry);
     // Dead cached-local parameters can hide otherwise unused physical lanes.
     // Reuse frame words only after those parameters and edge arguments vanish.
     cache_loop_frame_words::cache_loop_frame_words(

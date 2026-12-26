@@ -344,6 +344,41 @@ mod tests {
         );
     }
 
+    /// Chained invariants whose op index exceeds `blocks.len()` must index `dom`
+    /// by block id rather than op index, and hoist both statements in order.
+    #[test]
+    fn hoists_chained_invariants_when_op_index_exceeds_block_count() {
+        let body = vec![
+            set(0, i32c(0)),
+            // Pad preheader with enough ops so loop body op indices exceed blocks.len().
+            set(4, i32c(1)),
+            set(4, i32c(2)),
+            set(4, i32c(3)),
+            set(4, i32c(4)),
+            set(4, i32c(5)),
+            set(4, i32c(6)),
+            Op::Jmp { target: 1 },
+            label(1),
+            set(2, bin(BinaryOp::Mul, read(1), i32c(4))),
+            set(3, bin(BinaryOp::Add, read(2), i32c(1))),
+            set(0, bin(BinaryOp::Add, read(0), i32c(1))),
+            Op::JmpIf {
+                cond: bin(BinaryOp::Ge, read(0), read(1)),
+                target: 2,
+            },
+            Op::Jmp { target: 1 },
+            label(2),
+            Op::Return {
+                vals: vec![read(3)],
+            },
+        ];
+        let out = run_at(body, 5, Level::O2);
+        let is_inv2 = |o: &Op| matches!(o, Op::LocalSet { idx: 3, .. });
+        assert!(at(&out, is_inv) < at(&out, is_header), "first invariant did not hoist: {out:#?}");
+        assert!(at(&out, is_inv2) < at(&out, is_header), "chained invariant did not hoist: {out:#?}");
+        assert!(at(&out, is_inv) < at(&out, is_inv2), "hoisted order reversed: {out:#?}");
+    }
+
     fn module_of(functions: Vec<Function>) -> Module {
         let mut m = Module::default();
         m.functions = functions;

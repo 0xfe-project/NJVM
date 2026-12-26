@@ -9,6 +9,20 @@ use crate::machine::machine_ir::{
 use super::helpers::{terminator_non_edge_uses_reg, visit_source_values};
 
 pub(super) fn eliminate_dead_params(blocks: &mut [MachineBlock]) {
+    eliminate_dead_params_with_entry(blocks, None);
+}
+
+pub(super) fn eliminate_dead_params_preserving_entry(
+    blocks: &mut [MachineBlock],
+    entry: MachineBlockId,
+) {
+    eliminate_dead_params_with_entry(blocks, Some(entry));
+}
+
+fn eliminate_dead_params_with_entry(
+    blocks: &mut [MachineBlock],
+    preserve_entry: Option<MachineBlockId>,
+) {
     let mut param_offsets = collections::Vec::with_capacity(blocks.len() + 1);
     param_offsets.push(0);
     for block in blocks.iter() {
@@ -34,6 +48,16 @@ pub(super) fn eliminate_dead_params(blocks: &mut [MachineBlock]) {
 
     let mut useful = collections::vec![false; param_count];
     let mut defined = collections::vec![false; param_count];
+
+    if let Some(entry_id) = preserve_entry {
+        for (block_index, block) in blocks.iter().enumerate() {
+            if block.id == entry_id {
+                for slot in &mut useful[param_offsets[block_index]..param_offsets[block_index + 1]] {
+                    *slot = true;
+                }
+            }
+        }
+    }
 
     // Discover direct reads in one pass over each block. Uses are visited
     // before definitions so an instruction that reads and overwrites the same
@@ -382,5 +406,35 @@ mod tests {
         eliminate_dead_params(&mut blocks);
 
         assert_eq!(blocks[0].params.len(), 1);
+    }
+
+    #[test]
+    fn preserves_unused_entry_block_params() {
+        let p0 = MachineReg(4);
+        let p1 = MachineReg(5);
+        let p2 = MachineReg(6);
+        let mut blocks = collections::vec![
+            block(
+                10,
+                &[p0, p1, p2],
+                collections::vec![MachineInst {
+                    kind: MachineInstKind::Move {
+                        owner: MachineRegOwner::LinearValue,
+                        ty: MachineStorageType::GpWord,
+                        dst: MachineReg(7),
+                        src: MachineValue::Reg(p2),
+                    },
+                }],
+                MachineTerminator::Jump(edge(20, &[p1])),
+            ),
+            block(20, &[p1], collections::Vec::new(), MachineTerminator::Return),
+        ];
+
+        eliminate_dead_params_preserving_entry(&mut blocks, MachineBlockId(10));
+
+        // Entry block retains all ABI parameters (including unused p0/p1),
+        // while non-entry block 20 drops its dead parameter p1.
+        assert_eq!(blocks[0].params.len(), 3);
+        assert!(blocks[1].params.is_empty());
     }
 }

@@ -230,3 +230,89 @@ fn all_three_arches_produce_distinct_machine_code_on_same_host() {
     assert_ne!(o_x64.sections[0].bytes, o_rv64.sections[0].bytes);
     assert_ne!(o_arm.sections[0].bytes, o_rv64.sections[0].bytes);
 }
+
+#[test]
+fn non_entry_block_preserves_fp_reg_init_widths_on_x86_64() {
+    use codegen_core::machine::machine_ir::{
+        MachineFloatBinaryOp, MachineFloatWidth, MachineRegOwner, MachineStorageType,
+    };
+
+    let spec = TargetSpec::wasm_aot(TargetArch::X86_64, TargetOs::Linux, false, false);
+    let config = spec.backend_config();
+    let fp0 = MachineReg(MACHINE_FIXED_REG_COUNT + u16::from(config.gp_dynamic_budget));
+    let mut fp_init = vec![None; usize::from(config.fp_dynamic_budget)];
+    fp_init[0] = Some(MachineFloatWidth::F64);
+
+    // Block 0 defines fp0 and jumps to Block 1 without passing fp0 as a block param;
+    // Block 1 reads fp0 (relying on fp_reg_init_widths populated by regalloc).
+    let func = MachineFunction {
+        id: MachineFuncId(0),
+        program: MachineProgram {
+            entry: MachineBlockId(0),
+            fp_reg_init_widths: fp_init,
+            blocks: vec![
+                MachineBlock {
+                    id: MachineBlockId(0),
+                    params: vec![],
+                    ops: vec![MachineInst {
+                        kind: MachineInstKind::Move {
+                            owner: MachineRegOwner::LinearValue,
+                            ty: MachineStorageType::Fp64,
+                            dst: fp0,
+                            src: MachineValue::Imm64(1.0_f64.to_bits()),
+                        },
+                    }],
+                    terminator: MachineTerminator::Jump(MachineEdge {
+                        target: MachineBlockId(1),
+                        args: vec![],
+                    }),
+                },
+                MachineBlock {
+                    id: MachineBlockId(1),
+                    params: vec![],
+                    ops: vec![MachineInst {
+                        kind: MachineInstKind::FloatBinary {
+                            width: MachineFloatWidth::F64,
+                            op: MachineFloatBinaryOp::Add,
+                            dst: fp0,
+                            lhs: MachineValue::Reg(fp0),
+                            rhs: MachineValue::Reg(fp0),
+                        },
+                    }],
+                    terminator: MachineTerminator::Return,
+                },
+            ],
+        },
+        preserved_clobbers: vec![],
+        regalloc_record: Default::default(),
+    };
+
+    let abi = MachineModuleAbi {
+        memory0_is64: spec.memory0_is64(),
+        memory0_shared: spec.memory0_is_shared(),
+        functions: vec![MachineFunctionAbi {
+            id: MachineFuncId(0),
+            param_locs: vec![],
+            frame_prefix_slots: 0,
+            total_frame_slots: 2,
+            helper_scratch: None,
+            return_results: None,
+            return_abi: MachineReturnAbi::None,
+            init_locals: vec![],
+        }],
+    };
+    let module = MachineModule {
+        config,
+        functions: vec![func],
+        consts: vec![],
+    };
+
+    let obj = compile_module_to_object(spec, &module, &abi)
+        .expect("non-entry block should retain fp_reg_init_widths");
+    let text = obj
+        .sections
+        .iter()
+        .find(|s| s.kind == SectionKind::Text)
+        .expect(".text");
+    assert!(!text.bytes.is_empty());
+}
