@@ -27,9 +27,9 @@ use crate::op::{LabelId, Op};
 use crate::types::{BinaryOp, ConstVal, Type};
 
 const MAX_BODY: usize = 64;
-const MAX_SINGLE_CALL_BODY: usize = 160;
+const MAX_SINGLE_CALL_BODY: usize = 280;
 const MAX_PARAMS: usize = 6;
-const MAX_CALLER_BODY: usize = 512;
+const MAX_CALLER_BODY: usize = 4096;
 const MAX_MERGED_FRAME: u32 = 1 << 16;
 
 fn round16(n: u32) -> u32 {
@@ -348,7 +348,7 @@ pub(crate) fn module(m: &mut Module) -> bool {
         .map(|(i, f)| {
             // Single-use private functions (e.g. direct function called only by its
             // entry wrapper) can inline up to MAX_SINGLE_CALL_BODY without code bloat.
-            let budget = if direct_calls[i] == 1 && !externally_ref[i] && m.functions.len() > 2 {
+            let budget = if direct_calls[i] <= 2 && !externally_ref[i] && m.functions.len() > 2 {
                 MAX_SINGLE_CALL_BODY
             } else {
                 MAX_BODY

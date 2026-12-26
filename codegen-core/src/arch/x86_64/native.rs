@@ -234,20 +234,71 @@ fn round16(n: u32) -> u32 {
     (n + 15) & !15
 }
 
-fn native_frame_alloc(abi: TargetAbi, total_frame_bytes: u32) -> u32 {
+fn native_frame_alloc(abi: TargetAbi, total_frame_bytes: u32, saved_gp_count: usize) -> u32 {
     let user = round16(total_frame_bytes);
+    // On entry after `call`, RSP ≡ 8 (mod 16). After `saved_gp_count` 8-byte pushes,
+    // RSP ≡ 0 (mod 16) iff `saved_gp_count` is odd, otherwise we need +8 bytes of alignment.
+    let align_pad = if saved_gp_count % 2 == 0 { 8 } else { 0 };
     if abi == TargetAbi::Win64 {
-        // 8 callee-saved GP pushes (64B) + ret addr (8B) = 72B (mod 16 == 8).
-        // Add 8B alignment + 160B for XMM6..XMM15 saved above user frame.
-        user + WIN64_XMM_SAVE_BYTES + 8
+        user + WIN64_XMM_SAVE_BYTES + align_pad
     } else {
-        // 6 callee-saved pushes (48B) + ret addr (8B) = 56B (mod 16 == 8).
-        // Adding 8 + round16(total_frame_bytes) makes RSP 16-byte aligned.
-        user + 8
+        user + align_pad
     }
 }
 
 impl<'a> X86_64Backend<'a> {
+    /// Computes the exact subset of callee-saved GP registers that must be saved/restored
+    /// by this native function. Always includes `RBP` (frame pointer); on Win64 keeps the
+    /// full callee-saved set; on SysV includes only callee-saved GP regs touched by entry
+    /// params, block params, instruction defs/uses, or terminators.
+    fn native_saved_gp_regs(&self, target_abi: TargetAbi) -> Result<Vec<X86Reg>, WasmError> {
+        let all = native_callee_saved_gp(target_abi);
+        if target_abi == TargetAbi::Win64 {
+            return Ok(all.to_vec());
+        }
+        let ctx = self
+            .core
+            .native_ctx
+            .ok_or_else(|| WasmError::internal("missing native_ctx"))?;
+        let func = self.core.mir_function()?;
+        let backend = self.core.compiled.backend();
+        let mut used_mask: u16 = 1u16 << (X86Reg::RBP as u8);
+        let mark_reg = |mreg: MachineReg, mask: &mut u16| {
+            if !self.core.is_fp_reg(mreg) {
+                if let Ok(xreg) = abi::map_reg_with_config(mreg, backend) {
+                    *mask |= 1u16 << (xreg as u8);
+                }
+            }
+        };
+        for mp in ctx.entry_params {
+            mark_reg(mp.reg, &mut used_mask);
+        }
+        for block in &func.program.blocks {
+            for p in &block.params {
+                mark_reg(p.reg, &mut used_mask);
+            }
+            for inst in &block.ops {
+                inst.kind.for_each_defined_reg(|r| mark_reg(r, &mut used_mask));
+                crate::machine::peephole::helpers::visit_source_values(&inst.kind, |v| {
+                    if let MachineValue::Reg(r) = *v {
+                        mark_reg(r, &mut used_mask);
+                    }
+                });
+            }
+            crate::machine::peephole::helpers::visit_terminator_source_regs(
+                &block.terminator,
+                |r| mark_reg(r, &mut used_mask),
+            );
+        }
+        let mut out = Vec::with_capacity(all.len());
+        for &r in all {
+            if (used_mask & (1u16 << (r as u8))) != 0 {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) fn lower_native_prologue_x64(&mut self) -> Result<(), WasmError> {
         let ctx = self
             .core
@@ -255,10 +306,10 @@ impl<'a> X86_64Backend<'a> {
             .ok_or_else(|| WasmError::internal("missing native_ctx in x86_64 native prologue"))?;
         let target_abi = self.core.compiled.target().abi;
         let is_win64 = target_abi == TargetAbi::Win64;
-        let alloc = native_frame_alloc(target_abi, ctx.meta.total_frame_bytes);
-        let saved_gp = native_callee_saved_gp(target_abi);
+        let saved_gp = self.native_saved_gp_regs(target_abi)?;
+        let alloc = native_frame_alloc(target_abi, ctx.meta.total_frame_bytes, saved_gp.len());
 
-        for &reg in saved_gp {
+        for &reg in &saved_gp {
             enc::push(&mut self.core.text, reg);
         }
         emit_sub_rsp(&mut self.core.text, alloc);
@@ -476,7 +527,8 @@ impl<'a> X86_64Backend<'a> {
             .ok_or_else(|| WasmError::internal("missing native_ctx in x86_64 native return"))?;
         let target_abi = self.core.compiled.target().abi;
         let is_win64 = target_abi == TargetAbi::Win64;
-        let alloc = native_frame_alloc(target_abi, ctx.meta.total_frame_bytes);
+        let saved_gp = self.native_saved_gp_regs(target_abi)?;
+        let alloc = native_frame_alloc(target_abi, ctx.meta.total_frame_bytes, saved_gp.len());
         let fp = map_fixed_reg(MACHINE_FP_REG);
 
         if let Some(val) = value {
@@ -557,7 +609,7 @@ impl<'a> X86_64Backend<'a> {
             }
         }
         emit_add_rsp(&mut self.core.text, alloc);
-        for &reg in native_callee_saved_gp(target_abi).iter().rev() {
+        for &reg in saved_gp.iter().rev() {
             enc::pop(&mut self.core.text, reg);
         }
         enc::ret(&mut self.core.text);

@@ -977,6 +977,60 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    /// Peels constant byte offsets from `ptr + const` chains so loads/stores use the
+    /// hardware displacement directly instead of materializing an extra pointer value.
+    fn decompose_ptr_offset<'b>(mut ptr: &'b Expr, base_offset: u32) -> (&'b Expr, u32) {
+        let mut total = u64::from(base_offset);
+        fn const_u64_offset(e: &Expr) -> Option<u64> {
+            match e {
+                Expr::Const {
+                    val: ConstVal::I64(v),
+                    ..
+                } if *v >= 0 => Some(*v as u64),
+                Expr::Const {
+                    val: ConstVal::I32(v),
+                    ..
+                } if *v >= 0 => Some(*v as u64),
+                Expr::Convert {
+                    from: Type::U64 | Type::I64 | Type::U32 | Type::I32,
+                    to: Type::Ptr | Type::U64 | Type::I64,
+                    val,
+                } => const_u64_offset(val),
+                _ => None,
+            }
+        }
+        loop {
+            let Expr::Binary {
+                op: BinaryOp::Add,
+                lhs,
+                rhs,
+                ty: Type::Ptr,
+            } = ptr
+            else {
+                break;
+            };
+            if let Some(k) = const_u64_offset(rhs) {
+                if let Some(next) = total.checked_add(k) {
+                    if next <= i32::MAX as u64 {
+                        total = next;
+                        ptr = lhs;
+                        continue;
+                    }
+                }
+            } else if let Some(k) = const_u64_offset(lhs) {
+                if let Some(next) = total.checked_add(k) {
+                    if next <= i32::MAX as u64 {
+                        total = next;
+                        ptr = rhs;
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        (ptr, total as u32)
+    }
+
     /// Sign- or zero-extend a narrow integer in i32 for signed/unsigned comparisons/divisions.
     fn normalize_narrow(&mut self, val: SsaValue, ty: Type) -> Result<SsaValue> {
         match ty {
@@ -1021,9 +1075,10 @@ impl<'a> FunctionLowerer<'a> {
                         return Err(bad("invalid external store"));
                     }
                 }
-                let (p, _) = self.lower_expr(ptr)?;
+                let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr, *offset);
+                let (p, _) = self.lower_expr(base_ptr)?;
                 let (v, _) = self.lower_expr(val)?;
-                let off = i32::try_from(*offset).map_err(|_| bad("native store offset overflow"))?;
+                let off = i32::try_from(folded_off).map_err(|_| bad("native store offset overflow"))?;
                 let prim = match ty {
                     MemType::I8 | MemType::U8 => P::NativeStoreI8 { offset: off },
                     MemType::I16 | MemType::U16 => P::NativeStoreI16 { offset: off },
@@ -1291,8 +1346,9 @@ impl<'a> FunctionLowerer<'a> {
             Expr::Load {
                 ty, ptr, offset, ..
             } => {
-                let (p, _) = self.lower_expr(ptr)?;
-                let off = i32::try_from(*offset).map_err(|_| bad("native load offset overflow"))?;
+                let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr, *offset);
+                let (p, _) = self.lower_expr(base_ptr)?;
+                let off = i32::try_from(folded_off).map_err(|_| bad("native load offset overflow"))?;
                 let (prim, res_ty) = match ty {
                     MemType::I8 => (P::NativeLoadI8S { offset: off }, SsaType::I32),
                     MemType::U8 => (P::NativeLoadI8U { offset: off }, SsaType::I32),
@@ -1793,6 +1849,22 @@ impl<'a> FunctionLowerer<'a> {
             let (as_i64, _) = self.convert_non_ptr(from, Type::U64, v)?;
             let ptr = self.emit_prim(P::NativeIntToPtr, &[as_i64], native_ptr_type())?;
             return Ok((ptr, native_ptr_type()));
+        }
+
+        // Unsigned narrow loads (`MemType::U8` / `MemType::U16`) are already zero-extended
+        // in `i32` by `NativeLoadI8U` / `NativeLoadI16U`, so widening to `u32`/`i32` needs no
+        // redundant `& 0xff` / `& 0xffff` mask.
+        let already_zero_ext = matches!(
+            (from, val),
+            (Type::U8, Expr::Load { ty: MemType::U8, .. })
+                | (Type::U16, Expr::Load { ty: MemType::U16, .. })
+        );
+        if already_zero_ext && matches!(to, Type::U32 | Type::I32) {
+            return Ok((v, to_ssa));
+        }
+        if already_zero_ext && matches!(to, Type::U64 | Type::I64) {
+            let ext = self.emit_prim(P::I64ExtendI32U, &[v], SsaType::I64)?;
+            return Ok((ext, to_ssa));
         }
 
         self.convert_non_ptr(from, to, v)
