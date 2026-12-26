@@ -3,7 +3,7 @@ name = "aot-core"
 version.workspace = true
 edition = "2021"
 rust-version = "1.94"
-description = "Linux ELF64 relocatable object writer for codegen-core"
+description = "ELF64, Mach-O 64, and PE/COFF 64 relocatable object writer for codegen-core"
 license = "Apache-2.0"
 
 [dependencies]

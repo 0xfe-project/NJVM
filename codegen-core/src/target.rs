@@ -17,18 +17,23 @@ pub enum TargetOs {
     Linux,
     Darwin,
     Ios,
+    Windows,
     Wasi,
     None,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TargetAbi {
-    /// Linux x86_64 System V AMD64 ABI
+    /// Linux / macOS x86_64 System V AMD64 ABI
     SysV,
+    /// Windows x86_64 Microsoft x64 ABI
+    Win64,
     /// Linux AArch64 AAPCS64
     Aapcs64Linux,
     /// Apple macOS / iOS AArch64 ABI (x18 reserved, stack variadics, sub-word stack args)
     Aapcs64Darwin,
+    /// Windows AArch64 ABI (x18 reserved for TEB)
+    Aapcs64Windows,
     /// Wasm32 sandbox ABI
     Wasm32,
 }
@@ -102,6 +107,51 @@ impl TargetSpec {
         }
     }
 
+    pub const fn darwin_x86_64_aot() -> Self {
+        Self {
+            arch: TargetArch::X86_64,
+            os: TargetOs::Darwin,
+            abi: TargetAbi::SysV,
+            exec_mode: ExecMode::Native64,
+            pic: true,
+            symbol_prefix: SymbolPrefix::Underscore,
+            reserve_x18: false,
+            variadic_on_stack: false,
+            allow_raw_syscall: false,
+            use_guard_pages: false,
+        }
+    }
+
+    pub const fn windows_x86_64_aot() -> Self {
+        Self {
+            arch: TargetArch::X86_64,
+            os: TargetOs::Windows,
+            abi: TargetAbi::Win64,
+            exec_mode: ExecMode::Native64,
+            pic: true,
+            symbol_prefix: SymbolPrefix::None,
+            reserve_x18: false,
+            variadic_on_stack: false,
+            allow_raw_syscall: false,
+            use_guard_pages: false,
+        }
+    }
+
+    pub const fn windows_arm64_aot() -> Self {
+        Self {
+            arch: TargetArch::AArch64,
+            os: TargetOs::Windows,
+            abi: TargetAbi::Aapcs64Windows,
+            exec_mode: ExecMode::Native64,
+            pic: true,
+            symbol_prefix: SymbolPrefix::None,
+            reserve_x18: true,
+            variadic_on_stack: false,
+            allow_raw_syscall: false,
+            use_guard_pages: false,
+        }
+    }
+
     pub const fn darwin_arm64_aot() -> Self {
         Self {
             arch: TargetArch::AArch64,
@@ -157,9 +207,12 @@ impl TargetSpec {
         memory0_is_shared: bool,
     ) -> Self {
         let is_apple = matches!(os, TargetOs::Darwin | TargetOs::Ios);
-        let abi = match (arch, is_apple) {
-            (TargetArch::AArch64, true) => TargetAbi::Aapcs64Darwin,
-            (TargetArch::AArch64, false) => TargetAbi::Aapcs64Linux,
+        let is_windows = matches!(os, TargetOs::Windows);
+        let abi = match (arch, os) {
+            (TargetArch::AArch64, TargetOs::Darwin | TargetOs::Ios) => TargetAbi::Aapcs64Darwin,
+            (TargetArch::AArch64, TargetOs::Windows) => TargetAbi::Aapcs64Windows,
+            (TargetArch::AArch64, _) => TargetAbi::Aapcs64Linux,
+            (TargetArch::X86_64, TargetOs::Windows) => TargetAbi::Win64,
             _ => TargetAbi::SysV,
         };
         Self {
@@ -172,7 +225,7 @@ impl TargetSpec {
             },
             pic: true,
             symbol_prefix: if is_apple { SymbolPrefix::Underscore } else { SymbolPrefix::None },
-            reserve_x18: is_apple,
+            reserve_x18: is_apple || is_windows,
             variadic_on_stack: is_apple,
             allow_raw_syscall: false,
             use_guard_pages: false,

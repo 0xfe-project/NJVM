@@ -1,11 +1,53 @@
-//! Linux ELF64 ET_REL writer. Target selection is independent of the host.
+//! Multi-format relocatable object writer (ELF64, Mach-O 64, PE/COFF 64).
+//! Target selection is independent of the host.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use codegen_core::*;
 
-type Result<T> = core::result::Result<T, &'static str>;
+mod coff;
+mod macho;
+
+pub use coff::{emit_artifact_coff, emit_coff};
+pub use macho::{emit_artifact_macho, emit_macho};
+
+pub(crate) type Result<T> = core::result::Result<T, &'static str>;
+
+/// Object file format selected by target OS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectFormat {
+    Elf,
+    MachO,
+    Coff,
+}
+
+/// Determine the native object format for a `TargetSpec`.
+pub fn format_for_target(target: TargetSpec) -> Result<ObjectFormat> {
+    match target.os {
+        TargetOs::Linux => Ok(ObjectFormat::Elf),
+        TargetOs::Darwin | TargetOs::Ios => Ok(ObjectFormat::MachO),
+        TargetOs::Windows => Ok(ObjectFormat::Coff),
+        _ => Err("unsupported object target OS"),
+    }
+}
+
+/// Serialize a `codegen_core::CompiledObject` into its target-native relocatable object format
+/// (ELF64 for Linux, Mach-O 64 for Darwin/iOS, PE/COFF 64 for Windows).
+pub fn emit_object(obj: &CompiledObject) -> Result<Vec<u8>> {
+    match format_for_target(obj.target)? {
+        ObjectFormat::Elf => emit_elf(obj),
+        ObjectFormat::MachO => emit_macho(obj),
+        ObjectFormat::Coff => emit_coff(obj),
+    }
+}
+
+/// Serialize a `codegen_core::CompiledArtifact` into its target-native relocatable object format
+/// after validating artifact section invariants.
+pub fn emit_artifact_object(artifact: &CompiledArtifact) -> Result<Vec<u8>> {
+    validate_artifact_sections(artifact).map_err(|_| "invalid compiled artifact")?;
+    emit_object(&artifact.object)
+}
 const HEADER: usize = 64;
 const SYM_SIZE: usize = 24;
 const RELA_SIZE: u64 = 24;
