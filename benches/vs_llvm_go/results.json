@@ -1,0 +1,205 @@
+{
+  "env": {
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12600KF",
+    "os": "Linux 6.6.87.2-microsoft-standard-WSL2 x86_64",
+    "clang": "clang version 23.1.5",
+    "go": "go version go1.27.4-X:nodwarf5 linux/amd64",
+    "njvmCommit": "2bdf247",
+    "runs": 5,
+    "compileRuns": 5
+  },
+  "benches": [
+    "matmul",
+    "pi",
+    "mergesort",
+    "nqueens",
+    "compile_scale"
+  ],
+  "results": {
+    "matmul": {
+      "njvm_o1": {
+        "checksum": "checksum 10276522263000",
+        "runtimeMs": 820.85,
+        "compileMs": 30.37,
+        "sizeBytes": 15216,
+        "sizeStrippedBytes": 12008
+      },
+      "njvm_o2": {
+        "checksum": "checksum 10276522263000",
+        "runtimeMs": 278.01,
+        "compileMs": 31.17,
+        "sizeBytes": 13392,
+        "sizeStrippedBytes": 10184
+      },
+      "llvm_o1": {
+        "checksum": "checksum 10276522263000",
+        "runtimeMs": 264.39,
+        "compileMs": 195.29,
+        "sizeBytes": 16064,
+        "sizeStrippedBytes": 14488
+      },
+      "llvm_o2": {
+        "checksum": "checksum 10276522263000",
+        "runtimeMs": 291.27,
+        "compileMs": 140.72,
+        "sizeBytes": 16064,
+        "sizeStrippedBytes": 14488
+      },
+      "go": {
+        "checksum": "checksum 10276522263000",
+        "runtimeMs": 286.53,
+        "compileMs": 166.5,
+        "sizeBytes": 2425647,
+        "sizeStrippedBytes": 1524152
+      }
+    },
+    "pi": {
+      "njvm_o1": {
+        "checksum": "checksum 452413269",
+        "runtimeMs": 1526.9,
+        "compileMs": 31.62,
+        "sizeBytes": 13424,
+        "sizeStrippedBytes": 10216
+      },
+      "njvm_o2": {
+        "checksum": "checksum 452413269",
+        "runtimeMs": 195.26,
+        "compileMs": 32.08,
+        "sizeBytes": 12640,
+        "sizeStrippedBytes": 9432
+      },
+      "llvm_o1": {
+        "checksum": "checksum 452413269",
+        "runtimeMs": 213.95,
+        "compileMs": 175.27,
+        "sizeBytes": 15984,
+        "sizeStrippedBytes": 14488
+      },
+      "llvm_o2": {
+        "checksum": "checksum 452413269",
+        "runtimeMs": 161.4,
+        "compileMs": 87.99,
+        "sizeBytes": 15984,
+        "sizeStrippedBytes": 14488
+      },
+      "go": {
+        "checksum": "checksum 452413269",
+        "runtimeMs": 234.49,
+        "compileMs": 149.72,
+        "sizeBytes": 2424686,
+        "sizeStrippedBytes": 1524152
+      }
+    },
+    "mergesort": {
+      "njvm_o1": {
+        "checksum": "checksum 4579674966457524707",
+        "runtimeMs": 277.32,
+        "compileMs": 31.48,
+        "sizeBytes": 17056,
+        "sizeStrippedBytes": 13848
+      },
+      "njvm_o2": {
+        "checksum": "checksum 4579674966457524707",
+        "runtimeMs": 124.82,
+        "compileMs": 30.86,
+        "sizeBytes": 13888,
+        "sizeStrippedBytes": 10680
+      },
+      "llvm_o1": {
+        "checksum": "checksum 4579674966457524707",
+        "runtimeMs": 62.78,
+        "compileMs": 127.82,
+        "sizeBytes": 16152,
+        "sizeStrippedBytes": 14504
+      },
+      "llvm_o2": {
+        "checksum": "checksum 4579674966457524707",
+        "runtimeMs": 62.7,
+        "compileMs": 160.32,
+        "sizeBytes": 16152,
+        "sizeStrippedBytes": 14504
+      },
+      "go": {
+        "checksum": "checksum 4579674966457524707",
+        "runtimeMs": 97.63,
+        "compileMs": 230.73,
+        "sizeBytes": 2423175,
+        "sizeStrippedBytes": 1524152
+      }
+    },
+    "nqueens": {
+      "njvm_o1": {
+        "checksum": "checksum 365596",
+        "runtimeMs": 323.41,
+        "compileMs": 32.76,
+        "sizeBytes": 13424,
+        "sizeStrippedBytes": 10216
+      },
+      "njvm_o2": {
+        "checksum": "checksum 365596",
+        "runtimeMs": 164.98,
+        "compileMs": 27.63,
+        "sizeBytes": 12832,
+        "sizeStrippedBytes": 9624
+      },
+      "llvm_o1": {
+        "checksum": "checksum 365596",
+        "runtimeMs": 147.63,
+        "compileMs": 110.07,
+        "sizeBytes": 16080,
+        "sizeStrippedBytes": 14488
+      },
+      "llvm_o2": {
+        "checksum": "checksum 365596",
+        "runtimeMs": 147.24,
+        "compileMs": 172.54,
+        "sizeBytes": 16080,
+        "sizeStrippedBytes": 14488
+      },
+      "go": {
+        "checksum": "checksum 365596",
+        "runtimeMs": 158.18,
+        "compileMs": 175.93,
+        "sizeBytes": 2425214,
+        "sizeStrippedBytes": 1524152
+      }
+    },
+    "compile_scale": {
+      "njvm_o1": {
+        "checksum": "checksum 2374801578324430910",
+        "runtimeMs": 66.64,
+        "compileMs": 79.49,
+        "sizeBytes": 217296,
+        "sizeStrippedBytes": 214088
+      },
+      "njvm_o2": {
+        "checksum": "checksum 2374801578324430910",
+        "runtimeMs": 25.76,
+        "compileMs": 78.13,
+        "sizeBytes": 46032,
+        "sizeStrippedBytes": 42824
+      },
+      "llvm_o1": {
+        "checksum": "checksum 2374801578324430910",
+        "runtimeMs": 29.27,
+        "compileMs": 335.76,
+        "sizeBytes": 36472,
+        "sizeStrippedBytes": 34968
+      },
+      "llvm_o2": {
+        "checksum": "checksum 2374801578324430910",
+        "runtimeMs": 29.18,
+        "compileMs": 445.43,
+        "sizeBytes": 36472,
+        "sizeStrippedBytes": 34968
+      },
+      "go": {
+        "checksum": "checksum 2374801578324430910",
+        "runtimeMs": 25.57,
+        "compileMs": 174.35,
+        "sizeBytes": 2487960,
+        "sizeStrippedBytes": 1565112
+      }
+    }
+  }
+}

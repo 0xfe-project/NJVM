@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="370" viewBox="0 0 820 370" role="img" aria-label="Execution Time — NJVM vs LLVM -O1 vs Go">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .title { font-size: 16px; font-weight: 700; fill: #111827; }
+    .subtitle { font-size: 11.5px; fill: #6b7280; }
+    .axis-label { font-size: 11px; fill: #6b7280; }
+    .cat-label { font-size: 12px; font-weight: 600; fill: #374151; }
+    .bar-val { font-size: 10.5px; font-weight: 600; fill: #1f2937; }
+    .legend { font-size: 11.5px; fill: #374151; }
+  </style>
+  <rect x="0.5" y="0.5" width="819" height="369" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  <text x="24" y="30" class="title">Execution Time — NJVM vs LLVM -O1 vs Go</text>
+  <text x="24" y="48" class="subtitle">Wall-clock execution time (ms, lower is better) · identical verified checksums across C and Go</text>
+  <rect x="706.5" y="60" width="10" height="10" rx="2.5" fill="#06b6d4"/>
+  <text x="721.5" y="69" class="legend">Go (go1.27)</text>
+  <rect x="551.0" y="60" width="10" height="10" rx="2.5" fill="#3b82f6"/>
+  <text x="566.0" y="69" class="legend">LLVM -O1 (Clang 23)</text>
+  <rect x="382.5" y="60" width="10" height="10" rx="2.5" fill="#f97316"/>
+  <text x="397.5" y="69" class="legend">NJVM -O2 (WCC + mold)</text>
+  <line x1="68" y1="318.0" x2="796" y2="318.0" stroke="#d1d5db" stroke-width="1"/>
+  <text x="60" y="322.0" text-anchor="end" class="axis-label">0</text>
+  <line x1="68" y1="270.8" x2="796" y2="270.8" stroke="#f3f4f6" stroke-width="1"/>
+  <text x="60" y="274.8" text-anchor="end" class="axis-label">80</text>
+  <line x1="68" y1="223.6" x2="796" y2="223.6" stroke="#f3f4f6" stroke-width="1"/>
+  <text x="60" y="227.6" text-anchor="end" class="axis-label">160</text>
+  <line x1="68" y1="176.4" x2="796" y2="176.4" stroke="#f3f4f6" stroke-width="1"/>
+  <text x="60" y="180.4" text-anchor="end" class="axis-label">240</text>
+  <line x1="68" y1="129.2" x2="796" y2="129.2" stroke="#f3f4f6" stroke-width="1"/>
+  <text x="60" y="133.2" text-anchor="end" class="axis-label">320</text>
+  <line x1="68" y1="82.0" x2="796" y2="82.0" stroke="#f3f4f6" stroke-width="1"/>
+  <text x="60" y="86.0" text-anchor="end" class="axis-label">400</text>
+  <text x="16" y="200.0" text-anchor="middle" transform="rotate(-90 16 200.0)" class="axis-label">Time (ms)</text>
+  <rect x="88.4" y="154.0" width="31.6" height="164.0" rx="3" fill="#f97316"/>
+  <text x="104.2" y="149.0" text-anchor="middle" class="bar-val">278</text>
+  <rect x="125.0" y="162.0" width="31.6" height="156.0" rx="3" fill="#3b82f6"/>
+  <text x="140.8" y="157.0" text-anchor="middle" class="bar-val">264</text>
+  <rect x="161.6" y="148.9" width="31.6" height="169.1" rx="3" fill="#06b6d4"/>
+  <text x="177.4" y="143.9" text-anchor="middle" class="bar-val">287</text>
+  <text x="140.8" y="340.0" text-anchor="middle" class="cat-label">matmul</text>
+  <rect x="234.0" y="202.8" width="31.6" height="115.2" rx="3" fill="#f97316"/>
+  <text x="249.8" y="197.8" text-anchor="middle" class="bar-val">195</text>
+  <rect x="270.6" y="191.8" width="31.6" height="126.2" rx="3" fill="#3b82f6"/>
+  <text x="286.4" y="186.8" text-anchor="middle" class="bar-val">214</text>
+  <rect x="307.2" y="179.7" width="31.6" height="138.3" rx="3" fill="#06b6d4"/>
+  <text x="323.0" y="174.7" text-anchor="middle" class="bar-val">234</text>
+  <text x="286.4" y="340.0" text-anchor="middle" class="cat-label">pi</text>
+  <rect x="379.6" y="244.4" width="31.6" height="73.6" rx="3" fill="#f97316"/>
+  <text x="395.4" y="239.4" text-anchor="middle" class="bar-val">125</text>
+  <rect x="416.2" y="281.0" width="31.6" height="37.0" rx="3" fill="#3b82f6"/>
+  <text x="432.0" y="276.0" text-anchor="middle" class="bar-val">62.8</text>
+  <rect x="452.8" y="260.4" width="31.6" height="57.6" rx="3" fill="#06b6d4"/>
+  <text x="468.6" y="255.4" text-anchor="middle" class="bar-val">97.6</text>
+  <text x="432.0" y="340.0" text-anchor="middle" class="cat-label">mergesort</text>
+  <rect x="525.2" y="220.7" width="31.6" height="97.3" rx="3" fill="#f97316"/>
+  <text x="541.0" y="215.7" text-anchor="middle" class="bar-val">165</text>
+  <rect x="561.8" y="230.9" width="31.6" height="87.1" rx="3" fill="#3b82f6"/>
+  <text x="577.6" y="225.9" text-anchor="middle" class="bar-val">148</text>
+  <rect x="598.4" y="224.7" width="31.6" height="93.3" rx="3" fill="#06b6d4"/>
+  <text x="614.2" y="219.7" text-anchor="middle" class="bar-val">158</text>
+  <text x="577.6" y="340.0" text-anchor="middle" class="cat-label">nqueens</text>
+  <rect x="670.8" y="302.8" width="31.6" height="15.2" rx="3" fill="#f97316"/>
+  <text x="686.6" y="297.8" text-anchor="middle" class="bar-val">25.8</text>
+  <rect x="707.4" y="300.7" width="31.6" height="17.3" rx="3" fill="#3b82f6"/>
+  <text x="723.2" y="295.7" text-anchor="middle" class="bar-val">29.3</text>
+  <rect x="744.0" y="302.9" width="31.6" height="15.1" rx="3" fill="#06b6d4"/>
+  <text x="759.8" y="297.9" text-anchor="middle" class="bar-val">25.6</text>
+  <text x="723.2" y="340.0" text-anchor="middle" class="cat-label">compile_scale</text>
+  <line x1="68" y1="318" x2="796" y2="318" stroke="#d1d5db" stroke-width="1.2"/>
+  <text x="24" y="358" class="axis-label">12th Gen Intel(R) Core(TM) i5-12600KF · Linux x86_64 · median of 5 runs · lower is better</text>
+</svg>

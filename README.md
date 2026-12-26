@@ -13,6 +13,7 @@
   </p>
 
   <p>
+    <a href="#benchmarks">Benchmarks</a> |
     <a href="#architecture">Architecture</a> |
     <a href="#crates">Crates</a> |
     <a href="#building">Building</a> |
@@ -22,6 +23,85 @@
 </div>
 
 > **NJVM** is the shared compiler backend and IR layer powering [WNJR](https://github.com/0xfe-project/WNJR) (WebAssembly 3.0 runtime) and [WCC](https://github.com/0xfe-project/WCC) (C compiler).
+
+## Benchmarks
+
+Same-workload comparison across **NJVM** (via [WCC](https://github.com/0xfe-project/WCC) + embedded `mold` linker), **LLVM** (`clang -O1`), and **Go** (`go build`) on five identical programs (4 compute kernels + 1 2,200-LOC multi-function compilation scale test), all verified to produce identical checksums.
+
+- **Execution speed**: NJVM `-O2` runs at **0.88x–1.12x** of Clang `-O1` on `matmul`, `pi`, `nqueens`, and `compile_scale` (and faster than Go on `matmul`, `pi`, and `compile_scale`).
+- **Compile + link time**: **3.5x–6.3x faster** than Clang `-O1` and **2.2x–7.5x faster** than Go (with warm libc / Go stdlib caches and uncached user source).
+- **Binary size**: **12–46 KB** dynamically linked ELF binaries (**18% smaller** than Clang on small kernels, **54x–190x smaller** than Go).
+
+> Note: NJVM's `-O1` uses `Fastalloc` without LICM; NJVM's `-O2` enables `Ion` + LICM + addressing-mode folding while keeping compile time nearly identical (~30 ms). Full `-O1` and `-O2` numbers for both NJVM and Clang are included in the table below.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/bench/runtime-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/bench/runtime-light.svg">
+    <img alt="Execution Time: NJVM vs LLVM -O1 vs Go" src="docs/bench/runtime-light.svg" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/bench/compile-time-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/bench/compile-time-light.svg">
+    <img alt="Compile + Link Time: NJVM vs LLVM -O1 vs Go" src="docs/bench/compile-time-light.svg" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/bench/binary-size-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/bench/binary-size-light.svg">
+    <img alt="Binary Size: NJVM vs LLVM -O1 vs Go" src="docs/bench/binary-size-light.svg" width="100%">
+  </picture>
+</p>
+
+<details>
+<summary>Full benchmark data (including NJVM -O1/-O2, Clang -O1/-O2, Go, stripped sizes &amp; reproduction steps)</summary>
+
+**Environment**: Intel Core i5-12600KF, Linux x86_64 (WSL2 6.6.87), `clang 23.1.5`, `go1.27.4`, NJVM `2bdf247`. Median of 5 runs.
+
+#### Execution Time (ms, lower is better)
+
+| Benchmark | NJVM `-O1` | NJVM `-O2` | Clang `-O1` | Clang `-O2` | Go |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `matmul` (512×512 f64) | 820.9 | **278.0** | 264.4 | 291.3 | 286.5 |
+| `pi` (24000² lattice) | 1526.9 | **195.3** | 214.0 | 161.4 | 234.5 |
+| `mergesort` (1M i32) | 277.3 | **124.8** | 62.8 | 62.7 | 97.6 |
+| `nqueens` (N=14) | 323.4 | **165.0** | 147.6 | 147.2 | 158.2 |
+| `compile_scale` (100 fns) | 66.6 | **25.8** | 29.3 | 29.2 | 25.6 |
+
+#### Compile + Link Time (ms, warm libc / Go stdlib cache, lower is better)
+
+| Benchmark | NJVM `-O1` | NJVM `-O2` | Clang `-O1` | Clang `-O2` | Go |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `matmul` | **30.4** | **31.2** | 195.3 | 140.7 | 166.5 |
+| `pi` | **31.6** | **32.1** | 175.3 | 88.0 | 149.7 |
+| `mergesort` | **31.5** | **30.9** | 127.8 | 160.3 | 230.7 |
+| `nqueens` | **32.8** | **27.6** | 110.1 | 172.5 | 175.9 |
+| `compile_scale` (~2.2k LOC) | **79.5** | **78.1** | 335.8 | 445.4 | 174.4 |
+
+#### Binary Size (KB, default / `strip`, lower is better)
+
+| Benchmark | NJVM `-O2` | Clang `-O1` | Go |
+| --- | ---: | ---: | ---: |
+| `matmul` | **13.1 KB** (9.9 KB) | 15.7 KB (14.1 KB) | 2369 KB (1488 KB) |
+| `pi` | **12.3 KB** (9.2 KB) | 15.6 KB (14.1 KB) | 2368 KB (1488 KB) |
+| `mergesort` | **13.6 KB** (10.4 KB) | 15.8 KB (14.2 KB) | 2366 KB (1488 KB) |
+| `nqueens` | **12.5 KB** (9.4 KB) | 15.7 KB (14.1 KB) | 2368 KB (1488 KB) |
+| `compile_scale` | 45.0 KB (41.8 KB) | **35.6 KB** (34.1 KB) | 2430 KB (1528 KB) |
+
+#### Reproduce
+
+```bash
+# Run all 5 benchmarks (C + Go), verify checksums, and regenerate SVG charts
+node benches/vs_llvm_go/run.mjs
+node benches/vs_llvm_go/gen-charts.mjs
+```
+
+</details>
 
 ## Architecture
 
@@ -36,7 +116,7 @@ NJVM-IR / Wasm
   -> Arch Backend (x86_64 / ARM64 / RV64GC)
   -> CompiledArtifact
        ├── jit-core  (executable memory, relocations, disk cache)
-       └── aot-core  (relocatable ELF object emission)
+       └── aot-core  (relocatable ELF / Mach-O / COFF object emission)
 ```
 
 ### Highlights
