@@ -1419,9 +1419,7 @@ impl<'a> X86_64Backend<'a> {
             | OpcodeFD::F32X4_SUB
             | OpcodeFD::F32X4_MUL
             | OpcodeFD::F32X4_DIV
-            | OpcodeFD::F64X2_ADD
             | OpcodeFD::F64X2_SUB
-            | OpcodeFD::F64X2_MUL
             | OpcodeFD::F64X2_DIV => {
                 if dst_fp == rhs_fp as u8 && dst_fp != lhs_fp as u8 {
                     let tmp = self.fp_scratch.scoped_alloc().detach();
@@ -2210,10 +2208,14 @@ impl<'a> X86_64Backend<'a> {
                 SimdCompareOp::Ge,
             ),
             OpcodeFD::F64X2_ADD => {
-                if dst_fp != lhs_fp as u8 {
-                    movdqa_rr(&mut self.core.text, dst_fp, lhs_fp as u8);
+                if dst_fp == rhs_fp as u8 && dst_fp != lhs_fp as u8 {
+                    addpd_rr(&mut self.core.text, dst_fp, lhs_fp as u8);
+                } else {
+                    if dst_fp != lhs_fp as u8 {
+                        movdqa_rr(&mut self.core.text, dst_fp, lhs_fp as u8);
+                    }
+                    addpd_rr(&mut self.core.text, dst_fp, rhs_src);
                 }
-                addpd_rr(&mut self.core.text, dst_fp, rhs_src);
                 Ok(())
             }
             OpcodeFD::F64X2_SUB => {
@@ -2224,10 +2226,14 @@ impl<'a> X86_64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::F64X2_MUL => {
-                if dst_fp != lhs_fp as u8 {
-                    movdqa_rr(&mut self.core.text, dst_fp, lhs_fp as u8);
+                if dst_fp == rhs_fp as u8 && dst_fp != lhs_fp as u8 {
+                    mulpd_rr(&mut self.core.text, dst_fp, lhs_fp as u8);
+                } else {
+                    if dst_fp != lhs_fp as u8 {
+                        movdqa_rr(&mut self.core.text, dst_fp, lhs_fp as u8);
+                    }
+                    mulpd_rr(&mut self.core.text, dst_fp, rhs_src);
                 }
-                mulpd_rr(&mut self.core.text, dst_fp, rhs_src);
                 Ok(())
             }
             OpcodeFD::F64X2_DIV => self.lower_simd_float_binary_vector(

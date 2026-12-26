@@ -1263,6 +1263,33 @@ fn is_licm_hoistable(kind: &PrimitiveOpKind) -> bool {
                 | P::NativePtrSub
                 | P::NativePtrToInt
                 | P::NativeIntToPtr
+                | P::F32Const { .. }
+                | P::F64Const { .. }
+                | P::F32Add
+                | P::F32Sub
+                | P::F32Mul
+                | P::F32Div
+                | P::F32Abs
+                | P::F32Neg
+                | P::F32Sqrt
+                | P::F64Add
+                | P::F64Sub
+                | P::F64Mul
+                | P::F64Div
+                | P::F64Abs
+                | P::F64Neg
+                | P::F64Sqrt
+                | P::F64ConvertI32S
+                | P::F64ConvertI32U
+                | P::F64ConvertI64S
+                | P::F64ConvertI64U
+                | P::F32ConvertI32S
+                | P::F32ConvertI32U
+                | P::V128Const { .. }
+                | P::F64x2Splat
+                | P::F32x4Splat
+                | P::I32x4Splat
+                | P::I64x2Splat
         )
 }
 
@@ -1595,8 +1622,8 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         kind,
                         PrimitiveOpKind::I32Const { .. }
                             | PrimitiveOpKind::I64Const { .. }
-                            | PrimitiveOpKind::F32Const { .. }
-                            | PrimitiveOpKind::F64Const { .. }
+                            | PrimitiveOpKind::F32Const { value: 0 }
+                            | PrimitiveOpKind::F64Const { value: 0 }
                     ) {
                         continue;
                     }

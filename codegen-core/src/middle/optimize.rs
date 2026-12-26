@@ -499,6 +499,35 @@ fn fold_constants(
         }
 
         if can_accept_const_operand(&current_kind) {
+            let is_fp_op = matches!(
+                current_kind,
+                PrimitiveOpKind::F32Add
+                    | PrimitiveOpKind::F32Sub
+                    | PrimitiveOpKind::F32Mul
+                    | PrimitiveOpKind::F32Div
+                    | PrimitiveOpKind::F32Min
+                    | PrimitiveOpKind::F32Max
+                    | PrimitiveOpKind::F32Copysign
+                    | PrimitiveOpKind::F64Add
+                    | PrimitiveOpKind::F64Sub
+                    | PrimitiveOpKind::F64Mul
+                    | PrimitiveOpKind::F64Div
+                    | PrimitiveOpKind::F64Min
+                    | PrimitiveOpKind::F64Max
+                    | PrimitiveOpKind::F64Copysign
+                    | PrimitiveOpKind::F32Eq
+                    | PrimitiveOpKind::F32Ne
+                    | PrimitiveOpKind::F32Lt
+                    | PrimitiveOpKind::F32Gt
+                    | PrimitiveOpKind::F32Le
+                    | PrimitiveOpKind::F32Ge
+                    | PrimitiveOpKind::F64Eq
+                    | PrimitiveOpKind::F64Ne
+                    | PrimitiveOpKind::F64Lt
+                    | PrimitiveOpKind::F64Gt
+                    | PrimitiveOpKind::F64Le
+                    | PrimitiveOpKind::F64Ge
+            );
             for operand in inst.args.iter_mut() {
                 let Some(value) = operand.as_value() else {
                     continue;
@@ -507,6 +536,11 @@ fn fold_constants(
                     .copied()
                     .flatten()
                 {
+                    // Keep non-zero FP constants as explicit SSA producers at O1+ so
+                    // LICM can hoist the RIP-relative constant load out of hot loops.
+                    if fold_branches && is_fp_op && bits != 0 {
+                        continue;
+                    }
                     if !value_slot(&used_in_terminator, value_base, value)
                         .copied()
                         .unwrap_or(true)

@@ -19,6 +19,7 @@ pub mod fold;
 pub mod inline;
 pub mod local;
 pub mod loops;
+pub mod vectorize;
 
 use crate::module::{Function, Module};
 
@@ -54,6 +55,11 @@ impl Level {
 
     /// Copy small leaf functions into their callers.
     fn inline(self) -> bool {
+        self >= Level::O2
+    }
+
+    /// Unroll tiny constant-trip loops and auto-vectorize contiguous loops to V128.
+    fn vectorize(self) -> bool {
         self >= Level::O2
     }
 }
@@ -93,6 +99,16 @@ pub fn optimize_function(f: &mut Function, level: Level) -> bool {
             break;
         }
         changed = true;
+    }
+    if level.vectorize() {
+        let mut vec_changed = vectorize::unroll_small_loops(f);
+        vec_changed |= vectorize::vectorize_loops(f);
+        if vec_changed {
+            changed = true;
+            cfg::simplify(&mut f.body);
+            fold::body(&mut f.body);
+            local::simplify(f, level.cse());
+        }
     }
     cfg::simplify(&mut f.body);
     changed
@@ -605,5 +621,156 @@ mod tests {
         };
         assert_eq!(m.extern_globals[merged_gid as usize].name, "__wcc_frame_32");
         assert_eq!(m.extern_globals[merged_gid as usize].size, 32);
+    }
+
+    /// At O2, a small constant-trip counted loop is fully unrolled.
+    #[test]
+    fn unrolls_small_constant_counted_loop_at_o2() {
+        // locals: 0 = acc, 1 = k
+        let body = vec![
+            set(0, i32c(0)),
+            set(1, i32c(0)),
+            label(1),
+            Op::JmpIf {
+                cond: Expr::Binary {
+                    op: BinaryOp::Ge,
+                    lhs: Box::new(read(1)),
+                    rhs: Box::new(i32c(4)),
+                    ty: Type::I32,
+                },
+                target: 2,
+            },
+            set(0, bin(BinaryOp::Add, read(0), read(1))),
+            set(1, bin(BinaryOp::Add, read(1), i32c(1))),
+            Op::Jmp { target: 1 },
+            label(2),
+            Op::Return {
+                vals: vec![read(0)],
+            },
+        ];
+        let out = run_at(body, 2, Level::O2);
+        // Back-edge Jmp(1) is eliminated by full unrolling + constant folding.
+        assert!(
+            !out.iter().any(|o| matches!(o, Op::Jmp { target: 1 })),
+            "expected small counted loop to unroll: {out:#?}"
+        );
+    }
+
+    /// At O2, a contiguous F64 AXPY loop is auto-vectorized into Type::V128 (F64x2) ops,
+    /// while O1 leaves it strictly scalar.
+    #[test]
+    fn vectorizes_contiguous_f64_axpy_loop_at_o2_only() {
+        use crate::types::{MemType, SimdBinaryOp, SimdLaneShape};
+
+        let make_axpy = || {
+            // params: 0 = dst (Ptr), 1 = src (Ptr), 2 = lim (I32), 3 = scalar (F64)
+            // locals: 4 = k (I32)
+            let mut f = Function::new(
+                vec![Type::Ptr, Type::Ptr, Type::I32, Type::F64],
+                vec![],
+                vec![Type::I32],
+            );
+            let elem_ptr = |base: u32| Expr::Binary {
+                op: BinaryOp::Add,
+                lhs: Box::new(Expr::LocalGet(base)),
+                rhs: Box::new(Expr::Convert {
+                    from: Type::U64,
+                    to: Type::Ptr,
+                    val: Box::new(Expr::Binary {
+                        op: BinaryOp::Shl,
+                        lhs: Box::new(Expr::Convert {
+                            from: Type::U32,
+                            to: Type::U64,
+                            val: Box::new(Expr::Convert {
+                                from: Type::I32,
+                                to: Type::U32,
+                                val: Box::new(Expr::LocalGet(4)),
+                            }),
+                        }),
+                        rhs: Box::new(Expr::Const {
+                            ty: Type::U64,
+                            val: ConstVal::I64(3),
+                        }),
+                        ty: Type::U64,
+                    }),
+                }),
+                ty: Type::Ptr,
+            };
+            f.body = vec![
+                set(4, i32c(0)),
+                label(1),
+                Op::JmpIf {
+                    cond: Expr::Binary {
+                        op: BinaryOp::Ge,
+                        lhs: Box::new(read(4)),
+                        rhs: Box::new(read(2)),
+                        ty: Type::I32,
+                    },
+                    target: 2,
+                },
+                Op::Store {
+                    ty: MemType::F64,
+                    ptr: elem_ptr(0),
+                    val: Expr::Binary {
+                        op: BinaryOp::Add,
+                        lhs: Box::new(Expr::Load {
+                            ty: MemType::F64,
+                            ptr: Box::new(elem_ptr(0)),
+                            offset: 0,
+                            align: 8,
+                        }),
+                        rhs: Box::new(Expr::Binary {
+                            op: BinaryOp::Mul,
+                            lhs: Box::new(Expr::LocalGet(3)),
+                            rhs: Box::new(Expr::Load {
+                                ty: MemType::F64,
+                                ptr: Box::new(elem_ptr(1)),
+                                offset: 0,
+                                align: 8,
+                            }),
+                            ty: Type::F64,
+                        }),
+                        ty: Type::F64,
+                    },
+                    offset: 0,
+                    align: 8,
+                },
+                set(4, bin(BinaryOp::Add, read(4), i32c(1))),
+                Op::Jmp { target: 1 },
+                label(2),
+                Op::Return { vals: vec![] },
+            ];
+            f
+        };
+
+        let mut f_o1 = make_axpy();
+        optimize_function(&mut f_o1, Level::O1);
+        assert!(
+            !f_o1.body.iter().any(|o| matches!(o, Op::Store { ty: MemType::V128, .. })),
+            "O1 must not auto-vectorize"
+        );
+
+        let mut f_o2 = make_axpy();
+        optimize_function(&mut f_o2, Level::O2);
+        assert!(
+            f_o2.body.iter().any(|o| matches!(o, Op::Store { ty: MemType::V128, .. })),
+            "O2 must emit V128 vector stores: {:#?}",
+            f_o2.body
+        );
+        let mut saw_mul_f64x2 = false;
+        let mut saw_add_f64x2 = false;
+        for op in &f_o2.body {
+            if let Op::Store { val, .. } = op {
+                crate::computed_goto::visit_expr(val, &mut |e| {
+                    if matches!(e, Expr::SimdBinary { op: SimdBinaryOp::Mul(SimdLaneShape::F64x2), .. }) {
+                        saw_mul_f64x2 = true;
+                    }
+                    if matches!(e, Expr::SimdBinary { op: SimdBinaryOp::Add(SimdLaneShape::F64x2), .. }) {
+                        saw_add_f64x2 = true;
+                    }
+                });
+            }
+        }
+        assert!(saw_mul_f64x2 && saw_add_f64x2, "expected F64x2 mul and add in vectorized loop");
     }
 }
