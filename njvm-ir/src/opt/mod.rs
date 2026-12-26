@@ -497,7 +497,7 @@ mod tests {
     #[test]
     fn keeps_a_call_to_a_long_function() {
         let mut callee = leaf(read(0));
-        for _ in 0..20 {
+        for _ in 0..80 {
             callee.body.insert(0, set(1, read(0)));
         }
         let mut main = Function::new(vec![], vec![Type::I32], vec![Type::I32]);
@@ -510,5 +510,100 @@ mod tests {
         }];
         let mut m = module_of(vec![callee, main]);
         assert!(!inline::module(&mut m));
+    }
+
+    /// A small callee that only makes an external CallC (cold helper) is still
+    /// safe to inline because it cannot recurse through NJVM-IR local calls.
+    #[test]
+    fn inlines_callee_with_extern_call_c() {
+        let mut callee = leaf(read(0));
+        callee.body.insert(
+            0,
+            Op::CallC {
+                func_idx: 0,
+                sig_override: None,
+                args: vec![read(0)],
+                sret_dst: None,
+                ret_local: Some(1),
+            },
+        );
+        let mut main = Function::new(vec![], vec![Type::I32], vec![Type::I32]);
+        main.body = vec![
+            Op::LocalSet {
+                idx: 0,
+                val: Expr::Call {
+                    func_idx: 0,
+                    args: vec![i32c(7)],
+                },
+            },
+            Op::Return {
+                vals: vec![read(0)],
+            },
+        ];
+        let mut m = module_of(vec![callee, main]);
+        assert!(inline::module(&mut m));
+        assert!(!m.functions[1].body.iter().any(|o| matches!(
+            o,
+            Op::LocalSet {
+                val: Expr::Call { .. },
+                ..
+            }
+        )));
+        assert!(m.functions[1]
+            .body
+            .iter()
+            .any(|o| matches!(o, Op::CallC { .. })));
+    }
+
+    /// Inlining a callee with `__wcc_frame_16` into a caller with `__wcc_frame_16`
+    /// merges the frames into `__wcc_frame_32` and offsets the callee's frame slice.
+    #[test]
+    fn inlines_callee_with_wcc_frame_merging_slices() {
+        use crate::module::ExternGlobal;
+        let mut callee = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::Ptr]);
+        callee.body = vec![
+            Op::LocalSet {
+                idx: 1,
+                val: Expr::ExternGlobalAddr(0),
+            },
+            Op::Return {
+                vals: vec![read(0)],
+            },
+        ];
+        let mut caller = Function::new(vec![], vec![Type::I32], vec![Type::Ptr, Type::I32]);
+        caller.body = vec![
+            Op::LocalSet {
+                idx: 0,
+                val: Expr::ExternGlobalAddr(0),
+            },
+            Op::LocalSet {
+                idx: 1,
+                val: Expr::Call {
+                    func_idx: 0,
+                    args: vec![i32c(42)],
+                },
+            },
+            Op::Return {
+                vals: vec![read(1)],
+            },
+        ];
+        let mut m = module_of(vec![callee, caller]);
+        m.extern_globals.push(ExternGlobal {
+            name: "__wcc_frame_16".into(),
+            ty: Type::Ptr,
+            mutable: true,
+            size: 16,
+            align: 16,
+        });
+        assert!(inline::module(&mut m));
+        let Op::LocalSet {
+            idx: 0,
+            val: Expr::ExternGlobalAddr(merged_gid),
+        } = m.functions[1].body[0]
+        else {
+            panic!("expected leading merged frame binding");
+        };
+        assert_eq!(m.extern_globals[merged_gid as usize].name, "__wcc_frame_32");
+        assert_eq!(m.extern_globals[merged_gid as usize].size, 32);
     }
 }

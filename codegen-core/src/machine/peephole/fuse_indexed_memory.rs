@@ -80,6 +80,14 @@ pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
             continue;
         }
 
+        // --- Pattern E2: Move(tmp, imm) + i64.Add(ptr, base, tmp) + load/store -> [base + imm + off] ---
+        if let Some(consumed) = try_fuse_move_add_imm_addr(&block.ops[read..len], term) {
+            block.ops[write] = consumed.fused;
+            read += consumed.skip;
+            write += 1;
+            continue;
+        }
+
         // --- Pattern B: base_add + load/store ---
         if let Some(consumed) = try_fuse_indexed(&block.ops[read..len], term) {
             block.ops[write] = consumed.fused;
@@ -250,6 +258,110 @@ fn try_fuse_add_imm_addr(ops: &[MachineInst], term: &MachineTerminator) -> Optio
                     },
                 },
                 skip: 2,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Pattern E2: `Move(tmp, Imm64(imm)) + i64.Add(ptr, base, tmp) + Load/Store [ptr + off]`
+/// -> `Load/Store [base + imm + off]` when `tmp` and `ptr` are dead after.
+fn try_fuse_move_add_imm_addr(
+    ops: &[MachineInst],
+    term: &MachineTerminator,
+) -> Option<FusedResult> {
+    let (imm_reg, imm) = match ops.get(0)?.kind {
+        MachineInstKind::Move {
+            ty: MachineStorageType::GpWord | MachineStorageType::GpI64,
+            dst,
+            src: MachineValue::Imm64(imm),
+            ..
+        } => (dst, imm as i64),
+        _ => return None,
+    };
+    let (ptr_dst, base) = match ops.get(1)?.kind {
+        MachineInstKind::IntBinary {
+            width: MachineIntWidth::I64,
+            op: MachineIntBinaryOp::Add,
+            dst,
+            lhs: MachineValue::Reg(base),
+            rhs: MachineValue::Reg(r),
+            ..
+        } if r == imm_reg && base != imm_reg => (dst, base),
+        MachineInstKind::IntBinary {
+            width: MachineIntWidth::I64,
+            op: MachineIntBinaryOp::Add,
+            dst,
+            lhs: MachineValue::Reg(r),
+            rhs: MachineValue::Reg(base),
+            ..
+        } if r == imm_reg && base != imm_reg => (dst, base),
+        _ => return None,
+    };
+    let later = if ops.len() > 3 { &ops[3..] } else { &[] };
+    match ops.get(2)?.kind {
+        MachineInstKind::Load {
+            owner,
+            ty,
+            dst,
+            addr,
+            width,
+            extension,
+        } if addr.base == ptr_dst => {
+            let total = imm.checked_add(i64::from(addr.offset))?;
+            let total_i32 = i32::try_from(total).ok()?;
+            if dst != ptr_dst && reg_live_after(later, term, ptr_dst) {
+                return None;
+            }
+            if imm_reg != ptr_dst && dst != imm_reg && reg_live_after(later, term, imm_reg) {
+                return None;
+            }
+            Some(FusedResult {
+                fused: MachineInst {
+                    kind: MachineInstKind::Load {
+                        owner,
+                        ty,
+                        dst,
+                        addr: MachineAddr {
+                            base,
+                            offset: total_i32,
+                        },
+                        width,
+                        extension,
+                    },
+                },
+                skip: 3,
+            })
+        }
+        MachineInstKind::Store {
+            ty,
+            addr,
+            width,
+            src,
+        } if addr.base == ptr_dst
+            && !matches!(src, MachineValue::Reg(r) if r == ptr_dst || r == imm_reg) =>
+        {
+            let total = imm.checked_add(i64::from(addr.offset))?;
+            let total_i32 = i32::try_from(total).ok()?;
+            if reg_live_after(later, term, ptr_dst) {
+                return None;
+            }
+            if imm_reg != ptr_dst && reg_live_after(later, term, imm_reg) {
+                return None;
+            }
+            Some(FusedResult {
+                fused: MachineInst {
+                    kind: MachineInstKind::Store {
+                        ty,
+                        addr: MachineAddr {
+                            base,
+                            offset: total_i32,
+                        },
+                        width,
+                        src,
+                    },
+                },
+                skip: 3,
             })
         }
         _ => None,

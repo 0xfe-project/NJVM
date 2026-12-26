@@ -779,3 +779,73 @@ fn fixture_lowers_to_validated_shared_ssa_on_both_targets_and_all_opt_levels() {
         }
     }
 }
+
+#[test]
+fn fast_fp_gp_prologue_and_call_compiles_cleanly_at_o2() {
+    use njvm::OptimizationLevel::O2;
+    use njvm_ir::{BinaryOp, ConstVal, Export, ExportKind, Expr, Function, Module, Op, TargetLayout, Type};
+
+    let mut m = Module::default();
+    m.target_layout = TargetLayout::linux_x86_64();
+    // Helper: (a: I64, x: F64, b: I64, y: F64) -> F64 { return x + y + (double)(a + b); }
+    m.functions.push(Function {
+        params: vec![Type::I64, Type::F64, Type::I64, Type::F64],
+        results: vec![Type::F64],
+        locals: vec![],
+        body: vec![Op::Return {
+            vals: vec![Expr::Binary {
+                op: BinaryOp::Add,
+                ty: Type::F64,
+                lhs: Box::new(Expr::Binary {
+                    op: BinaryOp::Add,
+                    ty: Type::F64,
+                    lhs: Box::new(Expr::LocalGet(1)),
+                    rhs: Box::new(Expr::LocalGet(3)),
+                }),
+                rhs: Box::new(Expr::Convert {
+                    from: Type::I64,
+                    to: Type::F64,
+                    val: Box::new(Expr::Binary {
+                        op: BinaryOp::Add,
+                        ty: Type::I64,
+                        lhs: Box::new(Expr::LocalGet(0)),
+                        rhs: Box::new(Expr::LocalGet(2)),
+                    }),
+                }),
+            }],
+        }],
+    });
+    // Caller: calls helper with mixed GP/F64 args (tests fast_reg_call + fast_reg_prologue).
+    m.functions.push(Function {
+        params: vec![Type::I64, Type::F64],
+        results: vec![Type::F64],
+        locals: vec![],
+        body: vec![Op::Return {
+            vals: vec![Expr::Call {
+                func_idx: 0,
+                args: vec![
+                    Expr::LocalGet(0),
+                    Expr::LocalGet(1),
+                    Expr::Const {
+                        ty: Type::I64,
+                        val: ConstVal::I64(3),
+                    },
+                    Expr::Const {
+                        ty: Type::F64,
+                        val: ConstVal::f64(2.5),
+                    },
+                ],
+            }],
+        }],
+    });
+    m.exports.push(Export {
+        name: "mixed_fp_gp_caller".into(),
+        kind: ExportKind::Function,
+        index: 1,
+    });
+    for (target, layout) in [(X, TargetLayout::linux_x86_64()), (A, TargetLayout::linux_arm64())] {
+        m.target_layout = layout;
+        let obj = njvm::compile_with_optimization(target, &m, O2).unwrap();
+        assert!(!obj.sections[0].bytes.is_empty());
+    }
+}

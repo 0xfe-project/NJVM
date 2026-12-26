@@ -281,6 +281,7 @@ struct MachineRegallocAdapter {
     is_branch: Vec<bool>,
     branch_params: BTreeMap<(usize, usize), Vec<VReg>>,
     vreg_kinds: Vec<RegValKind>,
+    block_cold: Vec<bool>,
 }
 
 impl MachineRegallocAdapter {
@@ -337,6 +338,9 @@ impl RegallocFunction for MachineRegallocAdapter {
     fn spillslot_size(&self, _regclass: RegClass) -> usize {
         // Every spill slot in our unified frame is 16 bytes (holds GP, FP, or V128).
         1
+    }
+    fn is_block_cold(&self, block: Block) -> bool {
+        self.block_cold.get(block.index()).copied().unwrap_or(false)
     }
 }
 
@@ -739,6 +743,71 @@ fn try_allocate_whole_function(
 
     let (env, call_clobbers) = build_machine_env(config, run_cfg, has_float, has_vector);
 
+    // Identify cold blocks (traps, post-loop calls, and slow-path fallback calls inside loops)
+    // so regalloc2 Ion keeps hot loop values in registers instead of spilling to satisfy cold arms.
+    let mut in_loop = vec![false; nblocks];
+    let mut back_edges: Vec<(usize, usize)> = Vec::new();
+    for (u, s_list) in rpo_succs.iter().enumerate() {
+        for &s in s_list {
+            let h = s.index();
+            if h <= u {
+                back_edges.push((u, h));
+                // Reverse BFS from u to h to mark natural loop body.
+                let mut stack = vec![u];
+                in_loop[h] = true;
+                if !in_loop[u] {
+                    in_loop[u] = true;
+                }
+                while let Some(cur) = stack.pop() {
+                    if cur == h {
+                        continue;
+                    }
+                    for &p in &rpo_preds[cur] {
+                        let pi = p.index();
+                        if !in_loop[pi] && pi >= h {
+                            in_loop[pi] = true;
+                            stack.push(pi);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let has_any_loop = !back_edges.is_empty();
+    let mut block_cold = vec![false; nblocks];
+    for (rpo, &orig_bi) in rpo_to_orig.iter().enumerate() {
+        let blk = &program.blocks[orig_bi];
+        if matches!(blk.terminator, MachineTerminator::Trap { .. }) {
+            block_cold[rpo] = true;
+            continue;
+        }
+        let has_extern_call = blk.ops.iter().any(|inst| {
+            matches!(
+                inst.kind,
+                MachineInstKind::NativeCallC {
+                    target: crate::machine::machine_ir::NativeCallCTarget::ExternFunc(_),
+                    ..
+                }
+            )
+        });
+        if has_extern_call {
+            if !in_loop[rpo] {
+                if has_any_loop || rpo != 0 {
+                    block_cold[rpo] = true;
+                }
+            } else {
+                // Inside a loop: mark cold if there exists a non-calling path around this block
+                // (i.e. this block is a slow-path guard/fallback rather than the unconditional loop spine).
+                let is_optional_arm = rpo_preds[rpo]
+                    .iter()
+                    .all(|&p| rpo_succs[p.index()].len() > 1);
+                if is_optional_arm {
+                    block_cold[rpo] = true;
+                }
+            }
+        }
+    }
+
     let mut adapter = MachineRegallocAdapter {
         num_blocks: nblocks,
         entry: Block::new(0),
@@ -752,6 +821,7 @@ fn try_allocate_whole_function(
         is_branch: Vec::new(),
         branch_params: BTreeMap::new(),
         vreg_kinds: Vec::new(),
+        block_cold,
     };
 
     // Pre-create block param VRegs for non-entry blocks in RPO order (entry block params are
@@ -1561,6 +1631,7 @@ fn allocate_straight_line_region(
         is_branch: vec![false; ops.len() + 2],
         branch_params: BTreeMap::new(),
         vreg_kinds: Vec::new(),
+        block_cold: vec![false],
     };
     adapter.is_ret[ops.len() + 1] = true;
 
