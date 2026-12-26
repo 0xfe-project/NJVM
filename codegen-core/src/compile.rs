@@ -45,6 +45,8 @@ pub struct WasmCompileInput {
     pub module: LowerModuleInput,
     pub table_dispatch_modes: Vec<TableDispatchMode>,
     pub self_absolute_range: SelfAbsoluteFunctionRange,
+    pub memory0_is64: Option<bool>,
+    pub memory0_shared: Option<bool>,
 }
 
 /// NJVM Native64 frontend input lowered to shared SSA-IR and ready for unified
@@ -91,6 +93,9 @@ fn compile_njvm_artifact(input: NjvmCompileInput) -> Result<CompiledArtifact, Co
             text_size: sym.size,
             frame_bytes: meta.total_frame_bytes,
             exported: meta.exported,
+            internal_entry_offset: 0,
+            frame_prefix_slots: 0,
+            body_local_error_offset: 0,
         });
     }
 
@@ -117,29 +122,50 @@ fn compile_njvm_artifact(input: NjvmCompileInput) -> Result<CompiledArtifact, Co
 
 fn compile_wasm_artifact(input: WasmCompileInput) -> Result<CompiledArtifact, CodegenError> {
     let mut module_input = input.module;
-    module_input.backend.optimization_level = input.level;
+    let backend = {
+        module_input.backend.optimization_level = input.level;
+        module_input.backend
+    };
     let mut lowered = lower_module_with_table_dispatch_modes(
         module_input,
         &input.table_dispatch_modes,
         input.self_absolute_range,
     )
     .map_err(CodegenError::from)?;
+    lowered.abi.memory0_is64 = input.memory0_is64;
+    lowered.abi.memory0_shared = input.memory0_shared;
     optimize_module(&mut lowered.module);
-    let obj = arch::compile_module_to_object(input.target, &lowered.module, &lowered.abi)?;
+    if backend.is_32bit_gp_target() {
+        lowered
+            .module
+            .validate_32bit_gp_target(backend.first_fp_reg())
+            .map_err(CodegenError::from)?;
+    }
+    let (obj, emitted_offsets) =
+        arch::compile_module_to_object_with_offsets(input.target, &lowered.module, &lowered.abi)?;
 
-    let mut functions = Vec::new();
-    for (idx, sym) in obj.symbols.iter().enumerate() {
-        if sym.kind == SymbolKind::Function {
-            functions.push(FunctionMetadata {
-                func_index: idx as u32,
-                symbol: sym.id,
-                name: sym.name.clone(),
-                text_offset: sym.offset,
-                text_size: sym.size,
-                frame_bytes: 0,
-                exported: sym.linkage == SymbolLinkage::Global,
-            });
-        }
+    let fn_syms: Vec<&crate::object::SymbolDef> = obj
+        .symbols
+        .iter()
+        .filter(|sym| sym.kind == SymbolKind::Function)
+        .collect();
+    let mut functions = Vec::with_capacity(emitted_offsets.len());
+    for (sym, emitted) in fn_syms.into_iter().zip(emitted_offsets.into_iter()) {
+        let fn_abi = lowered.abi.functions.get(emitted.func_id.0 as usize);
+        let frame_bytes = fn_abi.map_or(0, |a| u32::from(a.total_frame_slots) * 8);
+        let frame_prefix_slots = fn_abi.map_or(0, |a| u32::from(a.frame_prefix_slots));
+        functions.push(FunctionMetadata {
+            func_index: emitted.func_id.0,
+            symbol: sym.id,
+            name: sym.name.clone(),
+            text_offset: sym.offset,
+            text_size: sym.size,
+            frame_bytes,
+            exported: sym.linkage == SymbolLinkage::Global,
+            internal_entry_offset: emitted.internal_entry_offset,
+            frame_prefix_slots,
+            body_local_error_offset: emitted.body_local_error_offset,
+        });
     }
 
     Ok(CompiledArtifact {

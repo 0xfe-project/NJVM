@@ -96,11 +96,27 @@ fn align_up(value: usize, align: usize) -> usize {
 /// Compile a full MachineModule for any runtime `TargetSpec` into a pure
 /// `CompiledObject` containing `.text` / `.rodata` section bytes, symbols,
 /// external helper symbols, and abstract relocations.
+/// Per-function emission offsets returned alongside CompiledObject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmittedFunctionOffsets {
+    pub func_id: MachineFuncId,
+    pub internal_entry_offset: u64,
+    pub body_local_error_offset: u64,
+}
+
 pub fn compile_module_to_object(
     target: TargetSpec,
     module: &MachineModule,
     abi: &MachineModuleAbi,
 ) -> Result<CompiledObject, CodegenError> {
+    compile_module_to_object_with_offsets(target, module, abi).map(|(obj, _)| obj)
+}
+
+pub fn compile_module_to_object_with_offsets(
+    target: TargetSpec,
+    module: &MachineModule,
+    abi: &MachineModuleAbi,
+) -> Result<(CompiledObject, collections::Vec<EmittedFunctionOffsets>), CodegenError> {
     let view = PureModuleView { target, abi };
 
     let text_sec_id = SectionId(0);
@@ -187,8 +203,15 @@ pub fn compile_module_to_object(
         id
     };
 
+    let mut emitted_offsets = collections::Vec::with_capacity(artifacts.len());
+
     // 3. Assemble .text and translate all backend patches into abstract Relocations
-    for ((_, artifact), base_offset) in artifacts.into_iter().zip(func_offsets.into_iter()) {
+    for ((func_id, artifact), base_offset) in artifacts.into_iter().zip(func_offsets.into_iter()) {
+        emitted_offsets.push(EmittedFunctionOffsets {
+            func_id,
+            internal_entry_offset: artifact.internal_entry_offset as u64,
+            body_local_error_offset: artifact.body_local_error_offset as u64,
+        });
         let pad = base_offset - text_bytes.len();
         if pad > 0 {
             emit_nop_padding_for(target.arch, &mut text_bytes, pad);
@@ -334,14 +357,17 @@ pub fn compile_module_to_object(
         });
     }
 
-    Ok(CompiledObject {
-        target,
-        sections,
-        symbols,
-        extern_symbols,
-        relocations,
-        trap_sites: collections::Vec::new(),
-    })
+    Ok((
+        CompiledObject {
+            target,
+            sections,
+            symbols,
+            extern_symbols,
+            relocations,
+            trap_sites: collections::Vec::new(),
+        },
+        emitted_offsets,
+    ))
 }
 
 /// Compile a Native64 `LoweredNativeMachineModule` (lowered through the shared

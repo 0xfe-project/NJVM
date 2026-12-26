@@ -175,6 +175,15 @@ pub struct FunctionMetadata {
     pub text_size: u64,
     pub frame_bytes: u32,
     pub exported: bool,
+    /// Offset of the internal (callee-direct) entry point relative to text_offset.
+    #[serde(default)]
+    pub internal_entry_offset: u64,
+    /// Number of frame prefix slots (used by Wasm local-call dispatch metadata).
+    #[serde(default)]
+    pub frame_prefix_slots: u32,
+    /// Offset of the body-local error handler relative to text_offset (for Wasm guard-page trap recovery).
+    #[serde(default)]
+    pub body_local_error_offset: u64,
 }
 
 /// Compiler metadata attached to every `CompiledArtifact`.
