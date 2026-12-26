@@ -10,6 +10,7 @@ use crate::machine::machine_ir::{
 };
 use crate::native::{Place, Plan};
 use crate::object::RelocKind;
+use crate::target::{TargetAbi, TargetOs};
 use njvm_ir::AbiType;
 
 use super::abi::{self, map_fixed_reg};
@@ -25,7 +26,48 @@ const SYSV_GP_ARGS: [X86Reg; 6] = [
     X86Reg::R8,
     X86Reg::R9,
 ];
+const WIN64_GP_ARGS: [X86Reg; 4] = [
+    X86Reg::RCX,
+    X86Reg::RDX,
+    X86Reg::R8,
+    X86Reg::R9,
+];
+const WIN64_CALLEE_SAVED_GP: [X86Reg; 8] = [
+    X86Reg::RBX,
+    X86Reg::RBP,
+    X86Reg::RDI,
+    X86Reg::RSI,
+    X86Reg::R12,
+    X86Reg::R13,
+    X86Reg::R14,
+    X86Reg::R15,
+];
+const WIN64_XMM_SAVE_BYTES: u32 = 10 * 16; // XMM6..XMM15
 const SYSV_GP_RETS: [X86Reg; 2] = [X86Reg::RAX, X86Reg::RDX];
+
+fn native_callee_saved_gp(abi: TargetAbi) -> &'static [X86Reg] {
+    if abi == TargetAbi::Win64 {
+        &WIN64_CALLEE_SAVED_GP
+    } else {
+        abi::callee_saved_gp_regs()
+    }
+}
+
+fn native_gp_arg_reg(abi: TargetAbi, idx: u8) -> X86Reg {
+    if abi == TargetAbi::Win64 {
+        WIN64_GP_ARGS[idx as usize]
+    } else {
+        SYSV_GP_ARGS[idx as usize]
+    }
+}
+
+fn native_sret_reg(abi: TargetAbi) -> X86Reg {
+    if abi == TargetAbi::Win64 {
+        X86Reg::RCX
+    } else {
+        X86Reg::RDI
+    }
+}
 
 /// Emit a parallel move of `(dst, src)` GP register pairs using `scratch` (must not appear
 /// in `dst` or `src`) to break any register cycles.
@@ -150,10 +192,17 @@ fn round16(n: u32) -> u32 {
     (n + 15) & !15
 }
 
-fn native_frame_alloc(total_frame_bytes: u32) -> u32 {
-    // 6 callee-saved pushes (48B) + ret addr (8B) = 56B (mod 16 == 8).
-    // Adding 8 + round16(total_frame_bytes) makes RSP 16-byte aligned.
-    round16(total_frame_bytes) + 8
+fn native_frame_alloc(abi: TargetAbi, total_frame_bytes: u32) -> u32 {
+    let user = round16(total_frame_bytes);
+    if abi == TargetAbi::Win64 {
+        // 8 callee-saved GP pushes (64B) + ret addr (8B) = 72B (mod 16 == 8).
+        // Add 8B alignment + 160B for XMM6..XMM15 saved above user frame.
+        user + WIN64_XMM_SAVE_BYTES + 8
+    } else {
+        // 6 callee-saved pushes (48B) + ret addr (8B) = 56B (mod 16 == 8).
+        // Adding 8 + round16(total_frame_bytes) makes RSP 16-byte aligned.
+        user + 8
+    }
 }
 
 impl<'a> X86_64Backend<'a> {
@@ -162,17 +211,33 @@ impl<'a> X86_64Backend<'a> {
             .core
             .native_ctx
             .ok_or_else(|| WasmError::internal("missing native_ctx in x86_64 native prologue"))?;
-        let alloc = native_frame_alloc(ctx.meta.total_frame_bytes);
+        let target_abi = self.core.compiled.target().abi;
+        let is_win64 = target_abi == TargetAbi::Win64;
+        let alloc = native_frame_alloc(target_abi, ctx.meta.total_frame_bytes);
+        let saved_gp = native_callee_saved_gp(target_abi);
 
-        for &reg in abi::callee_saved_gp_regs() {
+        for &reg in saved_gp {
             enc::push(&mut self.core.text, reg);
         }
         emit_sub_rsp(&mut self.core.text, alloc);
 
+        if is_win64 {
+            let xmm_base = round16(ctx.meta.total_frame_bytes);
+            for i in 0..10u8 {
+                emit_movdqu_store(
+                    &mut self.core.text,
+                    X86Reg::RSP,
+                    (xmm_base + u32::from(i) * 16) as i32,
+                    i + 6,
+                );
+            }
+        }
+
         let fp = map_fixed_reg(MACHINE_FP_REG);
         enc::mov_rr_64(&mut self.core.text, fp, X86Reg::RSP);
 
-        let caller_stack_base = (alloc + 56) as i32;
+        let pushed_plus_ret = (saved_gp.len() as u32) * 8 + 8;
+        let caller_stack_base = (alloc + pushed_plus_ret) as i32;
         let param_count = ctx.meta.abi_plan.args.len();
         let fast_gp_prologue = param_count > 0
             && ctx.entry_params.len() == param_count
@@ -186,7 +251,7 @@ impl<'a> X86_64Backend<'a> {
             let mut moves = Vec::with_capacity(param_count);
             for (arg, mp) in ctx.meta.abi_plan.args.iter().zip(ctx.entry_params.iter()) {
                 let Place::Gp(idx) = arg.pieces[0].place else { unreachable!() };
-                let src = SYSV_GP_ARGS[idx as usize];
+                let src = native_gp_arg_reg(target_abi, idx);
                 let dst = self.map_gp_reg(mp.reg)?;
                 moves.push((dst, src));
             }
@@ -204,7 +269,7 @@ impl<'a> X86_64Backend<'a> {
                     let dst_off = stage_off + piece.offset as i32;
                     match piece.place {
                         Place::Gp(idx) => {
-                            let src = SYSV_GP_ARGS[idx as usize];
+                            let src = native_gp_arg_reg(target_abi, idx);
                             match piece.bytes {
                                 1 => enc::store_8(&mut self.core.text, X86Reg::RSP, dst_off, src),
                                 2 => enc::store_16(&mut self.core.text, X86Reg::RSP, dst_off, src),
@@ -229,7 +294,7 @@ impl<'a> X86_64Backend<'a> {
                             );
                         }
                         Place::Sret => {
-                            enc::store_64(&mut self.core.text, X86Reg::RSP, dst_off, X86Reg::RDI);
+                            enc::store_64(&mut self.core.text, X86Reg::RSP, dst_off, native_sret_reg(target_abi));
                         }
                     }
                 }
@@ -286,7 +351,9 @@ impl<'a> X86_64Backend<'a> {
             .core
             .native_ctx
             .ok_or_else(|| WasmError::internal("missing native_ctx in x86_64 native return"))?;
-        let alloc = native_frame_alloc(ctx.meta.total_frame_bytes);
+        let target_abi = self.core.compiled.target().abi;
+        let is_win64 = target_abi == TargetAbi::Win64;
+        let alloc = native_frame_alloc(target_abi, ctx.meta.total_frame_bytes);
         let fp = map_fixed_reg(MACHINE_FP_REG);
 
         if let Some(val) = value {
@@ -355,8 +422,19 @@ impl<'a> X86_64Backend<'a> {
             emit_movdqu_load(&mut self.core.text, 0, fp, 0);
         }
 
+        if is_win64 {
+            let xmm_base = round16(ctx.meta.total_frame_bytes);
+            for i in 0..10u8 {
+                emit_movdqu_load(
+                    &mut self.core.text,
+                    i + 6,
+                    X86Reg::RSP,
+                    (xmm_base + u32::from(i) * 16) as i32,
+                );
+            }
+        }
         emit_add_rsp(&mut self.core.text, alloc);
-        for &reg in abi::callee_saved_gp_regs().iter().rev() {
+        for &reg in native_callee_saved_gp(target_abi).iter().rev() {
             enc::pop(&mut self.core.text, reg);
         }
         enc::ret(&mut self.core.text);
@@ -380,15 +458,22 @@ impl<'a> X86_64Backend<'a> {
         global_idx: u32,
     ) -> Result<(), WasmError> {
         let dst_gp = self.map_gp_reg(dst)?;
+        let is_windows = self.core.compiled.target().os == TargetOs::Windows;
         let rex = 0x48 | if dst_gp.needs_rex_ext() { 0x04 } else { 0 };
         self.core.text.emit_u8(rex);
-        self.core.text.emit_u8(0x8B);
+        // Windows PE/COFF uses direct RIP-relative LEA (IMAGE_REL_AMD64_REL32),
+        // while ELF/Mach-O PIC uses GOT-slot load (MOV via GOTPCREL).
+        self.core.text.emit_u8(if is_windows { 0x8D } else { 0x8B });
         self.core.text.emit_u8(0x05 | (dst_gp.idx3() << 3));
         let reloc_off = self.core.text.len();
         self.core.text.emit_bytes(&0i32.to_le_bytes());
         self.core.native_relocs.push(NativeRelocPatch {
             offset: reloc_off,
-            kind: RelocKind::X64GotPcRel32,
+            kind: if is_windows {
+                RelocKind::X64PcRel32
+            } else {
+                RelocKind::X64GotPcRel32
+            },
             target: NativeRelocTarget::ExternGlobal(global_idx),
             addend: -4,
         });
@@ -426,6 +511,7 @@ impl<'a> X86_64Backend<'a> {
             .core
             .native_ctx
             .ok_or_else(|| WasmError::internal("missing native_ctx in x86_64 NativeCallC"))?;
+        let target_abi = self.core.compiled.target().abi;
 
         let (param_abi_types, ret_abi_type): (Vec<AbiType>, AbiType) = match target {
             NativeCallCTarget::LocalFunc(_) => (Vec::new(), AbiType::Void),
@@ -487,7 +573,7 @@ impl<'a> X86_64Backend<'a> {
                     unreachable!()
                 };
                 let src_reg = self.map_gp_reg(r)?;
-                let dst_reg = SYSV_GP_ARGS[idx as usize];
+                let dst_reg = native_gp_arg_reg(target_abi, idx);
                 moves.push((dst_reg, src_reg));
             }
             emit_parallel_gp_moves(&mut self.core.text, &moves, X86Reg::RAX);
@@ -536,7 +622,7 @@ impl<'a> X86_64Backend<'a> {
         for a in &plan.args {
             arg_slots.push(frame);
             frame = frame
-                .checked_add(round16(a.size.max(16)))
+                .checked_add(if a.copy.is_some() { 16 } else { round16(a.size.max(16)) })
                 .ok_or_else(|| WasmError::internal("x86_64 NativeCallC frame overflow"))?;
         }
         frame = round16(frame);
@@ -582,15 +668,20 @@ impl<'a> X86_64Backend<'a> {
                 NativeCallCArg::FrameOffset(frame_off) => {
                     if is_struct {
                         enc::load_64(&mut self.core.text, X86Reg::RDX, fp, frame_off as i32);
+                        let copy_dst = a.copy.map_or(slot_off, |c| c as i32);
                         emit_mem_copy(
                             &mut self.core.text,
                             X86Reg::RDX,
                             0,
                             X86Reg::RSP,
-                            slot_off,
+                            copy_dst,
                             a.size,
                             X86Reg::RAX,
                         );
+                        if let Some(c) = a.copy {
+                            enc::lea_offset(&mut self.core.text, true, X86Reg::RAX, X86Reg::RSP, c as i32);
+                            enc::store_64(&mut self.core.text, X86Reg::RSP, slot_off, X86Reg::RAX);
+                        }
                     } else {
                         emit_mem_copy(
                             &mut self.core.text,
@@ -609,15 +700,20 @@ impl<'a> X86_64Backend<'a> {
                             MachineValue::Reg(r) => self.map_gp_reg(r)?,
                             _ => return Err(WasmError::internal("CallC struct arg must be pointer reg")),
                         };
+                        let copy_dst = a.copy.map_or(slot_off, |c| c as i32);
                         emit_mem_copy(
                             &mut self.core.text,
                             src_ptr,
                             0,
                             X86Reg::RSP,
-                            slot_off,
+                            copy_dst,
                             a.size,
                             X86Reg::RAX,
                         );
+                        if let Some(c) = a.copy {
+                            enc::lea_offset(&mut self.core.text, true, X86Reg::RAX, X86Reg::RSP, c as i32);
+                            enc::store_64(&mut self.core.text, X86Reg::RSP, slot_off, X86Reg::RAX);
+                        }
                     } else {
                         match val {
                             MachineValue::Reg(r) => match storage {
@@ -653,14 +749,14 @@ impl<'a> X86_64Backend<'a> {
 
         let hidden_sret = plan.result.first().is_some_and(|p| p.place == Place::Sret);
         if hidden_sret {
-            enc::load_64(&mut self.core.text, X86Reg::RDI, X86Reg::RSP, sret_off as i32);
+            enc::load_64(&mut self.core.text, native_sret_reg(target_abi), X86Reg::RSP, sret_off as i32);
         }
         for (a, &slot) in plan.args.iter().zip(arg_slots.iter()) {
             for &p in &a.pieces {
                 let src_off = (slot + p.offset) as i32;
                 match p.place {
                     Place::Gp(idx) => {
-                        let dst = SYSV_GP_ARGS[idx as usize];
+                        let dst = native_gp_arg_reg(target_abi, idx);
                         match p.bytes {
                             1 => enc::load_u8(&mut self.core.text, dst, X86Reg::RSP, src_off),
                             2 => enc::load_u16(&mut self.core.text, dst, X86Reg::RSP, src_off),
@@ -685,7 +781,7 @@ impl<'a> X86_64Backend<'a> {
                         );
                     }
                     Place::Sret => {
-                        enc::load_64(&mut self.core.text, X86Reg::RDI, X86Reg::RSP, src_off);
+                        enc::load_64(&mut self.core.text, native_sret_reg(target_abi), X86Reg::RSP, src_off);
                     }
                 }
             }

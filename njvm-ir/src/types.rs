@@ -14,8 +14,11 @@ pub enum TargetKind {
     Wasm32,
     LinuxX86_64,
     LinuxArm64,
+    DarwinX86_64,
     DarwinArm64,
     IosArm64,
+    WindowsX86_64,
+    WindowsArm64,
 }
 
 /// Target data layout header for an NJVM-IR v2 module.
@@ -62,12 +65,42 @@ impl TargetLayout {
         }
     }
 
+    pub const fn darwin_x86_64() -> Self {
+        TargetLayout {
+            target: TargetKind::DarwinX86_64,
+            ptr_bytes: 8,
+            ptr_align: 8,
+            long_bytes: 8,
+            endian: Endian::Little,
+        }
+    }
+
     pub const fn darwin_arm64() -> Self {
         TargetLayout {
             target: TargetKind::DarwinArm64,
             ptr_bytes: 8,
             ptr_align: 8,
             long_bytes: 8,
+            endian: Endian::Little,
+        }
+    }
+
+    pub const fn windows_x86_64() -> Self {
+        TargetLayout {
+            target: TargetKind::WindowsX86_64,
+            ptr_bytes: 8,
+            ptr_align: 8,
+            long_bytes: 4,
+            endian: Endian::Little,
+        }
+    }
+
+    pub const fn windows_arm64() -> Self {
+        TargetLayout {
+            target: TargetKind::WindowsArm64,
+            ptr_bytes: 8,
+            ptr_align: 8,
+            long_bytes: 4,
             endian: Endian::Little,
         }
     }

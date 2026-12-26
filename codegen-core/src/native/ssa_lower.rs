@@ -131,23 +131,31 @@ fn is_ptr(ty: Type) -> bool {
 }
 
 fn check_native_target(target: TargetSpec, module: &Module) -> Result<()> {
-    let arm = match (target.arch, target.abi) {
-        (TargetArch::AArch64, TargetAbi::Aapcs64Linux) => true,
-        (TargetArch::X86_64, TargetAbi::SysV) => false,
+    let expected_layout = match (target.os, target.arch, target.abi) {
+        (TargetOs::Linux, TargetArch::X86_64, TargetAbi::SysV) => TargetLayout::linux_x86_64(),
+        (TargetOs::Linux, TargetArch::AArch64, TargetAbi::Aapcs64Linux) => {
+            TargetLayout::linux_arm64()
+        }
+        (TargetOs::Darwin, TargetArch::X86_64, TargetAbi::SysV) => TargetLayout::darwin_x86_64(),
+        (TargetOs::Darwin, TargetArch::AArch64, TargetAbi::Aapcs64Darwin) => {
+            TargetLayout::darwin_arm64()
+        }
+        (TargetOs::Ios, TargetArch::AArch64, TargetAbi::Aapcs64Darwin) => {
+            TargetLayout::ios_arm64()
+        }
+        (TargetOs::Windows, TargetArch::X86_64, TargetAbi::Win64) => {
+            TargetLayout::windows_x86_64()
+        }
+        (TargetOs::Windows, TargetArch::AArch64, TargetAbi::Aapcs64Windows) => {
+            TargetLayout::windows_arm64()
+        }
         _ => return Err(bad("unsupported native target")),
     };
-    if target.os != TargetOs::Linux
-        || target.exec_mode != ExecMode::Native64
+    if target.exec_mode != ExecMode::Native64
         || target.use_guard_pages
-        || target.variadic_on_stack
-        || module.target_layout
-            != if arm {
-                TargetLayout::linux_arm64()
-            } else {
-                TargetLayout::linux_x86_64()
-            }
+        || module.target_layout != expected_layout
     {
-        return Err(bad("expected matching Linux Native64 layout"));
+        return Err(bad("expected matching Native64 layout"));
     }
     Ok(())
 }

@@ -492,13 +492,19 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
     let sizeofcmds = seg_cmd_size + BUILD_VERSION_CMD_SIZE + SYMTAB_CMD_SIZE + DYSYMTAB_CMD_SIZE;
     let ncmds: u32 = 4;
 
-    let mut file_cursor = MACH_HEADER_64_SIZE + sizeofcmds;
+    let max_align = sections
+        .iter()
+        .filter(|s| !s.is_bss)
+        .map(|s| s.align_bytes)
+        .max()
+        .unwrap_or(1);
+    let mut file_cursor = align_up(MACH_HEADER_64_SIZE + sizeofcmds, max_align);
     let fileoff_start = file_cursor;
     for sec in &mut sections {
         if !sec.is_bss {
-            file_cursor = align_up(file_cursor, sec.align_bytes);
-            sec.file_offset = u32::try_from(file_cursor).map_err(|_| "Mach-O file offset overflow")?;
-            file_cursor += sec.data.len();
+            let off = fileoff_start + (sec.addr as usize);
+            sec.file_offset = u32::try_from(off).map_err(|_| "Mach-O file offset overflow")?;
+            file_cursor = off + sec.data.len();
         }
     }
     let seg_filesize = (file_cursor - fileoff_start) as u64;

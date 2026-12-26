@@ -145,10 +145,158 @@ fn classes(ls: &[AbiStructLayout], t: AbiType, arm: bool) -> Result<Option<Vec<P
     Ok(Some(pieces))
 }
 
+/// Classify a Win64 (Microsoft x64) call-site signature.
+///
+/// Key Win64 rules:
+/// - First 4 argument slots share positions 0..4 across GP (RCX/RDX/R8/R9) and FP (XMM0..3).
+/// - Hidden sret pointer (structs not of size 1/2/4/8) occupies slot 0 (RCX).
+/// - Structs of size 1/2/4/8 are passed by value in GP; other structs are passed by pointer
+///   to a caller-allocated copy (`copy: Some(off)`).
+/// - Caller always reserves 32-byte shadow space (`[RSP..RSP+32]`), and stack args start at
+///   `RSP + 32`, each 8-byte aligned.
+/// - Variadic floating-point args in slots 0..4 are passed in both XMMi and GPi (represented
+///   here by two `Piece` entries for the same argument, both with offset 0).
+fn classify_win64(ls: &[AbiStructLayout], sig: &CallCSig) -> Result<Plan> {
+    if sig.params.len() > 65535
+        || sig
+            .fixed_args
+            .is_some_and(|n| n as usize > sig.params.len())
+    {
+        return Err(bad("bad argument count"));
+    }
+    let mut slot: u8 = 0;
+    let mut stack: u32 = 32; // 32-byte Win64 home/shadow space
+    let result = match sig.ret {
+        Void => Vec::new(),
+        F32 => vec![Piece {
+            place: Place::Fp(0),
+            offset: 0,
+            bytes: 4,
+        }],
+        F64 => vec![Piece {
+            place: Place::Fp(0),
+            offset: 0,
+            bytes: 8,
+        }],
+        V128 => vec![Piece {
+            place: Place::Fp(0),
+            offset: 0,
+            bytes: 16,
+        }],
+        Struct(id) => {
+            let (sz, _) = layout(ls, Struct(id))?;
+            if matches!(sz, 1 | 2 | 4 | 8) {
+                vec![Piece {
+                    place: Place::Gp(0),
+                    offset: 0,
+                    bytes: sz,
+                }]
+            } else {
+                slot = 1; // RCX holds hidden sret pointer
+                vec![Piece {
+                    place: Place::Sret,
+                    offset: 0,
+                    bytes: 8,
+                }]
+            }
+        }
+        t => {
+            let (sz, _) = layout(ls, t)?;
+            vec![Piece {
+                place: Place::Gp(0),
+                offset: 0,
+                bytes: sz,
+            }]
+        }
+    };
+
+    let mut args = Vec::with_capacity(sig.params.len());
+    for (i, &raw) in sig.params.iter().enumerate() {
+        let is_vararg = sig.fixed_args.is_some_and(|n| i >= n as usize);
+        let t = if is_vararg {
+            match raw {
+                F32 => F64,
+                I8 | U8 | I16 | U16 => I32,
+                _ => raw,
+            }
+        } else {
+            raw
+        };
+        let (size, _) = layout(ls, t)?;
+        let is_fp = matches!(t, F32 | F64);
+        let indirect = matches!(t, V128) || (matches!(t, Struct(_)) && !matches!(size, 1 | 2 | 4 | 8));
+        let pass_bytes = if indirect { 8 } else { size };
+
+        let pieces = if slot < 4 {
+            let s = slot;
+            slot += 1;
+            if is_fp && is_vararg {
+                // Win64 variadic float/double must be mirrored in both XMMs and GPs.
+                vec![
+                    Piece {
+                        place: Place::Fp(s),
+                        offset: 0,
+                        bytes: pass_bytes,
+                    },
+                    Piece {
+                        place: Place::Gp(s),
+                        offset: 0,
+                        bytes: pass_bytes,
+                    },
+                ]
+            } else if is_fp {
+                vec![Piece {
+                    place: Place::Fp(s),
+                    offset: 0,
+                    bytes: pass_bytes,
+                }]
+            } else {
+                vec![Piece {
+                    place: Place::Gp(s),
+                    offset: 0,
+                    bytes: pass_bytes,
+                }]
+            }
+        } else {
+            let off = stack;
+            stack = stack.checked_add(8).ok_or(bad("frame overflow"))?;
+            vec![Piece {
+                place: Place::Stack(off),
+                offset: 0,
+                bytes: pass_bytes,
+            }]
+        };
+        args.push(Argument {
+            pieces,
+            size,
+            copy: indirect.then_some(0),
+        });
+    }
+    for a in &mut args {
+        if a.copy.is_some() {
+            stack = round(stack, 16);
+            a.copy = Some(stack);
+            stack = stack
+                .checked_add(round(a.size, 16))
+                .ok_or(bad("frame overflow"))?;
+        }
+    }
+    Ok(Plan {
+        args,
+        result,
+        frame: round(stack, 16),
+        xmm: None,
+    })
+}
+
 /// Classify a complete call-site signature, including its variadic tail.
 pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Result<Plan> {
+    if abi == TargetAbi::Win64 {
+        return classify_win64(ls, sig);
+    }
+    let darwin_arm = abi == TargetAbi::Aapcs64Darwin;
     let arm = match abi {
-        TargetAbi::Aapcs64Linux => true,
+        TargetAbi::Aapcs64Linux | TargetAbi::Aapcs64Darwin | TargetAbi::Aapcs64Windows => true,
         TargetAbi::SysV => false,
         _ => return Err(bad("unsupported C ABI")),
     };
@@ -203,10 +351,11 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
             .filter(|p| matches!(p.place, Place::Gp(_)))
             .count() as u8;
         let nf = pieces.len() as u8 - ng;
-        if arm && ng > 0 && align == 16 && !indirect {
+        let force_stack = darwin_arm && sig.fixed_args.is_some_and(|n| i >= n as usize);
+        if arm && ng > 0 && align == 16 && !indirect && !force_stack {
             gp = (gp + 1) & !1
         }
-        if !pieces.is_empty() && gp + ng <= if arm { 8 } else { 6 } && fp + nf <= 8 {
+        if !force_stack && !pieces.is_empty() && gp + ng <= if arm { 8 } else { 6 } && fp + nf <= 8 {
             for p in &mut pieces {
                 match &mut p.place {
                     Place::Gp(i) => *i += gp,

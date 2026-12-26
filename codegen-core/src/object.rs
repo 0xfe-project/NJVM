@@ -266,9 +266,40 @@ impl CompiledArtifact {
                 .position(|s| s.name.as_str() == ext_name)
             {
                 let id = self.object.extern_symbols.remove(i).id;
+                // On Darwin/iOS Mach-O, GOT relocations (X86_64_RELOC_GOT_LOAD,
+                // ARM64_RELOC_GOT_LOAD_PAGE21/PAGEOFF12) require a symbol target
+                // (r_extern == 1). Define a local data symbol at section offset 0
+                // so Mach-O GOT relocs remain valid, while ELF/COFF can use SectionOffset.
+                let new_target = if matches!(self.object.target.os, crate::target::TargetOs::Darwin | crate::target::TargetOs::Ios) {
+                    let sym_id = SymbolId(
+                        self.object
+                            .symbols
+                            .iter()
+                            .map(|s| s.id.0)
+                            .max()
+                            .map_or(0, |m| m + 1),
+                    );
+                    let len = self
+                        .object
+                        .sections
+                        .last()
+                        .map_or(0, |s| s.bytes.len() as u64);
+                    self.object.symbols.push(SymbolDef {
+                        id: sym_id,
+                        name: String::from(ext_name),
+                        section,
+                        offset: 0,
+                        size: len,
+                        linkage: SymbolLinkage::Local,
+                        kind: SymbolKind::Data,
+                    });
+                    RelocTarget::LocalSymbol(sym_id)
+                } else {
+                    RelocTarget::SectionOffset { section, offset: 0 }
+                };
                 for r in &mut self.object.relocations {
                     if r.target == RelocTarget::ExternSymbol(id) {
-                        r.target = RelocTarget::SectionOffset { section, offset: 0 };
+                        r.target = new_target;
                     }
                 }
             }

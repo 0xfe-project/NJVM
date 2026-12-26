@@ -272,6 +272,7 @@ fn verify_target_layout(layout: &TargetLayout) -> Result<(), VerifyErrorKind> {
         }
         TargetKind::LinuxX86_64
         | TargetKind::LinuxArm64
+        | TargetKind::DarwinX86_64
         | TargetKind::DarwinArm64
         | TargetKind::IosArm64 => {
             if layout.ptr_bytes != 8 {
@@ -287,6 +288,23 @@ fn verify_target_layout(layout: &TargetLayout) -> Result<(), VerifyErrorKind> {
             if layout.long_bytes != 8 {
                 return Err(VerifyErrorKind::InvalidTargetLayout {
                     reason: "Native64 LP64 targets require long_bytes == 8",
+                });
+            }
+        }
+        TargetKind::WindowsX86_64 | TargetKind::WindowsArm64 => {
+            if layout.ptr_bytes != 8 {
+                return Err(VerifyErrorKind::InvalidTargetLayout {
+                    reason: "Native64 targets require ptr_bytes == 8",
+                });
+            }
+            if layout.ptr_align != 8 {
+                return Err(VerifyErrorKind::InvalidTargetLayout {
+                    reason: "Native64 targets require ptr_align == 8",
+                });
+            }
+            if layout.long_bytes != 4 {
+                return Err(VerifyErrorKind::InvalidTargetLayout {
+                    reason: "Windows LLP64 targets require long_bytes == 4",
                 });
             }
         }
