@@ -74,7 +74,12 @@ unsafe impl Sync for MappedRegion {}
 
 impl MappedRegion {
     fn alloc_page_aligned(size: usize) -> Result<Self, JitError> {
-        let cap = size.max(1).next_multiple_of(4096);
+        // Apple Silicon uses 16 KiB pages; mprotect requires page-aligned lengths.
+        #[cfg(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64"))]
+        const PAGE_SIZE: usize = 16384;
+        #[cfg(not(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64")))]
+        const PAGE_SIZE: usize = 4096;
+        let cap = size.max(1).next_multiple_of(PAGE_SIZE);
         let base = os::alloc_data(cap).map_err(JitError::new)?;
         Ok(Self {
             base,

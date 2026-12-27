@@ -731,7 +731,10 @@ fn rewrite_float_alias_terminator_sources(
         | MachineTerminator::TailCall { .. }
         | MachineTerminator::Return
         | MachineTerminator::Trap { .. } => {}
-        MachineTerminator::ReturnScalar { value } => rewrite_return_value(value, aliases),
+        MachineTerminator::ReturnScalar {
+            value: MachineReturnValue::ScalarFp { src, .. },
+        } => rewrite_result_src(src, aliases),
+        MachineTerminator::ReturnScalar { .. } => {}
     }
 }
 

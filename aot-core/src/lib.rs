@@ -225,6 +225,8 @@ fn reloc_type(arch: TargetArch, kind: RelocKind, site: &[u8]) -> Result<u32> {
             .ok_or("invalid load/store shift")?,
         (AArch64, Arm64GotAdrpPage21) => 311,
         (AArch64, Arm64GotLdPageOff12) => 312,
+        (AArch64, Arm64TlsIeAdrpPage21) => 541, // R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21
+        (AArch64, Arm64TlsIeLdPageOff12) => 542, // R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC
         _ => return Err("relocation incompatible with target"),
     })
 }

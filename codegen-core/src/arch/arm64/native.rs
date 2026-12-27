@@ -433,8 +433,43 @@ impl<'a> Arm64Backend<'a> {
         global_idx: u32,
     ) -> Result<(), WasmError> {
         let dst_gp = self.map_gp_reg(dst)?;
+        let is_tls = self
+            .core
+            .native_ctx
+            .as_ref()
+            .and_then(|c| c.extern_globals_tls.get(global_idx as usize).copied())
+            .unwrap_or(false);
+        let d = dst_gp.index() as u32;
+        if is_tls && self.core.compiled.target().os == crate::target::TargetOs::Linux {
+            // Linux ARM64 Initial-Exec TLS:
+            //   adrp Xd, :gottprel:sym
+            //   ldr  Xd, [Xd, #:gottprel_lo12:sym]
+            //   mrs  X16, tpidr_el0
+            //   add  Xd, X16, Xd
+            let adrp_off = self.core.text.len();
+            self.core.text.emit_u32(0x9000_0000 | d);
+            self.core.native_relocs.push(NativeRelocPatch {
+                offset: adrp_off,
+                kind: RelocKind::Arm64TlsIeAdrpPage21,
+                target: NativeRelocTarget::ExternGlobal(global_idx),
+                addend: 0,
+            });
+            let ldr_off = self.core.text.len();
+            self.core.text.emit_u32(0xF940_0000 | (d << 5) | d);
+            self.core.native_relocs.push(NativeRelocPatch {
+                offset: ldr_off,
+                kind: RelocKind::Arm64TlsIeLdPageOff12,
+                target: NativeRelocTarget::ExternGlobal(global_idx),
+                addend: 0,
+            });
+            // mrs X16, TPIDR_EL0 (0xD53BD040 | 16)
+            self.core.text.emit_u32(0xD53B_D040 | 16);
+            // add Xd, X16, Xd (0x8B000000 | (Rm=d << 16) | (Rn=16 << 5) | Rd=d)
+            self.core.text.emit_u32(0x8B00_0000 | (d << 16) | (16 << 5) | d);
+            return Ok(());
+        }
         let adrp_off = self.core.text.len();
-        self.core.text.emit_u32(0x9000_0000 | (dst_gp.index() as u32));
+        self.core.text.emit_u32(0x9000_0000 | d);
         self.core.native_relocs.push(NativeRelocPatch {
             offset: adrp_off,
             kind: RelocKind::Arm64GotAdrpPage21,
@@ -444,7 +479,7 @@ impl<'a> Arm64Backend<'a> {
         let ldr_off = self.core.text.len();
         self.core
             .text
-            .emit_u32(0xF940_0000 | ((dst_gp.index() as u32) << 5) | (dst_gp.index() as u32));
+            .emit_u32(0xF940_0000 | (d << 5) | d);
         self.core.native_relocs.push(NativeRelocPatch {
             offset: ldr_off,
             kind: RelocKind::Arm64GotLdPageOff12,

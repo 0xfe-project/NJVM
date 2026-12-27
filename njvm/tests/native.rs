@@ -860,3 +860,114 @@ fn fast_fp_gp_prologue_and_call_compiles_cleanly_at_o2() {
         assert!(!obj.sections[0].bytes.is_empty());
     }
 }
+
+#[test]
+fn fp_store_gp_load_return_does_not_alias_fp_into_scalar_gp_return() {
+    let mut m = Module::with_target_layout(TargetLayout::linux_x86_64());
+    m.extern_globals.push(ExternGlobal {
+        name: "__wcc_frame_16".into(),
+        ty: Type::Ptr,
+        mutable: true,
+        size: 16,
+        align: 16,
+    });
+    m.functions.push(Function {
+        params: vec![Type::F32],
+        results: vec![Type::U32],
+        locals: vec![Type::Ptr, Type::U32],
+        body: vec![
+            Op::LocalSet { idx: 1, val: Expr::ExternGlobalAddr(0) },
+            Op::Store {
+                ty: MemType::F32,
+                ptr: Expr::LocalGet(1),
+                val: Expr::LocalGet(0),
+                offset: 0,
+                align: 4,
+            },
+            Op::LocalSet {
+                idx: 2,
+                val: Expr::Convert {
+                    from: Type::I32,
+                    to: Type::U32,
+                    val: Box::new(Expr::Load {
+                        ty: MemType::I32,
+                        ptr: Box::new(Expr::LocalGet(1)),
+                        offset: 0,
+                        align: 4,
+                    }),
+                },
+            },
+            Op::Return { vals: vec![Expr::LocalGet(2)] },
+        ],
+    });
+    m.exports.push(Export { name: "f32_bits".into(), kind: ExportKind::Function, index: 0 });
+    for lvl in [njvm::OptimizationLevel::O0, njvm::OptimizationLevel::O1, njvm::OptimizationLevel::O2] {
+        let obj = njvm::compile_with_optimization(X, &m, lvl).unwrap();
+        assert!(!obj.sections[0].bytes.is_empty());
+    }
+    m.target_layout = TargetLayout::linux_arm64();
+    let obj_arm = njvm::compile_with_optimization(A, &m, njvm::OptimizationLevel::O2).unwrap();
+    assert!(!obj_arm.sections[0].bytes.is_empty());
+}
+
+#[test]
+fn arm64_linux_elf_tls_emits_tlsie_relocs() {
+    let mut m = Module::with_target_layout(TargetLayout::linux_arm64());
+    m.extern_globals.push(ExternGlobal {
+        name: "my_tls_var".into(),
+        ty: Type::Ptr,
+        mutable: true,
+        size: 8,
+        align: 8,
+    });
+    m.extern_tls_globals.push(0);
+    m.functions.push(Function {
+        params: vec![],
+        results: vec![Type::Ptr],
+        locals: vec![],
+        body: vec![Op::Return { vals: vec![Expr::ExternGlobalAddr(0)] }],
+    });
+    m.exports.push(Export { name: "get_tls_addr".into(), kind: ExportKind::Function, index: 0 });
+    let artifact = njvm::compile_artifact(A, &m, njvm::OptimizationLevel::O2, None).unwrap();
+    assert!(artifact.object.relocations.iter().any(|r| r.kind == codegen_core::RelocKind::Arm64TlsIeAdrpPage21));
+    assert!(artifact.object.relocations.iter().any(|r| r.kind == codegen_core::RelocKind::Arm64TlsIeLdPageOff12));
+    let elf = aot_core::emit_artifact_elf(&artifact).unwrap();
+    assert_eq!(&elf[0..4], b"\x7fELF");
+}
+
+#[test]
+fn native_simd_cmp_and_bitmask_compile_x64_and_arm64() {
+    let mut m = Module::with_target_layout(TargetLayout::portable64());
+    m.functions.push(Function {
+        params: vec![Type::U8, Type::Ptr],
+        results: vec![Type::I32],
+        locals: vec![],
+        body: vec![Op::Return {
+            vals: vec![Expr::SimdUnary {
+                op: SimdUnaryOp::Bitmask(SimdLaneShape::I8x16),
+                val: Box::new(Expr::SimdBinary {
+                    op: SimdBinaryOp::Eq(SimdLaneShape::I8x16),
+                    lhs: Box::new(Expr::Load {
+                        ty: MemType::V128,
+                        ptr: Box::new(Expr::LocalGet(1)),
+                        offset: 0,
+                        align: 1,
+                    }),
+                    rhs: Box::new(Expr::SimdSplat {
+                        shape: SimdLaneShape::I8x16,
+                        val: Box::new(Expr::Convert {
+                            from: Type::U8,
+                            to: Type::I32,
+                            val: Box::new(Expr::LocalGet(0)),
+                        }),
+                    }),
+                }),
+            }],
+        }],
+    });
+    m.exports.push(Export { name: "find_byte_mask".into(), kind: ExportKind::Function, index: 0 });
+    for target in [X, A, TargetSpec::darwin_arm64_aot(), TargetSpec::windows_x86_64_aot()] {
+        let obj = njvm::compile_with_optimization(target, &m, njvm::OptimizationLevel::O2).unwrap();
+        assert!(!obj.sections[0].bytes.is_empty());
+    }
+}

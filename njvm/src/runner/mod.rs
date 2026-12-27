@@ -50,6 +50,16 @@ pub fn run() -> Result<i32, String> {
         codegen_core::TargetSpec::windows_arm64_aot(),
         njvm_ir::TargetLayout::windows_arm64(),
     );
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    let (target, layout) = (
+        codegen_core::TargetSpec::darwin_x86_64_aot(),
+        njvm_ir::TargetLayout::darwin_x86_64(),
+    );
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let (target, layout) = (
+        codegen_core::TargetSpec::darwin_arm64_aot(),
+        njvm_ir::TargetLayout::darwin_arm64(),
+    );
     if m.target_layout != layout && m.target_layout != njvm_ir::TargetLayout::portable64() {
         if allow_cross_os && !m.target_layout.is_wasm32() {
             m.target_layout = njvm_ir::TargetLayout::portable64();
