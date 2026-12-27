@@ -346,6 +346,9 @@ pub(crate) fn module(m: &mut Module) -> bool {
         .iter()
         .enumerate()
         .map(|(i, f)| {
+            if m.func_c_abi_sigs.iter().any(|&(fi, _)| fi as usize == i) {
+                return None;
+            }
             // Single-use private functions (e.g. direct function called only by its
             // entry wrapper) can inline up to MAX_SINGLE_CALL_BODY without code bloat.
             let budget = if direct_calls[i] <= 2 && !externally_ref[i] && m.functions.len() > 2 {

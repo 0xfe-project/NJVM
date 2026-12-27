@@ -66,6 +66,8 @@ pub struct NativeSsaModule {
     pub extern_funcs: Vec<alloc::string::String>,
     /// External global symbol names indexed by `global_idx`.
     pub extern_globals: Vec<alloc::string::String>,
+    /// Parallel to `extern_globals`: true when the global is thread-local (`STT_TLS`).
+    pub extern_globals_tls: Vec<bool>,
     /// C ABI struct layouts referenced by `call_c_sigs`.
     pub abi_structs: Vec<njvm_ir::AbiStructLayout>,
     /// C ABI signatures indexed by `sig_idx`.
@@ -212,11 +214,17 @@ pub fn lower_module_to_ssa(
     }
 
     let extern_funcs = module.extern_funcs.iter().map(|f| f.name.clone()).collect();
-    let extern_globals = module
+    let extern_globals: Vec<alloc::string::String> = module
         .extern_globals
         .iter()
         .map(|g| g.name.clone())
         .collect();
+    let mut extern_globals_tls = vec![false; extern_globals.len()];
+    for &idx in &module.extern_tls_globals {
+        if let Some(slot) = extern_globals_tls.get_mut(idx as usize) {
+            *slot = true;
+        }
+    }
 
     Ok(NativeSsaModule {
         target,
@@ -224,6 +232,7 @@ pub fn lower_module_to_ssa(
         export_aliases,
         extern_funcs,
         extern_globals,
+        extern_globals_tls,
         abi_structs: module.abi_structs.clone(),
         call_c_sigs: module.call_c_sigs.clone(),
     })
@@ -264,8 +273,31 @@ pub fn lower_function_to_ssa(
         }
     }
 
-    let sig = super::function_signature(func);
-    let abi_plan = classify(target.abi, &[], &sig)?;
+    let c_abi_sig = module
+        .func_c_abi_sigs
+        .iter()
+        .find(|&&(fi, _)| fi == func_index)
+        .map(|&(_, si)| si);
+    let sig = if let Some(sig_idx) = c_abi_sig {
+        module
+            .call_c_sigs
+            .get(sig_idx as usize)
+            .ok_or(bad("unknown func_c_abi_sig index"))?
+            .clone()
+    } else {
+        super::function_signature(func)
+    };
+    let abi_plan = classify(target.abi, &module.abi_structs, &sig)?;
+    if c_abi_sig.is_some() {
+        let has_agg_ret = matches!(sig.ret, njvm_ir::AbiType::Struct(_));
+        let expected_ir_params = usize::from(has_agg_ret) + sig.params.len();
+        if func.params.len() != expected_ir_params {
+            return Err(bad("func_c_abi_sig parameter count mismatch"));
+        }
+        if has_agg_ret && !func.results.is_empty() {
+            return Err(bad("func_c_abi_sig aggregate return function must have void IR results"));
+        }
+    }
     let frame_bytes = frame_storage.map_or(0, |(_, size)| size);
 
     let program = FunctionLowerer::new(target, module, func, body, frame_storage, level).lower()?;

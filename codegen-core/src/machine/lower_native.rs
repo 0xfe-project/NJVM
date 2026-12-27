@@ -52,6 +52,16 @@ pub struct NativeMachineFunctionMeta {
     /// registers or spill slots), so `NativeCallC` does not need to bulk-save/restore all
     /// volatile registers around every call site.
     pub regalloc_handled_call_clobbers: bool,
+    /// When `signature.ret` is `AbiType::Struct(_)` and returned in registers (not `Place::Sret`),
+    /// frame offset of the callee-owned return buffer whose address is passed as IR param 0.
+    pub c_abi_ret_buf_offset: Option<u32>,
+    /// When `signature.ret` is `AbiType::Struct(_)` and returned via `Place::Sret`,
+    /// frame offset storing the incoming hidden sret pointer so the epilogue returns it in RAX/X0.
+    pub c_abi_sret_save_offset: Option<u32>,
+    /// Parallel to `signature.params`: when param `i` is a by-value `AbiType::Struct(_)` whose
+    /// bytes arrive in registers or caller stack (`abi_plan.args[i].copy.is_none()`), frame offset
+    /// where the prologue materializes those bytes before passing its address as the IR Ptr param.
+    pub c_abi_param_buf_offsets: Vec<Option<u32>>,
 }
 
 /// Complete Native64 module lowered through the shared MachineIR pipeline.
@@ -64,6 +74,7 @@ pub struct LoweredNativeMachineModule {
     pub export_aliases: Vec<(u32, alloc::string::String)>,
     pub extern_funcs: Vec<alloc::string::String>,
     pub extern_globals: Vec<alloc::string::String>,
+    pub extern_globals_tls: Vec<bool>,
     pub abi_structs: Vec<AbiStructLayout>,
     pub call_c_sigs: Vec<CallCSig>,
 }
@@ -146,6 +157,53 @@ pub fn lower_native_ssa_module(
                 stack: Default::default(),
             },
         });
+        let mut total_frame_bytes = total_frame_bytes;
+        let round16 = |n: u32| (n + 15) & !15;
+        let mut c_abi_ret_buf_offset = None;
+        let mut c_abi_sret_save_offset = None;
+        if let njvm_ir::AbiType::Struct(sid) = func.signature.ret {
+            let is_sret = func
+                .abi_plan
+                .result
+                .first()
+                .is_some_and(|p| p.place == crate::native::Place::Sret);
+            if is_sret {
+                let off = round16(total_frame_bytes);
+                total_frame_bytes = off + 16;
+                c_abi_sret_save_offset = Some(off);
+            } else {
+                let sz = native_ssa
+                    .abi_structs
+                    .get(sid.0 as usize)
+                    .map_or(16, |s| s.size);
+                let off = round16(total_frame_bytes);
+                total_frame_bytes = off + round16(sz.max(16));
+                c_abi_ret_buf_offset = Some(off);
+            }
+        }
+        let mut c_abi_param_buf_offsets = Vec::with_capacity(func.signature.params.len());
+        for (i, &pty) in func.signature.params.iter().enumerate() {
+            if let njvm_ir::AbiType::Struct(sid) = pty {
+                let indirect_copy = func
+                    .abi_plan
+                    .args
+                    .get(i)
+                    .is_some_and(|a| a.copy.is_some());
+                if indirect_copy {
+                    c_abi_param_buf_offsets.push(None);
+                } else {
+                    let sz = native_ssa
+                        .abi_structs
+                        .get(sid.0 as usize)
+                        .map_or(16, |s| s.size);
+                    let off = round16(total_frame_bytes);
+                    total_frame_bytes = off + round16(sz.max(16));
+                    c_abi_param_buf_offsets.push(Some(off));
+                }
+            } else {
+                c_abi_param_buf_offsets.push(None);
+            }
+        }
         metas.push(NativeMachineFunctionMeta {
             id: MachineFuncId(func.func_index),
             name: func.name.clone(),
@@ -156,6 +214,9 @@ pub fn lower_native_ssa_module(
             total_frame_bytes,
             param_spill_offsets,
             regalloc_handled_call_clobbers: false,
+            c_abi_ret_buf_offset,
+            c_abi_sret_save_offset,
+            c_abi_param_buf_offsets,
         });
     }
 
@@ -190,7 +251,10 @@ pub fn lower_native_ssa_module(
         );
         if use_virtual_regalloc && !outcome.record.whole_function {
             return Err(WasmError::internal(
-                "whole-function regalloc2 failed on virtual-register native function",
+                outcome
+                    .record
+                    .whole_function_reject
+                    .unwrap_or("whole-function regalloc2 failed on virtual-register native function"),
             ));
         }
         if outcome.spill_frame_bytes > 0 {
@@ -220,6 +284,7 @@ pub fn lower_native_ssa_module(
         export_aliases: native_ssa.export_aliases.clone(),
         extern_funcs: native_ssa.extern_funcs.clone(),
         extern_globals: native_ssa.extern_globals.clone(),
+        extern_globals_tls: native_ssa.extern_globals_tls.clone(),
         abi_structs: native_ssa.abi_structs.clone(),
         call_c_sigs: native_ssa.call_c_sigs.clone(),
     })

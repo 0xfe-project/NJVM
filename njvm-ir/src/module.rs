@@ -134,6 +134,8 @@ pub struct DataSymbol {
     #[serde(default)]
     pub is_bss: bool,
     #[serde(default)]
+    pub is_tls: bool,
+    #[serde(default)]
     pub weak: bool,
 }
 
@@ -248,6 +250,20 @@ pub struct Module {
     pub data_symbols: Vec<DataSymbol>,
     #[serde(default)]
     pub weak_exports: Vec<String>,
+    /// Optional C ABI signature indices `(func_index, call_c_sig_index)` for defined
+    /// functions whose external calling convention includes aggregate parameters or
+    /// aggregate returns (e.g. structs, unions, 128-bit integers).
+    #[serde(default)]
+    pub func_c_abi_sigs: Vec<(u32, u32)>,
+    /// Indices into `extern_globals` that refer to ELF/native thread-local (`STT_TLS`) symbols.
+    #[serde(default)]
+    pub extern_tls_globals: Vec<u32>,
+    /// Optional native thread-local initialized data (`.tdata`) bytes.
+    #[serde(default)]
+    pub tls_data: Vec<u8>,
+    /// Optional native thread-local zero-initialized size (`.tbss`) in bytes.
+    #[serde(default)]
+    pub tls_bss_size: u64,
 }
 
 impl Module {
@@ -279,6 +295,10 @@ impl Module {
             data_relocs: Vec::new(),
             data_symbols: Vec::new(),
             weak_exports: Vec::new(),
+            func_c_abi_sigs: Vec::new(),
+            extern_tls_globals: Vec::new(),
+            tls_data: Vec::new(),
+            tls_bss_size: 0,
         }
     }
 

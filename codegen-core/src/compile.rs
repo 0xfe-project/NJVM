@@ -96,6 +96,42 @@ impl StaticDataInput {
         }
     }
 
+    /// Construct a writable initialized thread-local `.tdata` section.
+    pub fn tls_data(
+        section_name: impl Into<String>,
+        align: u32,
+        bytes: Vec<u8>,
+        bind_extern_symbol: Option<String>,
+    ) -> Self {
+        Self {
+            section_name: section_name.into(),
+            kind: SectionKind::TlsData,
+            align,
+            bytes,
+            bss_size: 0,
+            bind_extern_symbol,
+            symbol_bindings: Vec::new(),
+        }
+    }
+
+    /// Construct a zero-initialized thread-local `.tbss` section.
+    pub fn tls_bss(
+        section_name: impl Into<String>,
+        align: u32,
+        bss_size: u64,
+        bind_extern_symbol: Option<String>,
+    ) -> Self {
+        Self {
+            section_name: section_name.into(),
+            kind: SectionKind::TlsBss,
+            align,
+            bytes: Vec::new(),
+            bss_size,
+            bind_extern_symbol,
+            symbol_bindings: Vec::new(),
+        }
+    }
+
     /// Bind an additional `ExternGlobal` symbol name to `offset` bytes inside this section.
     pub fn with_symbol(mut self, extern_symbol: impl Into<String>, offset: u64) -> Self {
         self.symbol_bindings.push((extern_symbol.into(), offset));
@@ -270,7 +306,7 @@ pub fn validate_artifact_sections(artifact: &CompiledArtifact) -> Result<(), Cod
         if !s.align.is_power_of_two() {
             return Err(CodegenError::invalid("section alignment must be power of two"));
         }
-        if s.kind == SectionKind::Bss && !s.bytes.is_empty() {
+        if matches!(s.kind, SectionKind::Bss | SectionKind::TlsBss) && !s.bytes.is_empty() {
             return Err(CodegenError::invalid("BSS section must not have initialized bytes"));
         }
         let _ = SectionData {

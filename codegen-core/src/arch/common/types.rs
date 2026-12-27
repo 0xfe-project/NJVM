@@ -179,6 +179,7 @@ pub struct NativeFunctionEmitContext<'a> {
     pub abi_structs: &'a [njvm_ir::AbiStructLayout],
     pub call_c_sigs: &'a [njvm_ir::CallCSig],
     pub entry_params: &'a [MachineBlockParam],
+    pub extern_globals_tls: &'a [bool],
 }
 
 /// Output of compiling a single function, before object/module linking.

@@ -414,6 +414,7 @@ pub fn compile_native_machine_module_to_object(
             abi_structs: &lowered.abi_structs,
             call_c_sigs: &lowered.call_c_sigs,
             entry_params,
+            extern_globals_tls: &lowered.extern_globals_tls,
         };
         let artifact = match target.arch {
             TargetArch::X86_64 => common::pipeline::compile_native_function::<
@@ -579,7 +580,17 @@ pub fn compile_native_machine_module_to_object(
                         .extern_globals
                         .get(glob_idx as usize)
                         .ok_or_else(|| CodegenError::unlinkable("unknown extern global index"))?;
-                    RelocTarget::ExternSymbol(intern_extern(name, ExternSymbolKind::Data))
+                    let is_tls = lowered
+                        .extern_globals_tls
+                        .get(glob_idx as usize)
+                        .copied()
+                        .unwrap_or(false);
+                    let kind = if is_tls {
+                        ExternSymbolKind::TlsData
+                    } else {
+                        ExternSymbolKind::Data
+                    };
+                    RelocTarget::ExternSymbol(intern_extern(name, kind))
                 }
             };
             relocations.push(Relocation {

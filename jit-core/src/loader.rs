@@ -178,8 +178,8 @@ impl LoadedArtifact {
             match s.kind {
                 SectionKind::Text => text_sections.push(s),
                 SectionKind::Rodata => ro_sections.push(s),
-                SectionKind::Data => rw_sections.push(s),
-                SectionKind::Bss => {
+                SectionKind::Data | SectionKind::TlsData => rw_sections.push(s),
+                SectionKind::Bss | SectionKind::TlsBss => {
                     if !s.bytes.is_empty() {
                         return Err(format!("initialized BSS section: {}", s.name));
                     }
@@ -255,7 +255,7 @@ impl LoadedArtifact {
         for s in &rw_sections {
             let align = (s.align as usize).max(1);
             rw_cursor = rw_cursor.next_multiple_of(align);
-            let len = if s.kind == SectionKind::Bss {
+            let len = if matches!(s.kind, SectionKind::Bss | SectionKind::TlsBss) {
                 usize::try_from(s.bss_size).map_err(|_| "bss size overflow")?
             } else {
                 s.bytes.len()
@@ -412,7 +412,7 @@ impl LoadedArtifact {
                         (ro.as_mut_ptr().add(dst) as *mut u64).write_unaligned(val);
                     }
                 }
-                SectionKind::Data => {
+                SectionKind::Data | SectionKind::TlsData => {
                     if reloc.kind != RelocKind::Abs64 {
                         return Err(format!("unsupported data relocation kind: {:?}", reloc.kind));
                     }
@@ -429,7 +429,7 @@ impl LoadedArtifact {
                         (rw.as_mut_ptr().add(dst) as *mut u64).write_unaligned(val);
                     }
                 }
-                SectionKind::Bss => {
+                SectionKind::Bss | SectionKind::TlsBss => {
                     return Err("relocation inside BSS section is invalid".into());
                 }
             }

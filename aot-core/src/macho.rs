@@ -97,6 +97,8 @@ fn macho_sect_names(kind: SectionKind) -> (&'static str, &'static str, u32) {
         SectionKind::Rodata => ("__TEXT", "__const", S_REGULAR),
         SectionKind::Data => ("__DATA", "__data", S_REGULAR),
         SectionKind::Bss => ("__DATA", "__bss", S_ZEROFILL),
+        SectionKind::TlsData => ("__DATA", "__thread_data", 0x11),
+        SectionKind::TlsBss => ("__DATA", "__thread_bss", 0x12),
     }
 }
 

@@ -173,6 +173,8 @@ fn reloc_type(arch: TargetArch, kind: RelocKind, site: &[u8]) -> Result<u32> {
         (X86_64, X64CallRel32) => 4, // PLT32
         (X86_64, X64PcRel32) => 2,
         (X86_64, X64GotPcRel32) => 42, // REX_GOTPCRELX
+        (X86_64, X64GotTpOff32) => 22, // R_X86_64_GOTTPOFF
+        (X86_64, X64TpOff32) => 23,    // R_X86_64_TPOFF32
         (AArch64, Abs64) => 257,
         (AArch64, Arm64Call26) => match site[3] >> 2 {
             0b100101 => 283, // BL: CALL26
@@ -230,6 +232,13 @@ pub fn emit_elf(obj: &CompiledObject) -> Result<Vec<u8>> {
                 }
                 (8, 3)
             }
+            SectionKind::TlsData => (1, 0x403), // SHT_PROGBITS, SHF_WRITE | SHF_ALLOC | SHF_TLS
+            SectionKind::TlsBss => {
+                if !s.bytes.is_empty() {
+                    return Err("initialized TBSS");
+                }
+                (8, 0x403) // SHT_NOBITS, SHF_WRITE | SHF_ALLOC | SHF_TLS
+            }
         };
         let idx = elf.section(
             &s.name,
@@ -282,7 +291,11 @@ pub fn emit_elf(obj: &CompiledObject) -> Result<Vec<u8>> {
                 SymbolLinkage::Global => 1,
                 SymbolLinkage::Weak => 2,
             };
-            let ty = if s.kind == SymbolKind::Function { 2 } else { 1 };
+            let ty = match s.kind {
+                SymbolKind::Function => 2, // STT_FUNC
+                SymbolKind::TlsData => 6,  // STT_TLS
+                SymbolKind::Data | SymbolKind::ConstPool => 1, // STT_OBJECT
+            };
             let sym = elf.symbol(&s.name, bind << 4 | ty, idx, s.offset, s.size)?;
             if defs.insert(s.id.0, sym).is_some() {
                 return Err("duplicate symbol ID");
@@ -290,10 +303,10 @@ pub fn emit_elf(obj: &CompiledObject) -> Result<Vec<u8>> {
         }
     }
     for s in &obj.extern_symbols {
-        let info = if s.kind == ExternSymbolKind::Data {
-            0x11
-        } else {
-            0x12
+        let info = match s.kind {
+            ExternSymbolKind::Data => 0x11,    // STB_GLOBAL | STT_OBJECT
+            ExternSymbolKind::TlsData => 0x16, // STB_GLOBAL | STT_TLS
+            ExternSymbolKind::Function | ExternSymbolKind::RuntimeHelper(_) => 0x12, // STB_GLOBAL | STT_FUNC
         };
         let sym = elf.symbol(&s.name, info, 0, 0, 0)?;
         if imports.insert(s.id.0, sym).is_some() {

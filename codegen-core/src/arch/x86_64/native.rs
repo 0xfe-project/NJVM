@@ -331,8 +331,12 @@ impl<'a> X86_64Backend<'a> {
 
         let pushed_plus_ret = (saved_gp.len() as u32) * 8 + 8;
         let caller_stack_base = (alloc + pushed_plus_ret) as i32;
-        let param_count = ctx.meta.abi_plan.args.len();
-        let fast_reg_prologue = param_count > 0 && {
+        let has_agg_ret = ctx.meta.c_abi_ret_buf_offset.is_some()
+            || ctx.meta.c_abi_sret_save_offset.is_some();
+        let has_agg_param = ctx.meta.c_abi_param_buf_offsets.iter().any(|o| o.is_some());
+        let has_c_abi_agg = has_agg_ret || has_agg_param;
+        let ir_param_count = usize::from(has_agg_ret) + ctx.meta.abi_plan.args.len();
+        let fast_reg_prologue = !has_c_abi_agg && ir_param_count > 0 && {
             let mut cursor = 0usize;
             let mut ok = true;
             for (i, arg) in ctx.meta.abi_plan.args.iter().enumerate() {
@@ -430,52 +434,101 @@ impl<'a> X86_64Backend<'a> {
             for (mreg, width) in fp_widths {
                 self.core.set_fp_reg_width(mreg, width)?;
             }
-        } else if param_count > 0 {
-            let stage_bytes = round16((param_count as u32) * 16);
+        } else if ir_param_count > 0 {
+            let stage_bytes = round16((ir_param_count as u32) * 16);
             emit_sub_rsp(&mut self.core.text, stage_bytes);
             let adj_caller_stack = caller_stack_base + stage_bytes as i32;
 
+            if let Some(save_off) = ctx.meta.c_abi_sret_save_offset {
+                let sret_reg = native_sret_reg(target_abi);
+                enc::store_64(&mut self.core.text, fp, save_off as i32, sret_reg);
+                enc::store_64(&mut self.core.text, X86Reg::RSP, 0, sret_reg);
+            } else if let Some(ret_off) = ctx.meta.c_abi_ret_buf_offset {
+                enc::lea_offset(&mut self.core.text, true, X86Reg::RAX, fp, ret_off as i32);
+                enc::store_64(&mut self.core.text, X86Reg::RSP, 0, X86Reg::RAX);
+            }
+
+            let ir_base = usize::from(has_agg_ret);
             for (i, arg) in ctx.meta.abi_plan.args.iter().enumerate() {
-                let stage_off = (i as i32) * 16;
-                enc::xor_rr_32(&mut self.core.text, X86Reg::RAX, X86Reg::RAX);
-                enc::store_64(&mut self.core.text, X86Reg::RSP, stage_off + 8, X86Reg::RAX);
-                for &piece in &arg.pieces {
-                    let dst_off = stage_off + piece.offset as i32;
-                    match piece.place {
-                        Place::Gp(idx) => {
-                            let src = native_gp_arg_reg(target_abi, idx);
-                            match piece.bytes {
-                                1 => enc::store_8(&mut self.core.text, X86Reg::RSP, dst_off, src),
-                                2 => enc::store_16(&mut self.core.text, X86Reg::RSP, dst_off, src),
-                                4 => enc::store_32(&mut self.core.text, X86Reg::RSP, dst_off, src),
-                                _ => enc::store_64(&mut self.core.text, X86Reg::RSP, dst_off, src),
+                let stage_off = ((ir_base + i) as i32) * 16;
+                if let Some(buf_off) = ctx.meta.c_abi_param_buf_offsets.get(i).copied().flatten() {
+                    for &piece in &arg.pieces {
+                        let dst_off = (buf_off + piece.offset) as i32;
+                        match piece.place {
+                            Place::Gp(idx) => {
+                                let src = native_gp_arg_reg(target_abi, idx);
+                                match piece.bytes {
+                                    1 => enc::store_8(&mut self.core.text, fp, dst_off, src),
+                                    2 => enc::store_16(&mut self.core.text, fp, dst_off, src),
+                                    4 => enc::store_32(&mut self.core.text, fp, dst_off, src),
+                                    _ => enc::store_64(&mut self.core.text, fp, dst_off, src),
+                                }
+                            }
+                            Place::Fp(idx) => match piece.bytes {
+                                4 => enc::movss_store(&mut self.core.text, fp, dst_off, idx),
+                                8 => enc::movsd_store(&mut self.core.text, fp, dst_off, idx),
+                                _ => emit_movdqu_store(&mut self.core.text, fp, dst_off, idx),
+                            },
+                            Place::Stack(off) => {
+                                emit_mem_copy(
+                                    &mut self.core.text,
+                                    X86Reg::RSP,
+                                    adj_caller_stack + off as i32,
+                                    fp,
+                                    dst_off,
+                                    piece.bytes,
+                                    X86Reg::RAX,
+                                );
+                            }
+                            Place::Sret => {
+                                enc::store_64(&mut self.core.text, fp, dst_off, native_sret_reg(target_abi));
                             }
                         }
-                        Place::Fp(idx) => match piece.bytes {
-                            4 => enc::movss_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
-                            8 => enc::movsd_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
-                            _ => emit_movdqu_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
-                        },
-                        Place::Stack(off) => {
-                            emit_mem_copy(
-                                &mut self.core.text,
-                                X86Reg::RSP,
-                                adj_caller_stack + off as i32,
-                                X86Reg::RSP,
-                                dst_off,
-                                piece.bytes,
-                                X86Reg::RAX,
-                            );
-                        }
-                        Place::Sret => {
-                            enc::store_64(&mut self.core.text, X86Reg::RSP, dst_off, native_sret_reg(target_abi));
+                    }
+                    enc::lea_offset(&mut self.core.text, true, X86Reg::RAX, fp, buf_off as i32);
+                    enc::store_64(&mut self.core.text, X86Reg::RSP, stage_off, X86Reg::RAX);
+                } else {
+                    enc::xor_rr_32(&mut self.core.text, X86Reg::RAX, X86Reg::RAX);
+                    enc::store_64(&mut self.core.text, X86Reg::RSP, stage_off, X86Reg::RAX);
+                    enc::store_64(&mut self.core.text, X86Reg::RSP, stage_off + 8, X86Reg::RAX);
+                    for &piece in &arg.pieces {
+                        let dst_off = stage_off + piece.offset as i32;
+                        match piece.place {
+                            Place::Gp(idx) => {
+                                let src = native_gp_arg_reg(target_abi, idx);
+                                match piece.bytes {
+                                    1 => enc::store_8(&mut self.core.text, X86Reg::RSP, dst_off, src),
+                                    2 => enc::store_16(&mut self.core.text, X86Reg::RSP, dst_off, src),
+                                    4 => enc::store_32(&mut self.core.text, X86Reg::RSP, dst_off, src),
+                                    _ => enc::store_64(&mut self.core.text, X86Reg::RSP, dst_off, src),
+                                }
+                            }
+                            Place::Fp(idx) => match piece.bytes {
+                                4 => enc::movss_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
+                                8 => enc::movsd_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
+                                _ => emit_movdqu_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
+                            },
+                            Place::Stack(off) => {
+                                emit_mem_copy(
+                                    &mut self.core.text,
+                                    X86Reg::RSP,
+                                    adj_caller_stack + off as i32,
+                                    X86Reg::RSP,
+                                    dst_off,
+                                    piece.bytes,
+                                    X86Reg::RAX,
+                                );
+                            }
+                            Place::Sret => {
+                                enc::store_64(&mut self.core.text, X86Reg::RSP, dst_off, native_sret_reg(target_abi));
+                            }
                         }
                     }
                 }
             }
 
             let mut param_cursor = 0usize;
-            for i in 0..param_count {
+            for i in 0..ir_param_count {
                 let stage_off = (i as i32) * 16;
                 if let Some(spill_off) = ctx.meta.param_spill_offsets.get(i).copied().flatten() {
                     emit_mem_copy(
@@ -595,6 +648,29 @@ impl<'a> X86_64Backend<'a> {
             }
         } else if ctx.meta.signature.ret == AbiType::V128 {
             emit_movdqu_load(&mut self.core.text, 0, fp, 0);
+        } else if let Some(ret_off) = ctx.meta.c_abi_ret_buf_offset {
+            for &p in &ctx.meta.abi_plan.result {
+                let src_off = (ret_off + p.offset) as i32;
+                match p.place {
+                    Place::Gp(idx) => {
+                        let dst = SYSV_GP_RETS[idx as usize];
+                        match p.bytes {
+                            1 => enc::load_u8(&mut self.core.text, dst, fp, src_off),
+                            2 => enc::load_u16(&mut self.core.text, dst, fp, src_off),
+                            4 => enc::load_32(&mut self.core.text, dst, fp, src_off),
+                            _ => enc::load_64(&mut self.core.text, dst, fp, src_off),
+                        }
+                    }
+                    Place::Fp(idx) => match p.bytes {
+                        4 => enc::movss_load(&mut self.core.text, idx, fp, src_off),
+                        8 => enc::movsd_load(&mut self.core.text, idx, fp, src_off),
+                        _ => emit_movdqu_load(&mut self.core.text, idx, fp, src_off),
+                    },
+                    Place::Stack(_) | Place::Sret => {}
+                }
+            }
+        } else if let Some(save_off) = ctx.meta.c_abi_sret_save_offset {
+            enc::load_64(&mut self.core.text, X86Reg::RAX, fp, save_off as i32);
         }
 
         if is_win64 {
@@ -633,8 +709,36 @@ impl<'a> X86_64Backend<'a> {
         global_idx: u32,
     ) -> Result<(), WasmError> {
         let dst_gp = self.map_gp_reg(dst)?;
-        let is_windows = self.core.compiled.target().os == TargetOs::Windows;
+        let is_tls = self
+            .core
+            .native_ctx
+            .as_ref()
+            .and_then(|c| c.extern_globals_tls.get(global_idx as usize).copied())
+            .unwrap_or(false);
         let rex = 0x48 | if dst_gp.needs_rex_ext() { 0x04 } else { 0 };
+        if is_tls && self.core.compiled.target().os == TargetOs::Linux {
+            // mov dst, QWORD PTR fs:[0]
+            self.core.text.emit_u8(0x64); // FS segment override
+            self.core.text.emit_u8(rex);
+            self.core.text.emit_u8(0x8B);
+            self.core.text.emit_u8(0x04 | (dst_gp.idx3() << 3));
+            self.core.text.emit_u8(0x25); // SIB: disp32 absolute
+            self.core.text.emit_bytes(&0i32.to_le_bytes());
+            // add dst, QWORD PTR [rip + sym@GOTTPOFF]
+            self.core.text.emit_u8(rex);
+            self.core.text.emit_u8(0x03);
+            self.core.text.emit_u8(0x05 | (dst_gp.idx3() << 3));
+            let reloc_off = self.core.text.len();
+            self.core.text.emit_bytes(&0i32.to_le_bytes());
+            self.core.native_relocs.push(NativeRelocPatch {
+                offset: reloc_off,
+                kind: RelocKind::X64GotTpOff32,
+                target: NativeRelocTarget::ExternGlobal(global_idx),
+                addend: -4,
+            });
+            return Ok(());
+        }
+        let is_windows = self.core.compiled.target().os == TargetOs::Windows;
         self.core.text.emit_u8(rex);
         // Windows PE/COFF uses direct RIP-relative LEA (IMAGE_REL_AMD64_REL32),
         // while ELF/Mach-O PIC uses GOT-slot load (MOV via GOTPCREL).

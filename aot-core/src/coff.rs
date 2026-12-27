@@ -64,6 +64,7 @@ fn coff_section_name(kind: SectionKind) -> &'static str {
         SectionKind::Rodata => ".rdata",
         SectionKind::Data => ".data",
         SectionKind::Bss => ".bss",
+        SectionKind::TlsData | SectionKind::TlsBss => ".tls$",
     }
 }
 
@@ -178,8 +179,11 @@ pub fn emit_coff(obj: &CompiledObject) -> Result<Vec<u8>> {
             SectionKind::Data => {
                 IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE
             }
-            SectionKind::Bss => {
+            SectionKind::Bss | SectionKind::TlsBss => {
                 IMAGE_SCN_CNT_UNINITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE
+            }
+            SectionKind::TlsData => {
+                IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE
             }
         };
         let cname = coff_section_name(s.kind);

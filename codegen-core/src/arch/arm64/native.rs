@@ -189,59 +189,115 @@ impl<'a> Arm64Backend<'a> {
         emit_add_sub_imm64(&mut self.core.text, fp, sp, 0, false);
 
         // Stage incoming AAPCS64 arguments safely before unpacking into MachineIR regs / spill slots.
-        let param_count = ctx.meta.abi_plan.args.len();
-        if param_count > 0 {
-            let stage_bytes = round16((param_count as u32) * 16);
+        let has_agg_ret = ctx.meta.c_abi_ret_buf_offset.is_some()
+            || ctx.meta.c_abi_sret_save_offset.is_some();
+        let ir_param_count = usize::from(has_agg_ret) + ctx.meta.abi_plan.args.len();
+        if ir_param_count > 0 {
+            let stage_bytes = round16((ir_param_count as u32) * 16);
             emit_add_sub_imm64(&mut self.core.text, sp, sp, stage_bytes, true);
             let caller_stack_base = total_alloc + stage_bytes;
 
+            if let Some(save_off) = ctx.meta.c_abi_sret_save_offset {
+                let sret_reg = Arm64Reg::from_raw(8);
+                emit_mem_gp(&mut self.core.text, false, sret_reg, fp, save_off, 8);
+                emit_mem_gp(&mut self.core.text, false, sret_reg, sp, 0, 8);
+            } else if let Some(ret_off) = ctx.meta.c_abi_ret_buf_offset {
+                emit_add_sub_imm64(&mut self.core.text, SCRATCH_DATA, fp, ret_off, false);
+                emit_mem_gp(&mut self.core.text, false, SCRATCH_DATA, sp, 0, 8);
+            }
+
+            let ir_base = usize::from(has_agg_ret);
             for (i, arg) in ctx.meta.abi_plan.args.iter().enumerate() {
-                let stage_off = (i as u32) * 16;
-                // Zero high 8 bytes of staging slot.
-                self.core.text.emit_u32(enc::mov_zero_64(SCRATCH_DATA));
-                emit_mem_gp(&mut self.core.text, false, SCRATCH_DATA, sp, stage_off + 8, 8);
-                for &piece in &arg.pieces {
-                    let dst_off = stage_off + piece.offset;
-                    match piece.place {
-                        Place::Gp(idx) => {
-                            emit_mem_gp(
-                                &mut self.core.text,
-                                false,
-                                Arm64Reg::from_raw(idx),
-                                sp,
-                                dst_off,
-                                piece.bytes,
-                            );
+                let stage_off = ((ir_base + i) as u32) * 16;
+                if let Some(buf_off) = ctx.meta.c_abi_param_buf_offsets.get(i).copied().flatten() {
+                    for &piece in &arg.pieces {
+                        let dst_off = buf_off + piece.offset;
+                        match piece.place {
+                            Place::Gp(idx) => {
+                                emit_mem_gp(
+                                    &mut self.core.text,
+                                    false,
+                                    Arm64Reg::from_raw(idx),
+                                    fp,
+                                    dst_off,
+                                    piece.bytes,
+                                );
+                            }
+                            Place::Fp(idx) => {
+                                emit_mem_fp(
+                                    &mut self.core.text,
+                                    false,
+                                    Arm64FpReg::from_raw(idx),
+                                    fp,
+                                    dst_off,
+                                    piece.bytes,
+                                );
+                            }
+                            Place::Stack(off) => {
+                                emit_mem_copy(
+                                    &mut self.core.text,
+                                    sp,
+                                    caller_stack_base + off,
+                                    fp,
+                                    dst_off,
+                                    piece.bytes,
+                                );
+                            }
+                            Place::Sret => {
+                                emit_mem_gp(&mut self.core.text, false, Arm64Reg::from_raw(8), fp, dst_off, 8);
+                            }
                         }
-                        Place::Fp(idx) => {
-                            emit_mem_fp(
-                                &mut self.core.text,
-                                false,
-                                Arm64FpReg::from_raw(idx),
-                                sp,
-                                dst_off,
-                                piece.bytes,
-                            );
-                        }
-                        Place::Stack(off) => {
-                            emit_mem_copy(
-                                &mut self.core.text,
-                                sp,
-                                caller_stack_base + off,
-                                sp,
-                                dst_off,
-                                piece.bytes,
-                            );
-                        }
-                        Place::Sret => {
-                            emit_mem_gp(&mut self.core.text, false, Arm64Reg::from_raw(8), sp, dst_off, 8);
+                    }
+                    emit_add_sub_imm64(&mut self.core.text, SCRATCH_DATA, fp, buf_off, false);
+                    emit_mem_gp(&mut self.core.text, false, SCRATCH_DATA, sp, stage_off, 8);
+                } else {
+                    // Zero entire 16-byte staging slot so narrow 1/2/4B params have clean upper bits.
+                    self.core.text.emit_u32(enc::mov_zero_64(SCRATCH_DATA));
+                    emit_mem_gp(&mut self.core.text, false, SCRATCH_DATA, sp, stage_off, 8);
+                    emit_mem_gp(&mut self.core.text, false, SCRATCH_DATA, sp, stage_off + 8, 8);
+                    for &piece in &arg.pieces {
+                        let dst_off = stage_off + piece.offset;
+                        match piece.place {
+                            Place::Gp(idx) => {
+                                emit_mem_gp(
+                                    &mut self.core.text,
+                                    false,
+                                    Arm64Reg::from_raw(idx),
+                                    sp,
+                                    dst_off,
+                                    piece.bytes,
+                                );
+                            }
+                            Place::Fp(idx) => {
+                                emit_mem_fp(
+                                    &mut self.core.text,
+                                    false,
+                                    Arm64FpReg::from_raw(idx),
+                                    sp,
+                                    dst_off,
+                                    piece.bytes,
+                                );
+                            }
+                            Place::Stack(off) => {
+                                emit_mem_copy(
+                                    &mut self.core.text,
+                                    sp,
+                                    caller_stack_base + off,
+                                    sp,
+                                    dst_off,
+                                    piece.bytes,
+                                );
+                            }
+                            Place::Sret => {
+                                emit_mem_gp(&mut self.core.text, false, Arm64Reg::from_raw(8), sp, dst_off, 8);
+                            }
                         }
                     }
                 }
             }
 
             let mut param_cursor = 0usize;
-            for i in 0..param_count {
+            for i in 0..ir_param_count {
                 let stage_off = (i as u32) * 16;
                 if let Some(spill_off) = ctx.meta.param_spill_offsets.get(i).copied().flatten() {
                     emit_mem_copy(&mut self.core.text, sp, stage_off, fp, spill_off, 16);
@@ -330,6 +386,19 @@ impl<'a> Arm64Backend<'a> {
             }
         } else if ctx.meta.signature.ret == AbiType::V128 {
             emit_mem_fp(&mut self.core.text, true, Arm64FpReg::from_raw(0), fp, 0, 16);
+        } else if let Some(ret_off) = ctx.meta.c_abi_ret_buf_offset {
+            for &p in &ctx.meta.abi_plan.result {
+                let src_off = ret_off + p.offset;
+                match p.place {
+                    Place::Gp(idx) => {
+                        emit_mem_gp(&mut self.core.text, true, Arm64Reg::from_raw(idx), fp, src_off, p.bytes);
+                    }
+                    Place::Fp(idx) => {
+                        emit_mem_fp(&mut self.core.text, true, Arm64FpReg::from_raw(idx), fp, src_off, p.bytes);
+                    }
+                    Place::Stack(_) | Place::Sret => {}
+                }
+            }
         }
 
         // Restore callee-saved FP and GP regs.

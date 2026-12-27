@@ -23,6 +23,10 @@ pub enum SectionKind {
     Data,
     /// Zero-initialized data section: ELF .bss / Mach-O __DATA,__bss
     Bss,
+    /// Thread-local initialized data section: ELF .tdata
+    TlsData,
+    /// Thread-local zero-initialized data section: ELF .tbss
+    TlsBss,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -50,6 +54,7 @@ pub enum SymbolLinkage {
 pub enum SymbolKind {
     Function,
     Data,
+    TlsData,
     ConstPool,
 }
 
@@ -96,6 +101,7 @@ impl RuntimeHelperKind {
 pub enum ExternSymbolKind {
     Function,
     Data,
+    TlsData,
     RuntimeHelper(RuntimeHelperKind),
 }
 
@@ -133,6 +139,10 @@ pub enum RelocKind {
     X64PcRel32,
     /// x86_64 32-bit RIP-relative GOT slot load for ExternGlobal / PIC extern symbols.
     X64GotPcRel32,
+    /// x86_64 32-bit RIP-relative Initial-Exec TLS GOT offset (R_X86_64_GOTTPOFF, addend -4).
+    X64GotTpOff32,
+    /// x86_64 32-bit Local-Exec TLS TP-relative immediate offset (R_X86_64_TPOFF32).
+    X64TpOff32,
     /// ARM64 26-bit PC-relative branch call/jump (BL / B, range +-128 MiB).
     Arm64Call26,
     /// ARM64 ADRP: 21-bit PC-relative page address (local symbol/section).
@@ -277,7 +287,8 @@ impl CompiledArtifact {
             .max()
             .map_or(0, |m| m + 1);
         let section = SectionId(next_id);
-        let section_len = if kind == SectionKind::Bss {
+        let is_nobits = matches!(kind, SectionKind::Bss | SectionKind::TlsBss);
+        let section_len = if is_nobits {
             bss_size
         } else {
             bytes.len() as u64
@@ -287,22 +298,24 @@ impl CompiledArtifact {
             kind,
             name: String::from(name),
             align: align.max(1).next_power_of_two(),
-            bytes: if kind == SectionKind::Bss {
+            bytes: if is_nobits {
                 collections::Vec::new()
             } else {
                 bytes
             },
-            bss_size: if kind == SectionKind::Bss {
+            bss_size: if is_nobits {
                 bss_size
             } else {
                 0
             },
         });
 
-        let use_local_sym = matches!(
-            self.object.target.os,
-            crate::target::TargetOs::Darwin | crate::target::TargetOs::Ios
-        );
+        let is_tls_sec = matches!(kind, SectionKind::TlsData | SectionKind::TlsBss);
+        let use_local_sym = is_tls_sec
+            || matches!(
+                self.object.target.os,
+                crate::target::TargetOs::Darwin | crate::target::TargetOs::Ios
+            );
 
         for &(ext_name, offset) in bindings {
             let Some(i) = self
@@ -330,7 +343,11 @@ impl CompiledArtifact {
                     offset,
                     size: section_len.saturating_sub(offset),
                     linkage: SymbolLinkage::Local,
-                    kind: SymbolKind::Data,
+                    kind: if is_tls_sec {
+                        SymbolKind::TlsData
+                    } else {
+                        SymbolKind::Data
+                    },
                 });
                 RelocTarget::LocalSymbol(sym_id)
             } else {
@@ -360,6 +377,10 @@ impl CompiledArtifact {
                                 r.kind = RelocKind::X64PcRel32;
                             }
                         }
+                    }
+                    RelocKind::X64GotTpOff32 => {
+                        // Keep Initial-Exec GOTTPOFF relocation (PIE-safe against local STT_TLS symbol;
+                        // lld/ld.bfd automatically relax IE->LE when linking executables).
                     }
                     RelocKind::Arm64GotAdrpPage21 => {
                         r.kind = RelocKind::Arm64AdrpPage21;
@@ -453,6 +474,35 @@ impl CompiledArtifact {
             size,
             linkage,
             kind: SymbolKind::Data,
+        });
+        id
+    }
+
+    /// Define a thread-local (`STT_TLS`) symbol inside an existing `.tdata`/`.tbss` section.
+    pub fn define_tls_symbol(
+        &mut self,
+        name: &str,
+        section: SectionId,
+        offset: u64,
+        size: u64,
+        linkage: SymbolLinkage,
+    ) -> SymbolId {
+        let next_id = self
+            .object
+            .symbols
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .map_or(0, |m| m + 1);
+        let id = SymbolId(next_id);
+        self.object.symbols.push(SymbolDef {
+            id,
+            name: String::from(name),
+            section,
+            offset,
+            size,
+            linkage,
+            kind: SymbolKind::TlsData,
         });
         id
     }

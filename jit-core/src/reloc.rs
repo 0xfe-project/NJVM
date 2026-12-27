@@ -170,6 +170,9 @@ impl<'a> ObjectLinker<'a> {
                     .patch_u64(at, u64::try_from(value).map_err(|_| invalid)?);
                 return Ok(());
             }
+            X64GotTpOff32 | X64TpOff32 => {
+                return Err(invalid);
+            }
             X64CallRel32 | X64PcRel32 | X64GotPcRel32 => {
                 let rel = match i32::try_from(delta) {
                     Ok(v) => v,

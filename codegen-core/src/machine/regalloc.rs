@@ -52,6 +52,7 @@ pub struct FunctionRegallocRecord {
     pub num_spills: usize,
     pub num_reloads: usize,
     pub num_call_sites: usize,
+    pub whole_function_reject: Option<&'static str>,
 }
 
 /// Spill-slot layout descriptor for materializing regalloc2 stack edits.
@@ -453,11 +454,14 @@ pub fn allocate_machine_program(
     // direct whole-CFG modeling (e.g. Wasm Call terminators or critical edges
     // with non-param args), fall back cleanly to block-level regalloc2 over
     // every eligible block (still using Fastalloc/Ion, never legacy emitter).
-    if let Some(outcome) = try_allocate_whole_function(program, config, run_cfg, algorithm) {
-        return outcome;
+    match try_allocate_whole_function(program, config, run_cfg, algorithm) {
+        Ok(outcome) => return outcome,
+        Err(reason) => {
+            let mut out = allocate_per_block_regions(program, config, run_cfg, algorithm);
+            out.record.whole_function_reject = Some(reason);
+            return out;
+        }
     }
-
-    allocate_per_block_regions(program, config, run_cfg, algorithm)
 }
 
 /// Whole-function regalloc2 over a `MachineProgram` CFG.
@@ -571,12 +575,12 @@ fn try_allocate_whole_function(
     config: BackendConfig,
     run_cfg: RegallocRunConfig,
     algorithm: Algorithm,
-) -> Option<RegallocOutcome> {
+) -> Result<RegallocOutcome, &'static str> {
     let in_cfg = run_cfg.input_config.unwrap_or(config);
     // Whole-function mode requires entry == 0 and no Wasm Call/TailCall terminators
     // (which carry implicit ABI lane shuffles handled by the block-region path).
     if program.entry.as_usize() != 0 {
-        return None;
+        return Err("entry_not_0");
     }
     for block in &program.blocks {
         match &block.terminator {
@@ -587,12 +591,12 @@ fn try_allocate_whole_function(
             | MachineTerminator::ReturnScalar { .. }
             | MachineTerminator::Trap { .. } => {}
             MachineTerminator::Call { .. }
-            | MachineTerminator::TailCall { .. } => return None,
+            | MachineTerminator::TailCall { .. } => return Err("wasm_call_term"),
         }
         // Check that all instructions are rewritable by our generic operand visitor.
         for inst in &block.ops {
             if !is_rewritable_inst(&inst.kind) {
-                return None;
+                return Err("unrewritable_inst");
             }
         }
         // Reject ReservedReg in block edge args (Wasm cache-reserve sentinel).
@@ -602,16 +606,16 @@ fn try_allocate_whole_function(
                 .any(|a| matches!(a, MachineValue::ReservedReg(_)))
         };
         match &block.terminator {
-            MachineTerminator::Jump(e) if has_reserved(e) => return None,
+            MachineTerminator::Jump(e) if has_reserved(e) => return Err("reserved_jump"),
             MachineTerminator::Branch {
                 then_edge,
                 else_edge,
                 ..
-            } if has_reserved(then_edge) || has_reserved(else_edge) => return None,
+            } if has_reserved(then_edge) || has_reserved(else_edge) => return Err("reserved_branch"),
             MachineTerminator::JumpTable { entries, .. }
                 if entries.iter().any(has_reserved) =>
             {
-                return None;
+                return Err("reserved_jumptable");
             }
             _ => {}
         }
@@ -639,7 +643,7 @@ fn try_allocate_whole_function(
         };
         for t in targets {
             if t >= nblocks {
-                return None;
+                return Err("target_oob");
             }
             succs[bi].push(Block::new(t));
             preds[t].push(Block::new(bi));
@@ -880,7 +884,7 @@ fn try_allocate_whole_function(
                         ops.push(Operand::reg_def(v));
                     }
                 } else {
-                    return None;
+                    return Err("entry_preg");
                 }
                 reg_map[mreg.0 as usize] = Some((v, kind));
             }
@@ -899,15 +903,50 @@ fn try_allocate_whole_function(
         for (op_idx, inst) in block.ops.iter().enumerate() {
             let mut ops = Vec::new();
             let mut ok = true;
-            visit_dynamic_uses(&inst.kind, in_cfg, |mreg| {
-                if let Some((v, _)) = reg_map.get(mreg.0 as usize).copied().flatten() {
-                    ops.push(Operand::reg_use(v));
-                } else {
-                    ok = false;
+            if let MachineInstKind::NativeCallC {
+                target,
+                args,
+                sret_dst,
+                ..
+            } = &inst.kind
+            {
+                let mut push_use = |val: &MachineValue, allow_stack: bool| {
+                    if let MachineValue::Reg(mreg) = *val {
+                        if is_dyn(mreg, in_cfg) {
+                            if let Some((v, _)) = reg_map.get(mreg.0 as usize).copied().flatten() {
+                                ops.push(if allow_stack {
+                                    Operand::any_use(v)
+                                } else {
+                                    Operand::reg_use(v)
+                                });
+                            } else {
+                                ok = false;
+                            }
+                        }
+                    }
+                };
+                if let crate::machine::machine_ir::NativeCallCTarget::Indirect(ptr) = target {
+                    push_use(ptr, false);
                 }
-            });
+                if let Some(sret) = sret_dst {
+                    push_use(sret, false);
+                }
+                for (arg, _) in args {
+                    if let crate::machine::machine_ir::NativeCallCArg::Value(v) = arg {
+                        push_use(v, !matches!(run_cfg.spill_area, SpillArea::None));
+                    }
+                }
+            } else {
+                visit_dynamic_uses(&inst.kind, in_cfg, |mreg| {
+                    if let Some((v, _)) = reg_map.get(mreg.0 as usize).copied().flatten() {
+                        ops.push(Operand::reg_use(v));
+                    } else {
+                        ok = false;
+                    }
+                });
+            }
             if !ok {
-                return None;
+                return Err("undef_inst_use");
             }
             let is_call = is_call_inst(&inst.kind);
             let mut clobbers = if is_call {
@@ -959,7 +998,7 @@ fn try_allocate_whole_function(
                             if let Some((v, _)) = reg_map.get(r.0 as usize).copied().flatten() {
                                 edge_vregs.push(v);
                             } else {
-                                return None;
+                                return Err("undef_jump_edge_arg");
                             }
                         }
                         MachineValue::Imm64(imm) => {
@@ -980,7 +1019,7 @@ fn try_allocate_whole_function(
                             });
                             edge_vregs.push(v);
                         }
-                        MachineValue::ReservedReg(_) => return None,
+                        MachineValue::ReservedReg(_) => return Err("reserved_jump_arg"),
                     }
                 }
                 adapter.branch_params.insert((bi, 0), edge_vregs);
@@ -1004,7 +1043,7 @@ fn try_allocate_whole_function(
                                 if let Some((v, _)) = reg_map.get(r.0 as usize).copied().flatten() {
                                     edge_vregs.push(v);
                                 } else {
-                                    return None;
+                                    return Err("undef_branch_edge_arg");
                                 }
                             }
                             MachineValue::Imm64(imm) => {
@@ -1025,7 +1064,7 @@ fn try_allocate_whole_function(
                                 });
                                 edge_vregs.push(v);
                             }
-                            MachineValue::ReservedReg(_) => return None,
+                            MachineValue::ReservedReg(_) => return Err("reserved_branch_arg"),
                         }
                     }
                     adapter.branch_params.insert((bi, edge_idx), edge_vregs);
@@ -1038,7 +1077,7 @@ fn try_allocate_whole_function(
                     }
                 });
                 if !ok {
-                    return None;
+                    return Err("undef_branch_cond");
                 }
                 adapter.inst_operands.push(term_ops);
                 adapter.inst_clobbers.push(PRegSet::empty());
@@ -1055,7 +1094,7 @@ fn try_allocate_whole_function(
                                 if let Some((v, _)) = reg_map.get(r.0 as usize).copied().flatten() {
                                     edge_vregs.push(v);
                                 } else {
-                                    return None;
+                                    return Err("undef_jt_edge_arg");
                                 }
                             }
                             MachineValue::Imm64(imm) => {
@@ -1076,7 +1115,7 @@ fn try_allocate_whole_function(
                                 });
                                 edge_vregs.push(v);
                             }
-                            MachineValue::ReservedReg(_) => return None,
+                            MachineValue::ReservedReg(_) => return Err("reserved_jt_arg"),
                         }
                     }
                     adapter.branch_params.insert((bi, edge_idx), edge_vregs);
@@ -1086,7 +1125,7 @@ fn try_allocate_whole_function(
                         if let Some((v, _)) = reg_map.get(r.0 as usize).copied().flatten() {
                             term_ops.push(Operand::reg_use(v));
                         } else {
-                            return None;
+                            return Err("undef_jt_index");
                         }
                     }
                 }
@@ -1105,7 +1144,7 @@ fn try_allocate_whole_function(
                     }
                 });
                 if !ok {
-                    return None;
+                    return Err("undef_ret_use");
                 }
                 adapter.inst_operands.push(term_ops);
                 adapter.inst_clobbers.push(PRegSet::empty());
@@ -1120,7 +1159,7 @@ fn try_allocate_whole_function(
                 adapter.is_branch.push(false);
                 inst_origins.push(InstOrigin::Term);
             }
-            _ => return None,
+            _ => return Err("unsupported_term"),
         }
 
         let end_inst = adapter.inst_operands.len();
@@ -1137,7 +1176,7 @@ fn try_allocate_whole_function(
             verbose_log: false,
         },
     )
-    .ok()?;
+    .map_err(|e| match e { regalloc2::RegAllocError::SSA(_, _) => "regalloc2_ssa_err", regalloc2::RegAllocError::BB(_) => "regalloc2_bb_err", regalloc2::RegAllocError::TooManyLiveRegs => "regalloc2_too_many_live", regalloc2::RegAllocError::DisallowedBranchArg(_) => "regalloc2_branch_arg", _ => "regalloc2_other_err" })?;
 
     #[cfg(debug_assertions)]
     {
@@ -1148,7 +1187,7 @@ fn try_allocate_whole_function(
 
     // Check if spill edits can be materialized.
     if out.num_spillslots > 0 && matches!(run_cfg.spill_area, SpillArea::None) {
-        return None;
+        return Err("spill_area_none");
     }
 
     // Materialize allocations and edits back into `MachineProgram`!
@@ -1242,7 +1281,7 @@ fn try_allocate_whole_function(
                         (Some(src_p), None) => {
                             // Spill: reg -> stack slot
                             num_spills += 1;
-                            let slot = to.as_stack()?;
+                            let slot = to.as_stack().ok_or("spill_to_not_stack")?;
                             let src_m = preg_to_machine_reg(src_p, config);
                             let offset = (spill_base + (slot.index() as u32) * 16) as i32;
                             emit_spill_inst(&mut new_ops, src_p.class(), src_m, offset);
@@ -1250,12 +1289,12 @@ fn try_allocate_whole_function(
                         (None, Some(dst_p)) => {
                             // Reload: stack slot -> reg
                             num_reloads += 1;
-                            let slot = from.as_stack()?;
+                            let slot = from.as_stack().ok_or("reload_from_not_stack")?;
                             let dst_m = preg_to_machine_reg(dst_p, config);
                             let offset = (spill_base + (slot.index() as u32) * 16) as i32;
                             emit_reload_inst(&mut new_ops, dst_p.class(), dst_m, offset);
                         }
-                        (None, None) => return None,
+                        (None, None) => return Err("stack_to_stack_edit"),
                     }
                 }
                 InstOrEdit::Inst(inst_id) => {
@@ -1276,19 +1315,62 @@ fn try_allocate_whole_function(
                                     let off = spill_base + (slot.index() as u32) * 16;
                                     entry_param_spills[pi] = Some(off);
                                 } else {
-                                    return None;
+                                    return Err("entry_alloc_none");
                                 }
                             }
                         }
                         InstOrigin::RealOp(op_idx) => {
                             let mut op = orig_block.ops[op_idx].clone();
                             let mut cursor = 0usize;
-                            rewrite_dynamic_uses(&mut op.kind, in_cfg, |r| {
-                                if let Some(p) = allocs[cursor].as_reg() {
-                                    *r = preg_to_machine_reg(p, config);
+                            if let MachineInstKind::NativeCallC {
+                                target,
+                                args,
+                                sret_dst,
+                                ..
+                            } = &mut op.kind
+                            {
+                                if let crate::machine::machine_ir::NativeCallCTarget::Indirect(ptr) = target {
+                                    rewrite_val_dyn(ptr, in_cfg, &mut |r| {
+                                        if let Some(p) = allocs[cursor].as_reg() {
+                                            *r = preg_to_machine_reg(p, config);
+                                        }
+                                        cursor += 1;
+                                    });
                                 }
-                                cursor += 1;
-                            });
+                                if let Some(sret) = sret_dst {
+                                    rewrite_val_dyn(sret, in_cfg, &mut |r| {
+                                        if let Some(p) = allocs[cursor].as_reg() {
+                                            *r = preg_to_machine_reg(p, config);
+                                        }
+                                        cursor += 1;
+                                    });
+                                }
+                                for (arg, _) in args.iter_mut() {
+                                    if let crate::machine::machine_ir::NativeCallCArg::Value(v) = arg {
+                                        if let MachineValue::Reg(r) = *v {
+                                            if is_dyn(r, in_cfg) {
+                                                let alloc = allocs[cursor];
+                                                cursor += 1;
+                                                if let Some(p) = alloc.as_reg() {
+                                                    *v = MachineValue::Reg(preg_to_machine_reg(p, config));
+                                                } else if let Some(slot) = alloc.as_stack() {
+                                                    let off = spill_base + (slot.index() as u32) * 16;
+                                                    *arg = crate::machine::machine_ir::NativeCallCArg::FrameOffset(off);
+                                                } else {
+                                                    return Err("callc_arg_alloc_none");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                rewrite_dynamic_uses(&mut op.kind, in_cfg, |r| {
+                                    if let Some(p) = allocs[cursor].as_reg() {
+                                        *r = preg_to_machine_reg(p, config);
+                                    }
+                                    cursor += 1;
+                                });
+                            }
                             rewrite_dynamic_defs(&mut op.kind, in_cfg, |r| {
                                 if let Some(p) = allocs[cursor].as_reg() {
                                     *r = preg_to_machine_reg(p, config);
@@ -1298,7 +1380,7 @@ fn try_allocate_whole_function(
                             new_ops.push(op);
                         }
                         InstOrigin::ImmEdgeArg { imm, kind, .. } => {
-                            let p = allocs[0].as_reg()?;
+                            let p = allocs[0].as_reg().ok_or("imm_edge_arg_not_reg")?;
                             let dst = preg_to_machine_reg(p, config);
                             match kind {
                                 RegValKind::Int => {
@@ -1330,7 +1412,7 @@ fn try_allocate_whole_function(
                                     });
                                 }
                                 RegValKind::V128 => {
-                                    return None;
+                                    return Err("imm_v128_edge_arg");
                                 }
                             }
                         }
@@ -1375,7 +1457,7 @@ fn try_allocate_whole_function(
                                     });
                                 }
                                 MachineTerminator::Return | MachineTerminator::Trap { .. } => {}
-                                _ => return None,
+                                _ => return Err("mat_unsupported_term"),
                             }
                         }
                     }
@@ -1425,11 +1507,12 @@ fn try_allocate_whole_function(
 
     let spill_frame_bytes = ((out.num_spillslots as u32) * 16 + 15) & !15;
 
-    Some(RegallocOutcome {
+    Ok(RegallocOutcome {
         record: FunctionRegallocRecord {
             allocator: Some(config.optimization_level.requested_allocator()),
             used_regalloc2: true,
             whole_function: true,
+        whole_function_reject: None,
             num_blocks: nblocks,
             num_insts: adapter.inst_operands.len(),
             num_vregs: adapter.vreg_kinds.len(),
@@ -1779,6 +1862,7 @@ fn allocate_straight_line_region(
             allocator: Some(config.optimization_level.requested_allocator()),
             used_regalloc2: true,
             whole_function: false,
+            whole_function_reject: None,
             num_blocks: 1,
             num_insts: ops.len(),
             num_vregs: adapter.vreg_kinds.len(),
