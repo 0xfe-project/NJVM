@@ -29,7 +29,7 @@ pub trait SymbolResolver {
     fn resolve(&self, symbol: &ExternSymbol) -> Option<usize>;
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl SymbolResolver for crate::dlsym::HostProcess {
     fn resolve(&self, symbol: &ExternSymbol) -> Option<usize> {
         crate::dlsym::HostProcess::resolve(self, &symbol.name)

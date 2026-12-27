@@ -153,10 +153,9 @@ fn check_native_target(target: TargetSpec, module: &Module) -> Result<()> {
         }
         _ => return Err(bad("unsupported native target")),
     };
-    if target.exec_mode != ExecMode::Native64
-        || target.use_guard_pages
-        || module.target_layout != expected_layout
-    {
+    let layout_ok = module.target_layout == expected_layout
+        || module.target_layout == TargetLayout::portable64();
+    if target.exec_mode != ExecMode::Native64 || target.use_guard_pages || !layout_ok {
         return Err(bad("expected matching Native64 layout"));
     }
     Ok(())

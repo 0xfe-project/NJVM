@@ -985,6 +985,8 @@ fn err_v2_invalid_target_layout() {
         verify_module(&module_with_layout(bad_native, vec![])).unwrap_err().kind,
         VerifyErrorKind::InvalidTargetLayout { .. }
     ));
+
+    verify_module(&module_with_layout(TargetLayout::portable64(), vec![])).unwrap();
 }
 
 #[test]

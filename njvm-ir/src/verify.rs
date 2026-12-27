@@ -308,6 +308,23 @@ fn verify_target_layout(layout: &TargetLayout) -> Result<(), VerifyErrorKind> {
                 });
             }
         }
+        TargetKind::Portable64 => {
+            if layout.ptr_bytes != 8 {
+                return Err(VerifyErrorKind::InvalidTargetLayout {
+                    reason: "Portable64 requires ptr_bytes == 8",
+                });
+            }
+            if layout.ptr_align != 8 {
+                return Err(VerifyErrorKind::InvalidTargetLayout {
+                    reason: "Portable64 requires ptr_align == 8",
+                });
+            }
+            if layout.long_bytes != 8 {
+                return Err(VerifyErrorKind::InvalidTargetLayout {
+                    reason: "Portable64 requires long_bytes == 8",
+                });
+            }
+        }
     }
     Ok(())
 }

@@ -19,6 +19,7 @@ pub enum TargetKind {
     IosArm64,
     WindowsX86_64,
     WindowsArm64,
+    Portable64,
 }
 
 /// Target data layout header for an NJVM-IR v2 module.
@@ -108,6 +109,16 @@ impl TargetLayout {
     pub const fn ios_arm64() -> Self {
         TargetLayout {
             target: TargetKind::IosArm64,
+            ptr_bytes: 8,
+            ptr_align: 8,
+            long_bytes: 8,
+            endian: Endian::Little,
+        }
+    }
+
+    pub const fn portable64() -> Self {
+        TargetLayout {
+            target: TargetKind::Portable64,
             ptr_bytes: 8,
             ptr_align: 8,
             long_bytes: 8,

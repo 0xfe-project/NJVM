@@ -848,4 +848,15 @@ fn fast_fp_gp_prologue_and_call_compiles_cleanly_at_o2() {
         let obj = njvm::compile_with_optimization(target, &m, O2).unwrap();
         assert!(!obj.sections[0].bytes.is_empty());
     }
+    // Portable64 must compile across Linux x86_64, Linux ARM64, and Windows x86_64/ARM64.
+    m.target_layout = TargetLayout::portable64();
+    for target in [
+        X,
+        A,
+        TargetSpec::windows_x86_64_aot(),
+        TargetSpec::windows_arm64_aot(),
+    ] {
+        let obj = njvm::compile_with_optimization(target, &m, O2).unwrap();
+        assert!(!obj.sections[0].bytes.is_empty());
+    }
 }
