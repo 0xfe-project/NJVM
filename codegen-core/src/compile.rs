@@ -159,6 +159,7 @@ pub struct NjvmCompileInput {
     pub module: NativeSsaModule,
     pub level: OptimizationLevel,
     pub static_data: Vec<StaticDataInput>,
+    pub function_sections: bool,
 }
 
 /// Unified compilation request accepted by `codegen_core::compile_artifact`.
@@ -180,7 +181,10 @@ pub fn compile_artifact(input: CompileInput) -> Result<CompiledArtifact, Codegen
 fn compile_njvm_artifact(input: NjvmCompileInput) -> Result<CompiledArtifact, CodegenError> {
     let level = input.level;
     let lowered = lower_native_ssa_module(&input.module, level).map_err(CodegenError::from)?;
-    let obj = arch::compile_native_machine_module_to_object(&lowered)?;
+    let obj = arch::compile_native_machine_module_to_object_with_options(
+        &lowered,
+        input.function_sections,
+    )?;
 
     let mut functions = Vec::with_capacity(lowered.functions.len());
     for (idx, meta) in lowered.functions.iter().enumerate() {
@@ -211,23 +215,7 @@ fn compile_njvm_artifact(input: NjvmCompileInput) -> Result<CompiledArtifact, Co
         },
     };
 
-    for static_data in input.static_data {
-        let mut bindings: Vec<(&str, u64)> = Vec::new();
-        if let Some(ref sym) = static_data.bind_extern_symbol {
-            bindings.push((sym.as_str(), 0));
-        }
-        for (sym, off) in &static_data.symbol_bindings {
-            bindings.push((sym.as_str(), *off));
-        }
-        artifact.attach_section(
-            &static_data.section_name,
-            static_data.kind,
-            static_data.align,
-            static_data.bytes,
-            static_data.bss_size,
-            &bindings,
-        );
-    }
+    artifact.attach_sections_batch(input.static_data);
 
     Ok(artifact)
 }

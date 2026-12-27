@@ -84,11 +84,16 @@ fn pad(out: &mut Vec<u8>, align: usize) {
     out.resize(out.len().next_multiple_of(align), 0);
 }
 
+const SHN_LORESERVE: u32 = 0xff00;
+const SHN_XINDEX: u16 = 0xffff;
+
 struct Elf {
     out: Vec<u8>,
     sections: Vec<Section>,
     strings: Vec<u8>,
     symbols: Vec<u8>,
+    sym_shndx: Vec<u32>,
+    has_xindex: bool,
 }
 impl Elf {
     fn string(&mut self, name: &str) -> Result<u32> {
@@ -103,11 +108,8 @@ impl Elf {
         self.strings.push(0);
         u32::try_from(index).map_err(|_| "ELF string table overflow")
     }
-    fn section(&mut self, name: &str, mut header: Section, data: &[u8]) -> Result<u16> {
-        let index = self.sections.len();
-        if index >= 0xff00 {
-            return Err("extended ELF section indices unsupported");
-        }
+    fn section(&mut self, name: &str, mut header: Section, data: &[u8]) -> Result<u32> {
+        let index = u32::try_from(self.sections.len()).map_err(|_| "ELF section count overflow")?;
         header.name = self.string(name)?;
         if header.ty != 8 {
             // SHT_NOBITS consumes no file space
@@ -119,19 +121,43 @@ impl Elf {
             header.offset = (self.out.len() as u64).next_multiple_of(header.align);
         }
         self.sections.push(header);
-        Ok(index as u16)
-    }
-    fn symbol(&mut self, name: &str, info: u8, section: u16, value: u64, size: u64) -> Result<u32> {
-        let index = u32::try_from(self.symbols.len() / SYM_SIZE).map_err(|_| "too many symbols")?;
-        let name = self.string(name)?;
-        self.symbols.extend(name.to_le_bytes());
-        self.symbols.extend([info, 0]);
-        self.symbols.extend(section.to_le_bytes());
-        self.symbols.extend(value.to_le_bytes());
-        self.symbols.extend(size.to_le_bytes());
         Ok(index)
     }
-    fn finish(mut self, machine: u16, symtab: u16) -> Result<Vec<u8>> {
+    fn symbol(&mut self, name: &str, info: u8, section: u32, value: u64, size: u64) -> Result<u32> {
+        let index = u32::try_from(self.symbols.len() / SYM_SIZE).map_err(|_| "too many symbols")?;
+        let name = self.string(name)?;
+        let shndx = if section >= SHN_LORESERVE {
+            self.has_xindex = true;
+            SHN_XINDEX
+        } else {
+            section as u16
+        };
+        self.symbols.extend(name.to_le_bytes());
+        self.symbols.extend([info, 0]);
+        self.symbols.extend(shndx.to_le_bytes());
+        self.symbols.extend(value.to_le_bytes());
+        self.symbols.extend(size.to_le_bytes());
+        self.sym_shndx.push(section);
+        Ok(index)
+    }
+    fn finish(mut self, machine: u16, symtab: u32) -> Result<Vec<u8>> {
+        if self.has_xindex {
+            let mut shndx_bytes = Vec::with_capacity(self.sym_shndx.len() * 4);
+            for &idx in &self.sym_shndx {
+                shndx_bytes.extend(idx.to_le_bytes());
+            }
+            self.section(
+                ".symtab_shndx",
+                Section {
+                    ty: 18, // SHT_SYMTAB_SHNDX
+                    link: symtab,
+                    align: 4,
+                    entsize: 4,
+                    ..Default::default()
+                },
+                &shndx_bytes,
+            )?;
+        }
         // One SHT_STRTAB serves both symbol names and section names.
         let name = self.string(".strtab")?;
         self.sections[symtab as usize].link = self.sections.len() as u32;
@@ -148,6 +174,17 @@ impl Elf {
         self.sections[strtab as usize].name = name;
         pad(&mut self.out, 8);
         let shoff = self.out.len() as u64;
+        let shnum_total = self.sections.len() as u32;
+        let (e_shnum, e_shstrndx) = if shnum_total >= SHN_LORESERVE {
+            self.sections[0].size = u64::from(shnum_total);
+            self.sections[0].link = strtab;
+            (0u16, SHN_XINDEX)
+        } else if strtab >= SHN_LORESERVE {
+            self.sections[0].link = strtab;
+            (shnum_total as u16, SHN_XINDEX)
+        } else {
+            (shnum_total as u16, strtab as u16)
+        };
         let h = &mut self.out[..HEADER];
         h[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         h[16..18].copy_from_slice(&1u16.to_le_bytes()); // ET_REL
@@ -156,8 +193,8 @@ impl Elf {
         h[40..48].copy_from_slice(&shoff.to_le_bytes());
         h[52..54].copy_from_slice(&(HEADER as u16).to_le_bytes());
         h[58..60].copy_from_slice(&64u16.to_le_bytes());
-        h[60..62].copy_from_slice(&(self.sections.len() as u16).to_le_bytes());
-        h[62..64].copy_from_slice(&strtab.to_le_bytes());
+        h[60..62].copy_from_slice(&e_shnum.to_le_bytes());
+        h[62..64].copy_from_slice(&e_shstrndx.to_le_bytes());
         for section in self.sections {
             section.write(&mut self.out)
         }
@@ -216,6 +253,8 @@ pub fn emit_elf(obj: &CompiledObject) -> Result<Vec<u8>> {
         sections: vec![Section::default()],
         strings: vec![0],
         symbols: vec![0; SYM_SIZE],
+        sym_shndx: vec![0],
+        has_xindex: false,
     };
     let mut sections = BTreeMap::new();
     for s in &obj.sections {
@@ -360,8 +399,8 @@ pub fn emit_elf(obj: &CompiledObject) -> Result<Vec<u8>> {
             Section {
                 ty: 4,
                 flags: 0x40,
-                link: symtab.into(),
-                info: idx.into(),
+                link: symtab,
+                info: idx,
                 align: 8,
                 entsize: RELA_SIZE,
                 ..Default::default()
@@ -403,5 +442,75 @@ mod tests {
                 Ok(expected)
             );
         }
+    }
+
+    #[test]
+    fn emits_multiple_function_and_data_sections() {
+        let obj = CompiledObject {
+            target: TargetSpec::linux_x86_64_native(),
+            sections: vec![
+                SectionData {
+                    id: SectionId(0),
+                    kind: SectionKind::Text,
+                    name: ".text.live_fn".into(),
+                    align: 16,
+                    bytes: vec![0xC3],
+                    bss_size: 0,
+                },
+                SectionData {
+                    id: SectionId(1),
+                    kind: SectionKind::Text,
+                    name: ".text.dead_fn".into(),
+                    align: 16,
+                    bytes: vec![0xC3],
+                    bss_size: 0,
+                },
+                SectionData {
+                    id: SectionId(2),
+                    kind: SectionKind::Data,
+                    name: ".data.dead_obj".into(),
+                    align: 8,
+                    bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
+                    bss_size: 0,
+                },
+            ],
+            symbols: vec![
+                SymbolDef {
+                    id: SymbolId(0),
+                    name: "live_fn".into(),
+                    section: SectionId(0),
+                    offset: 0,
+                    size: 1,
+                    linkage: SymbolLinkage::Global,
+                    kind: SymbolKind::Function,
+                },
+                SymbolDef {
+                    id: SymbolId(1),
+                    name: "dead_fn".into(),
+                    section: SectionId(1),
+                    offset: 0,
+                    size: 1,
+                    linkage: SymbolLinkage::Global,
+                    kind: SymbolKind::Function,
+                },
+                SymbolDef {
+                    id: SymbolId(2),
+                    name: "dead_obj".into(),
+                    section: SectionId(2),
+                    offset: 0,
+                    size: 8,
+                    linkage: SymbolLinkage::Global,
+                    kind: SymbolKind::Data,
+                },
+            ],
+            extern_symbols: vec![],
+            relocations: vec![],
+            trap_sites: vec![],
+        };
+        let elf = emit_elf(&obj).expect("emit_elf");
+        assert_eq!(&elf[..4], b"\x7fELF");
+        assert!(elf.windows(b".text.live_fn".len()).any(|w| w == b".text.live_fn"));
+        assert!(elf.windows(b".text.dead_fn".len()).any(|w| w == b".text.dead_fn"));
+        assert!(elf.windows(b".data.dead_obj".len()).any(|w| w == b".data.dead_obj"));
     }
 }

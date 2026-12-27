@@ -376,17 +376,32 @@ pub fn compile_module_to_object_with_offsets(
 pub fn compile_native_machine_module_to_object(
     lowered: &crate::machine::LoweredNativeMachineModule,
 ) -> Result<CompiledObject, CodegenError> {
+    compile_native_machine_module_to_object_with_options(lowered, false)
+}
+
+/// Compile a Native64 `LoweredNativeMachineModule` into a relocatable `CompiledObject`,
+/// optionally placing each function (and each constant-pool entry) into its own section
+/// (`.text.<sym>`, `.rodata.__const_<id>`) so linkers like `ld`/`lld`/`mold` can strip
+/// unreachable code with `--gc-sections`.
+pub fn compile_native_machine_module_to_object_with_options(
+    lowered: &crate::machine::LoweredNativeMachineModule,
+    function_sections: bool,
+) -> Result<CompiledObject, CodegenError> {
     use common::types::{NativeFunctionEmitContext, NativeRelocTarget};
 
     let target = lowered.target;
+    // Mach-O uses MH_SUBSECTIONS_VIA_SYMBOLS within a single __TEXT,__text (and caps sections at 255).
+    let split_sections = function_sections
+        && !matches!(
+            target.os,
+            crate::target::TargetOs::Darwin | crate::target::TargetOs::Ios
+        );
     let view = PureModuleView {
         target,
         abi: &lowered.abi,
     };
 
-    let text_sec_id = SectionId(0);
-    let rodata_sec_id = SectionId(1);
-
+    let mut sections: collections::Vec<SectionData> = collections::Vec::new();
     let mut text_bytes: collections::Vec<u8> = collections::Vec::new();
     let mut rodata_bytes: collections::Vec<u8> = collections::Vec::new();
     let mut rodata_align: u32 = 16;
@@ -433,17 +448,32 @@ pub fn compile_native_machine_module_to_object(
     }
 
     // 2. Keep the first N SymbolIds identical to function indices (matching linker expectations).
+    let single_text_sec_id = SectionId(0);
+    let mut func_sections: collections::Vec<SectionId> = collections::Vec::with_capacity(artifacts.len());
     let mut func_offsets: collections::Vec<usize> = collections::Vec::with_capacity(artifacts.len());
     let mut cursor = 0usize;
+    let mut next_sec_id = if split_sections {
+        if artifacts.is_empty() { 1u32 } else { 0u32 }
+    } else {
+        1u32
+    };
     for (idx, artifact) in &artifacts {
-        let aligned = align_up(cursor, 16);
         let func_len = artifact.text.len();
         let meta = &lowered.functions[*idx];
+        let (fn_sec_id, fn_off) = if split_sections {
+            let sid = SectionId(next_sec_id);
+            next_sec_id += 1;
+            (sid, 0usize)
+        } else {
+            let aligned = align_up(cursor, 16);
+            cursor = aligned + func_len;
+            (single_text_sec_id, aligned)
+        };
         symbols.push(SymbolDef {
             id: SymbolId(*idx as u32),
             name: meta.name.clone(),
-            section: text_sec_id,
-            offset: aligned as u64,
+            section: fn_sec_id,
+            offset: fn_off as u64,
             size: func_len as u64,
             linkage: if meta.exported {
                 SymbolLinkage::Global
@@ -452,8 +482,8 @@ pub fn compile_native_machine_module_to_object(
             },
             kind: SymbolKind::Function,
         });
-        func_offsets.push(aligned);
-        cursor = aligned + func_len;
+        func_sections.push(fn_sec_id);
+        func_offsets.push(fn_off);
     }
 
     // Export aliases come after primary function symbols.
@@ -469,26 +499,54 @@ pub fn compile_native_machine_module_to_object(
     }
 
     // Lay out any constant pool entries from MachineModule.
+    let single_rodata_sec_id = SectionId(next_sec_id);
+    if !split_sections {
+        next_sec_id += 1;
+    }
     let mut const_sym_ids: collections::Vec<SymbolId> =
         collections::Vec::with_capacity(lowered.module.consts.len());
+    let mut split_rodata_sections: collections::Vec<SectionData> = collections::Vec::new();
     for c in &lowered.module.consts {
         let align = (c.align.max(1) as usize).next_power_of_two();
-        if (align as u32) > rodata_align {
-            rodata_align = align as u32;
-        }
-        let padded = align_up(rodata_bytes.len(), align);
-        rodata_bytes.resize(padded, 0);
         let sym_id = SymbolId(symbols.len() as u32);
-        symbols.push(SymbolDef {
-            id: sym_id,
-            name: format!("__const_{}", c.id.0),
-            section: rodata_sec_id,
-            offset: padded as u64,
-            size: c.bytes.len() as u64,
-            linkage: SymbolLinkage::Local,
-            kind: SymbolKind::ConstPool,
-        });
-        rodata_bytes.extend_from_slice(&c.bytes);
+        let cname = format!("__const_{}", c.id.0);
+        if split_sections {
+            let sid = SectionId(next_sec_id);
+            next_sec_id += 1;
+            symbols.push(SymbolDef {
+                id: sym_id,
+                name: cname.clone(),
+                section: sid,
+                offset: 0,
+                size: c.bytes.len() as u64,
+                linkage: SymbolLinkage::Local,
+                kind: SymbolKind::ConstPool,
+            });
+            split_rodata_sections.push(SectionData {
+                id: sid,
+                kind: SectionKind::Rodata,
+                name: format!(".rodata.{cname}"),
+                align: align as u32,
+                bytes: c.bytes.clone(),
+                bss_size: 0,
+            });
+        } else {
+            if (align as u32) > rodata_align {
+                rodata_align = align as u32;
+            }
+            let padded = align_up(rodata_bytes.len(), align);
+            rodata_bytes.resize(padded, 0);
+            symbols.push(SymbolDef {
+                id: sym_id,
+                name: cname,
+                section: single_rodata_sec_id,
+                offset: padded as u64,
+                size: c.bytes.len() as u64,
+                linkage: SymbolLinkage::Local,
+                kind: SymbolKind::ConstPool,
+            });
+            rodata_bytes.extend_from_slice(&c.bytes);
+        }
         const_sym_ids.push(sym_id);
     }
 
@@ -508,22 +566,43 @@ pub fn compile_native_machine_module_to_object(
         id
     };
 
-    // 3. Assemble .text and emit abstract relocations.
-    for ((_, artifact), base_offset) in artifacts.into_iter().zip(func_offsets.into_iter()) {
-        let pad = base_offset - text_bytes.len();
-        if pad > 0 {
-            emit_nop_padding_for(target.arch, &mut text_bytes, pad);
-        }
+    // 3. Assemble .text (single or per-function sections) and emit abstract relocations.
+    for (((idx, artifact), fn_sec_id), base_offset) in artifacts
+        .into_iter()
+        .zip(func_sections.into_iter())
+        .zip(func_offsets.into_iter())
+    {
         let fn_bytes = artifact.text.finish();
-        text_bytes.extend_from_slice(&fn_bytes);
+        if split_sections {
+            let meta = &lowered.functions[idx];
+            let sec_name = if meta.exported && !meta.name.is_empty() {
+                format!(".text.{}", meta.name)
+            } else {
+                format!(".text.f{idx}")
+            };
+            sections.push(SectionData {
+                id: fn_sec_id,
+                kind: SectionKind::Text,
+                name: sec_name,
+                align: 16,
+                bytes: fn_bytes,
+                bss_size: 0,
+            });
+        } else {
+            let pad = base_offset - text_bytes.len();
+            if pad > 0 {
+                emit_nop_padding_for(target.arch, &mut text_bytes, pad);
+            }
+            text_bytes.extend_from_slice(&fn_bytes);
+        }
 
         for patch in artifact.local_ptr_patches {
             relocations.push(Relocation {
-                section: text_sec_id,
+                section: fn_sec_id,
                 offset: (base_offset + patch.literal_offset) as u64,
                 kind: RelocKind::Abs64,
                 target: RelocTarget::SectionOffset {
-                    section: text_sec_id,
+                    section: fn_sec_id,
                     offset: (base_offset + patch.target_offset) as u64,
                 },
                 addend: 0,
@@ -538,7 +617,7 @@ pub fn compile_native_machine_module_to_object(
             match target.arch {
                 TargetArch::X86_64 | TargetArch::Riscv64 => {
                     relocations.push(Relocation {
-                        section: text_sec_id,
+                        section: fn_sec_id,
                         offset: (base_offset + patch.literal_offset) as u64,
                         kind: RelocKind::Abs64,
                         target: RelocTarget::LocalSymbol(const_sym),
@@ -548,14 +627,14 @@ pub fn compile_native_machine_module_to_object(
                 TargetArch::AArch64 => {
                     let off = (base_offset + patch.literal_offset) as u64;
                     relocations.push(Relocation {
-                        section: text_sec_id,
+                        section: fn_sec_id,
                         offset: off,
                         kind: RelocKind::Arm64AdrpPage21,
                         target: RelocTarget::LocalSymbol(const_sym),
                         addend: 0,
                     });
                     relocations.push(Relocation {
-                        section: text_sec_id,
+                        section: fn_sec_id,
                         offset: off + 4,
                         kind: RelocKind::Arm64AddPageOff12,
                         target: RelocTarget::LocalSymbol(const_sym),
@@ -594,7 +673,7 @@ pub fn compile_native_machine_module_to_object(
                 }
             };
             relocations.push(Relocation {
-                section: text_sec_id,
+                section: fn_sec_id,
                 offset: (base_offset + patch.offset) as u64,
                 kind: patch.kind,
                 target: reloc_target,
@@ -603,23 +682,37 @@ pub fn compile_native_machine_module_to_object(
         }
     }
 
-    let mut sections = collections::vec![SectionData {
-        id: text_sec_id,
-        kind: SectionKind::Text,
-        name: String::from(".text"),
-        align: 16,
-        bytes: text_bytes,
-        bss_size: 0,
-    }];
-    if !rodata_bytes.is_empty() {
+    if split_sections {
+        if sections.is_empty() {
+            sections.push(SectionData {
+                id: single_text_sec_id,
+                kind: SectionKind::Text,
+                name: String::from(".text"),
+                align: 16,
+                bytes: collections::Vec::new(),
+                bss_size: 0,
+            });
+        }
+        sections.extend(split_rodata_sections);
+    } else {
         sections.push(SectionData {
-            id: rodata_sec_id,
-            kind: SectionKind::Rodata,
-            name: String::from(".rodata"),
-            align: rodata_align,
-            bytes: rodata_bytes,
+            id: single_text_sec_id,
+            kind: SectionKind::Text,
+            name: String::from(".text"),
+            align: 16,
+            bytes: text_bytes,
             bss_size: 0,
         });
+        if !rodata_bytes.is_empty() {
+            sections.push(SectionData {
+                id: single_rodata_sec_id,
+                kind: SectionKind::Rodata,
+                name: String::from(".rodata"),
+                align: rodata_align,
+                bytes: rodata_bytes,
+                bss_size: 0,
+            });
+        }
     }
 
     Ok(CompiledObject {

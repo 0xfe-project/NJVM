@@ -411,6 +411,157 @@ impl CompiledArtifact {
         section
     }
 
+    /// Attach many static sections at once and rewrite all matching external symbol
+    /// relocations in a single O(S + R) pass instead of O(S * R).
+    pub fn attach_sections_batch(&mut self, inputs: collections::Vec<crate::compile::StaticDataInput>) {
+        use tracked_alloc::collections::BTreeMap;
+        if inputs.is_empty() {
+            return;
+        }
+        let mut next_sec_id = self
+            .object
+            .sections
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .map_or(0, |m| m + 1);
+        let mut next_sym_id = self
+            .object
+            .symbols
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .map_or(0, |m| m + 1);
+
+        let is_darwin = matches!(
+            self.object.target.os,
+            crate::target::TargetOs::Darwin | crate::target::TargetOs::Ios
+        );
+
+        // Map extern_symbol name -> ExternSymbolId for O(log E) lookup.
+        let mut ext_by_name: BTreeMap<String, ExternSymbolId> = BTreeMap::new();
+        for ext in &self.object.extern_symbols {
+            ext_by_name.entry(ext.name.clone()).or_insert(ext.id);
+        }
+
+        // Map ExternSymbolId -> RelocTarget for all bound symbols.
+        let mut rewrite_map: BTreeMap<u32, RelocTarget> = BTreeMap::new();
+
+        for input in inputs {
+            let section = SectionId(next_sec_id);
+            next_sec_id += 1;
+            let is_nobits = matches!(input.kind, SectionKind::Bss | SectionKind::TlsBss);
+            let section_len = if is_nobits {
+                input.bss_size
+            } else {
+                input.bytes.len() as u64
+            };
+            self.object.sections.push(SectionData {
+                id: section,
+                kind: input.kind,
+                name: input.section_name,
+                align: input.align.max(1).next_power_of_two(),
+                bytes: if is_nobits {
+                    collections::Vec::new()
+                } else {
+                    input.bytes
+                },
+                bss_size: if is_nobits { input.bss_size } else { 0 },
+            });
+
+            let is_tls_sec = matches!(input.kind, SectionKind::TlsData | SectionKind::TlsBss);
+            let use_local_sym = is_tls_sec || is_darwin;
+
+            let mut all_bindings: collections::Vec<(String, u64)> = collections::Vec::new();
+            if let Some(sym) = input.bind_extern_symbol {
+                all_bindings.push((sym, 0));
+            }
+            all_bindings.extend(input.symbol_bindings);
+
+            for (ext_name, offset) in all_bindings {
+                let Some(ext_id) = ext_by_name.remove(&ext_name) else {
+                    continue;
+                };
+                let new_target = if use_local_sym {
+                    let sym_id = SymbolId(next_sym_id);
+                    next_sym_id += 1;
+                    self.object.symbols.push(SymbolDef {
+                        id: sym_id,
+                        name: ext_name,
+                        section,
+                        offset,
+                        size: section_len.saturating_sub(offset),
+                        linkage: SymbolLinkage::Local,
+                        kind: if is_tls_sec {
+                            SymbolKind::TlsData
+                        } else {
+                            SymbolKind::Data
+                        },
+                    });
+                    RelocTarget::LocalSymbol(sym_id)
+                } else {
+                    RelocTarget::SectionOffset { section, offset }
+                };
+                rewrite_map.insert(ext_id.0, new_target);
+            }
+        }
+
+        if rewrite_map.is_empty() {
+            return;
+        }
+
+        self.object
+            .extern_symbols
+            .retain(|s| !rewrite_map.contains_key(&s.id.0));
+
+        // Build section_id -> index map for O(1) patching of MOV->LEA / LDR->ADD.
+        let mut sec_idx_map: BTreeMap<u32, usize> = BTreeMap::new();
+        for (idx, s) in self.object.sections.iter().enumerate() {
+            sec_idx_map.insert(s.id.0, idx);
+        }
+
+        for r in &mut self.object.relocations {
+            let RelocTarget::ExternSymbol(ext_id) = r.target else {
+                continue;
+            };
+            let Some(&new_target) = rewrite_map.get(&ext_id.0) else {
+                continue;
+            };
+            r.target = new_target;
+            match r.kind {
+                RelocKind::X64GotPcRel32 => {
+                    if let Some(&sidx) = sec_idx_map.get(&r.section.0) {
+                        let sec = &mut self.object.sections[sidx];
+                        let off = r.offset as usize;
+                        if off >= 2 && sec.bytes.get(off - 2) == Some(&0x8B) {
+                            sec.bytes[off - 2] = 0x8D; // MOV -> LEA
+                            r.kind = RelocKind::X64PcRel32;
+                        }
+                    }
+                }
+                RelocKind::X64GotTpOff32 => {}
+                RelocKind::Arm64GotAdrpPage21 => {
+                    r.kind = RelocKind::Arm64AdrpPage21;
+                }
+                RelocKind::Arm64GotLdPageOff12 => {
+                    if let Some(&sidx) = sec_idx_map.get(&r.section.0) {
+                        let sec = &mut self.object.sections[sidx];
+                        let off = r.offset as usize;
+                        if let Some(slot) = sec.bytes.get_mut(off..off + 4) {
+                            let inst = u32::from_le_bytes([slot[0], slot[1], slot[2], slot[3]]);
+                            if (inst & 0xFFC0_0000) == 0xF940_0000 {
+                                let add_inst = 0x9100_0000 | (inst & 0x0000_03FF);
+                                slot.copy_from_slice(&add_inst.to_le_bytes());
+                                r.kind = RelocKind::Arm64AddPageOff12;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Intern an external symbol by name (reusing an existing one if present).
     pub fn intern_extern_symbol(&mut self, name: &str, kind: ExternSymbolKind) -> ExternSymbolId {
         if let Some(existing) = self.object.extern_symbols.iter().find(|s| s.name.as_str() == name) {

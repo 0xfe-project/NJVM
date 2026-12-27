@@ -137,6 +137,12 @@ pub struct DataSymbol {
     pub is_tls: bool,
     #[serde(default)]
     pub weak: bool,
+    #[serde(default)]
+    pub is_local: bool,
+    #[serde(default)]
+    pub align: u32,
+    #[serde(default)]
+    pub bind_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
