@@ -154,6 +154,11 @@ fn preserves_load(kind: &MachineInstKind, load: ContextLoad) -> bool {
         MachineInstKind::CallRuntime(_)
         | MachineInstKind::NativeCallC { .. }
         | MachineInstKind::NativeMemcpy { .. }
+        | MachineInstKind::AtomicLoad { .. }
+        | MachineInstKind::AtomicStore { .. }
+        | MachineInstKind::AtomicRmw { .. }
+        | MachineInstKind::AtomicCmpxchg { .. }
+        | MachineInstKind::AtomicFence
         | MachineInstKind::MemoryGrow { .. }
         | MachineInstKind::TableGrow { .. }
         | MachineInstKind::RefFunc { .. }

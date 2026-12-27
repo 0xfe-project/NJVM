@@ -1109,6 +1109,102 @@ impl<'a> BlockLowerContext<'a> {
                 });
                 LeafLowering::InPlace
             }
+            P::NativeAtomicLoad { width, offset } => {
+                let ptr_arg = single_arg(args)?;
+                let base = self.use_native_memory_pointer(ptr_arg.unwrap_value())?;
+                let mem_width = match width {
+                    1 => crate::machine::machine_ir::MachineMemWidth::U8,
+                    2 => crate::machine::machine_ir::MachineMemWidth::U16,
+                    4 => crate::machine::machine_ir::MachineMemWidth::U32,
+                    8 => crate::machine::machine_ir::MachineMemWidth::U64,
+                    _ => return Err(WasmError::invalid("invalid native atomic width")),
+                };
+                let dst = self.alloc_result_value(single_result(results)?)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::AtomicLoad {
+                        dst,
+                        addr: MachineAddr { base, offset: *offset },
+                        width: mem_width,
+                    },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeAtomicStore { width, offset } => {
+                let (ptr_arg, val_arg) = two_args(args)?;
+                let base = self.use_native_memory_pointer(ptr_arg.unwrap_value())?;
+                let src = MachineValue::Reg(self.use_value(val_arg.unwrap_value())?);
+                let mem_width = match width {
+                    1 => crate::machine::machine_ir::MachineMemWidth::U8,
+                    2 => crate::machine::machine_ir::MachineMemWidth::U16,
+                    4 => crate::machine::machine_ir::MachineMemWidth::U32,
+                    8 => crate::machine::machine_ir::MachineMemWidth::U64,
+                    _ => return Err(WasmError::invalid("invalid native atomic width")),
+                };
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::AtomicStore {
+                        addr: MachineAddr { base, offset: *offset },
+                        src,
+                        width: mem_width,
+                    },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeAtomicRmw { op, width, offset } => {
+                let (ptr_arg, val_arg) = two_args(args)?;
+                let base = self.use_native_memory_pointer(ptr_arg.unwrap_value())?;
+                let src = MachineValue::Reg(self.use_value(val_arg.unwrap_value())?);
+                let mem_width = match width {
+                    1 => crate::machine::machine_ir::MachineMemWidth::U8,
+                    2 => crate::machine::machine_ir::MachineMemWidth::U16,
+                    4 => crate::machine::machine_ir::MachineMemWidth::U32,
+                    8 => crate::machine::machine_ir::MachineMemWidth::U64,
+                    _ => return Err(WasmError::invalid("invalid native atomic width")),
+                };
+                let rmw_op = match op {
+                    0 => crate::machine::machine_ir::AtomicRmwOp::Add,
+                    1 => crate::machine::machine_ir::AtomicRmwOp::Sub,
+                    2 => crate::machine::machine_ir::AtomicRmwOp::And,
+                    3 => crate::machine::machine_ir::AtomicRmwOp::Or,
+                    4 => crate::machine::machine_ir::AtomicRmwOp::Xor,
+                    5 => crate::machine::machine_ir::AtomicRmwOp::Xchg,
+                    _ => return Err(WasmError::invalid("invalid native atomic rmw op")),
+                };
+                let dst = self.alloc_result_value(single_result(results)?)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::AtomicRmw {
+                        dst,
+                        addr: MachineAddr { base, offset: *offset },
+                        width: mem_width,
+                        op: rmw_op,
+                        src,
+                    },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeAtomicCmpxchg { width, offset } => {
+                let (ptr_arg, exp_arg, rep_arg) = three_args(args)?;
+                let base = self.use_native_memory_pointer(ptr_arg.unwrap_value())?;
+                let expected = MachineValue::Reg(self.use_value(exp_arg.unwrap_value())?);
+                let replacement = MachineValue::Reg(self.use_value(rep_arg.unwrap_value())?);
+                let mem_width = match width {
+                    1 => crate::machine::machine_ir::MachineMemWidth::U8,
+                    2 => crate::machine::machine_ir::MachineMemWidth::U16,
+                    4 => crate::machine::machine_ir::MachineMemWidth::U32,
+                    8 => crate::machine::machine_ir::MachineMemWidth::U64,
+                    _ => return Err(WasmError::invalid("invalid native atomic width")),
+                };
+                let dst = self.alloc_result_value(single_result(results)?)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::AtomicCmpxchg {
+                        dst,
+                        addr: MachineAddr { base, offset: *offset },
+                        width: mem_width,
+                        expected,
+                        replacement,
+                    },
+                });
+                LeafLowering::InPlace
+            }
             P::NativeMemcpy { size } => {
                 let (dst_arg, src_arg) = two_args(args)?;
                 let dst_ptr = self.lower_operand(dst_arg)?;

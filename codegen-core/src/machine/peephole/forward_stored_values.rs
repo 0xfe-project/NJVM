@@ -137,6 +137,11 @@ pub(super) fn track_store_effects(
         MachineInstKind::CallRuntime(_)
         | MachineInstKind::NativeCallC { .. }
         | MachineInstKind::NativeMemcpy { .. }
+        | MachineInstKind::AtomicLoad { .. }
+        | MachineInstKind::AtomicStore { .. }
+        | MachineInstKind::AtomicRmw { .. }
+        | MachineInstKind::AtomicCmpxchg { .. }
+        | MachineInstKind::AtomicFence
         | MachineInstKind::RefFunc { .. }
         | MachineInstKind::RefAsNonNull { .. }
         | MachineInstKind::RefAbsolutize { .. }

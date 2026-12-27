@@ -1275,6 +1275,82 @@ impl<'a> FunctionLowerer<'a> {
                 self.emit_prim_void(P::NativeMemcpy { size }, &[dst_v, src_v])?;
                 Ok(false)
             }
+            Op::Atomic {
+                op,
+                width,
+                offset,
+                ptr,
+                val,
+                replacement,
+                dest,
+            } => {
+                use njvm_ir::AtomicOp;
+                if *op == AtomicOp::Fence {
+                    self.emit_prim_void(P::AtomicFence, &[])?;
+                    return Ok(false);
+                }
+                let ptr_expr = ptr.as_ref().ok_or(bad("native atomic missing ptr"))?;
+                let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr_expr, *offset);
+                let (p, _) = self.lower_expr(base_ptr)?;
+                let off = i32::try_from(folded_off).map_err(|_| bad("native atomic offset overflow"))?;
+                let res_ty = if *width == 8 { SsaType::I64 } else { SsaType::I32 };
+                let result_val = match op {
+                    AtomicOp::Load => {
+                        Some(self.emit_prim(P::NativeAtomicLoad { width: *width, offset: off }, &[p], res_ty)?)
+                    }
+                    AtomicOp::Store => {
+                        let v_expr = val.as_ref().ok_or(bad("native atomic store missing val"))?;
+                        let (v, _) = self.lower_expr(v_expr)?;
+                        self.emit_prim_void(P::NativeAtomicStore { width: *width, offset: off }, &[p, v])?;
+                        None
+                    }
+                    AtomicOp::Add | AtomicOp::Sub | AtomicOp::And | AtomicOp::Or | AtomicOp::Xor | AtomicOp::Xchg => {
+                        let rmw_code: u8 = match op {
+                            AtomicOp::Add => 0,
+                            AtomicOp::Sub => 1,
+                            AtomicOp::And => 2,
+                            AtomicOp::Or => 3,
+                            AtomicOp::Xor => 4,
+                            AtomicOp::Xchg => 5,
+                            _ => unreachable!(),
+                        };
+                        let v_expr = val.as_ref().ok_or(bad("native atomic rmw missing val"))?;
+                        let (v, _) = self.lower_expr(v_expr)?;
+                        Some(self.emit_prim(
+                            P::NativeAtomicRmw { op: rmw_code, width: *width, offset: off },
+                            &[p, v],
+                            res_ty,
+                        )?)
+                    }
+                    AtomicOp::Cmpxchg => {
+                        let exp_expr = val.as_ref().ok_or(bad("native atomic cmpxchg missing expected"))?;
+                        let rep_expr = replacement.as_ref().ok_or(bad("native atomic cmpxchg missing replacement"))?;
+                        let (exp_v, _) = self.lower_expr(exp_expr)?;
+                        let (rep_v, _) = self.lower_expr(rep_expr)?;
+                        Some(self.emit_prim(
+                            P::NativeAtomicCmpxchg { width: *width, offset: off },
+                            &[p, exp_v, rep_v],
+                            res_ty,
+                        )?)
+                    }
+                    _ => return Err(bad("unsupported native atomic op")),
+                };
+                if let (Some(idx), Some(v)) = (*dest, result_val) {
+                    let target_ty = self.local_ssa_types[idx as usize];
+                    let coerced = if target_ty == res_ty {
+                        v
+                    } else if target_ty == SsaType::I64 && res_ty == SsaType::I32 {
+                        self.emit_prim(P::I64ExtendI32U, &[v], SsaType::I64)?
+                    } else if target_ty == SsaType::I32 && res_ty == SsaType::I64 {
+                        self.emit_prim(P::I32WrapI64, &[v], SsaType::I32)?
+                    } else {
+                        v
+                    };
+                    let slot = self.env.get_mut(idx as usize).ok_or(bad("atomic dest out of range"))?;
+                    *slot = coerced;
+                }
+                Ok(false)
+            }
             Op::Unreachable => {
                 self.builder
                     .set_terminator(SsaTerminator::TrapUnreachable)

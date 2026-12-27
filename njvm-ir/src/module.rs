@@ -103,6 +103,40 @@ pub struct DataLabelFixup {
     pub label: LabelId,
 }
 
+/// Target of a 64-bit absolute relocation inside static initialized data.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DataRelocTarget {
+    /// Local data offset inside the module's initialized data section.
+    DataOffset(u64),
+    /// Local data offset inside the module's zero-initialized BSS section.
+    BssOffset(u64),
+    /// Local function defined in `module.functions[idx]`.
+    LocalFunc(u32),
+    /// External symbol resolved by the native linker.
+    ExternSymbol(String),
+}
+
+/// 64-bit absolute relocation applied at `offset` inside the module's static data image.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DataReloc {
+    pub offset: u64,
+    pub target: DataRelocTarget,
+    #[serde(default)]
+    pub addend: i64,
+}
+
+/// Exported static data/BSS symbol defined inside the module's data image.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DataSymbol {
+    pub name: String,
+    pub offset: u64,
+    pub size: u64,
+    #[serde(default)]
+    pub is_bss: bool,
+    #[serde(default)]
+    pub weak: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Tag {
     pub params: Vec<Type>,
@@ -208,6 +242,12 @@ pub struct Module {
     pub extern_funcs: Vec<ExternFunc>,
     #[serde(default)]
     pub extern_globals: Vec<ExternGlobal>,
+    #[serde(default)]
+    pub data_relocs: Vec<DataReloc>,
+    #[serde(default)]
+    pub data_symbols: Vec<DataSymbol>,
+    #[serde(default)]
+    pub weak_exports: Vec<String>,
 }
 
 impl Module {
@@ -236,6 +276,9 @@ impl Module {
             call_c_sigs: Vec::new(),
             extern_funcs: Vec::new(),
             extern_globals: Vec::new(),
+            data_relocs: Vec::new(),
+            data_symbols: Vec::new(),
+            weak_exports: Vec::new(),
         }
     }
 

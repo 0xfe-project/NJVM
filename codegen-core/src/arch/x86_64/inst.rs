@@ -3797,9 +3797,6 @@ impl<'a> X86_64Backend<'a> {
                             addr.offset,
                         );
                     }
-                    if dst_reg != X86Reg::RAX {
-                        enc::mov_rr_32(&mut self.core.text, dst_reg, X86Reg::RAX);
-                    }
                     enc::mov_rr_32(&mut self.core.text, scratch, X86Reg::RAX);
                     match op {
                         AtomicRmwOp::Add => enc::add_rr_32(&mut self.core.text, scratch, src_x86),
@@ -3828,27 +3825,61 @@ impl<'a> X86_64Backend<'a> {
                         let rel32_offset = enc::jcc_rel32(&mut self.core.text, enc::Cc::NE);
                         enc::patch_rel32(&mut self.core.text, rel32_offset, loop_target);
                     }
+                    // On success RAX still holds the zero-extended old value; write dst after
+                    // the loop so dst_reg == src_x86 or dst_reg == base_reg is never clobbered.
+                    if dst_reg != X86Reg::RAX {
+                        enc::mov_rr_32(&mut self.core.text, dst_reg, X86Reg::RAX);
+                    }
                     return Ok(());
                 }
                 match op {
                     AtomicRmwOp::Add => {
-                        // lock xadd [mem], reg: reg holds operand, receives old value
-                        // We need: dst gets old, src is operand. So mov src → dst, then xadd.
-                        if w64 {
-                            enc::mov_rr_64(&mut self.core.text, dst_reg, src_x86);
+                        // Use a scratch register when dst_reg aliases base_reg so we don't
+                        // overwrite the memory address before lock xadd.
+                        if dst_reg == base_reg {
+                            let scratch = *self.gp_scratch.scoped_alloc();
+                            if w64 {
+                                enc::mov_rr_64(&mut self.core.text, scratch, src_x86);
+                            } else {
+                                enc::mov_rr_32(&mut self.core.text, scratch, src_x86);
+                            }
+                            enc::lock_xadd_mr(&mut self.core.text, w64, base_reg, addr.offset, scratch);
+                            if w64 {
+                                enc::mov_rr_64(&mut self.core.text, dst_reg, scratch);
+                            } else {
+                                enc::mov_rr_32(&mut self.core.text, dst_reg, scratch);
+                            }
                         } else {
-                            enc::mov_rr_32(&mut self.core.text, dst_reg, src_x86);
+                            if w64 {
+                                enc::mov_rr_64(&mut self.core.text, dst_reg, src_x86);
+                            } else {
+                                enc::mov_rr_32(&mut self.core.text, dst_reg, src_x86);
+                            }
+                            enc::lock_xadd_mr(&mut self.core.text, w64, base_reg, addr.offset, dst_reg);
                         }
-                        enc::lock_xadd_mr(&mut self.core.text, w64, base_reg, addr.offset, dst_reg);
                     }
                     AtomicRmwOp::Xchg => {
-                        // xchg [mem], reg: reg must hold src, will receive old value
-                        if w64 {
-                            enc::mov_rr_64(&mut self.core.text, dst_reg, src_x86);
+                        if dst_reg == base_reg {
+                            let scratch = *self.gp_scratch.scoped_alloc();
+                            if w64 {
+                                enc::mov_rr_64(&mut self.core.text, scratch, src_x86);
+                            } else {
+                                enc::mov_rr_32(&mut self.core.text, scratch, src_x86);
+                            }
+                            enc::xchg_mr(&mut self.core.text, w64, scratch, base_reg, addr.offset);
+                            if w64 {
+                                enc::mov_rr_64(&mut self.core.text, dst_reg, scratch);
+                            } else {
+                                enc::mov_rr_32(&mut self.core.text, dst_reg, scratch);
+                            }
                         } else {
-                            enc::mov_rr_32(&mut self.core.text, dst_reg, src_x86);
+                            if w64 {
+                                enc::mov_rr_64(&mut self.core.text, dst_reg, src_x86);
+                            } else {
+                                enc::mov_rr_32(&mut self.core.text, dst_reg, src_x86);
+                            }
+                            enc::xchg_mr(&mut self.core.text, w64, dst_reg, base_reg, addr.offset);
                         }
-                        enc::xchg_mr(&mut self.core.text, w64, dst_reg, base_reg, addr.offset);
                     }
                     AtomicRmwOp::Sub | AtomicRmwOp::And | AtomicRmwOp::Or | AtomicRmwOp::Xor => {
                         // cmpxchg loop: old = load; new = old op src; cmpxchg; retry if failed
@@ -3891,15 +3922,6 @@ impl<'a> X86_64Backend<'a> {
                             enc::load_64(&mut self.core.text, X86Reg::RAX, base_reg, addr.offset);
                         } else {
                             enc::load_32(&mut self.core.text, X86Reg::RAX, base_reg, addr.offset);
-                        }
-
-                        // save old value to dst immediately (before cmpxchg can overwrite rax)
-                        if dst_reg != X86Reg::RAX {
-                            if w64 {
-                                enc::mov_rr_64(&mut self.core.text, dst_reg, X86Reg::RAX);
-                            } else {
-                                enc::mov_rr_32(&mut self.core.text, dst_reg, X86Reg::RAX);
-                            }
                         }
 
                         // compute new = rax op src_x86, put result in scratch
@@ -3967,7 +3989,15 @@ impl<'a> X86_64Backend<'a> {
                             enc::patch_rel32(&mut self.core.text, rel32_offset, loop_target);
                         }
 
-                        // success: old value already saved to dst at loop start
+                        // On success ZF=1 and RAX still holds the old value; move to dst
+                        // after the loop so dst_reg == src_x86 or dst_reg == base_reg is safe.
+                        if dst_reg != X86Reg::RAX {
+                            if w64 {
+                                enc::mov_rr_64(&mut self.core.text, dst_reg, X86Reg::RAX);
+                            } else {
+                                enc::mov_rr_32(&mut self.core.text, dst_reg, X86Reg::RAX);
+                            }
+                        }
                     }
                 }
                 Ok(())

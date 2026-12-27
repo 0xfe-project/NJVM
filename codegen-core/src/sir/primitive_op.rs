@@ -225,6 +225,10 @@ macro_rules! for_each_primitive_op {
             NativePtrToInt => (1, 1),
             NativeIntToPtr => (1, 1),
             NativeMemcpy { size: u32 } => (2, 0),
+            NativeAtomicLoad { width: u8, offset: i32 } => (1, 1),
+            NativeAtomicStore { width: u8, offset: i32 } => (2, 0),
+            NativeAtomicRmw { op: u8, width: u8, offset: i32 } => (2, 1),
+            NativeAtomicCmpxchg { width: u8, offset: i32 } => (3, 1),
             I32Load { offset: u32, memidx: u32 } => (1, 1),
             I64Load { offset: u32, memidx: u32 } => (1, 1),
             F32Load { offset: u32, memidx: u32 } => (1, 1),
@@ -625,8 +629,14 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::SimdMemStoreLaneV128 { .. }
         | PrimitiveOpKind::NativeStoreV128 { .. }
         | PrimitiveOpKind::NativeStoreLaneV128 { .. }
-        | PrimitiveOpKind::NativeMemcpy { .. } => {
+        | PrimitiveOpKind::NativeMemcpy { .. }
+        | PrimitiveOpKind::NativeAtomicStore { .. } => {
             return None
+        }
+        PrimitiveOpKind::NativeAtomicLoad { width, .. }
+        | PrimitiveOpKind::NativeAtomicRmw { width, .. }
+        | PrimitiveOpKind::NativeAtomicCmpxchg { width, .. } => {
+            if *width == 8 { ValueType::I64 } else { ValueType::I32 }
         }
         PrimitiveOpKind::NativeStoreI8 { .. }
         | PrimitiveOpKind::NativeStoreI16 { .. }

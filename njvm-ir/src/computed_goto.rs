@@ -565,6 +565,22 @@ macro_rules! op_exprs {
                 $f(len);
             }
             Op::MemoryGrow { delta } => $f(delta),
+            Op::Atomic {
+                ptr,
+                val,
+                replacement,
+                ..
+            } => {
+                if let Some(p) = ptr {
+                    $f(p);
+                }
+                if let Some(v) = val {
+                    $f(v);
+                }
+                if let Some(r) = replacement {
+                    $f(r);
+                }
+            }
             Op::Label { .. }
             | Op::Jmp { .. }
             | Op::Block { .. }
@@ -572,7 +588,6 @@ macro_rules! op_exprs {
             | Op::Unreachable
             | Op::TryTable { .. }
             | Op::MemorySize
-            | Op::Atomic { .. }
             | Op::Const { .. }
             | Op::Nop => {}
         }

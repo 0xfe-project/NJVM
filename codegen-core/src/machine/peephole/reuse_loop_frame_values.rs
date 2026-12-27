@@ -250,7 +250,12 @@ fn loop_preserves_frame_value(
             }
             MachineInstKind::CallRuntime(_)
             | MachineInstKind::NativeCallC { .. }
-            | MachineInstKind::NativeMemcpy { .. } => false,
+            | MachineInstKind::NativeMemcpy { .. }
+            | MachineInstKind::AtomicLoad { .. }
+            | MachineInstKind::AtomicStore { .. }
+            | MachineInstKind::AtomicRmw { .. }
+            | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicFence => false,
             _ => true,
         }) && !matches!(
             block.terminator,

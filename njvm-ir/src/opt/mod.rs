@@ -773,4 +773,57 @@ mod tests {
         }
         assert!(saw_mul_f64x2 && saw_add_f64x2, "expected F64x2 mul and add in vectorized loop");
     }
+
+    /// Reassigning the same local with the same CSE expression or a self-copy
+    /// must not create an alias cycle in `local::Env` (which previously caused
+    /// unbounded recursion in `Env::constant` at O2).
+    #[test]
+    fn cse_self_reassign_does_not_cycle() {
+        let body = vec![
+            set(0, bin(BinaryOp::Add, read(1), i32c(1))),
+            set(0, bin(BinaryOp::Add, read(1), i32c(1))),
+            set(2, read(0)),
+            Op::Return { vals: vec![read(2)] },
+        ];
+        let out = run_at(body, 3, Level::O2);
+        assert!(out.iter().any(|o| matches!(o, Op::Return { .. })));
+    }
+
+    /// Inlining a callee with `Op::Atomic` must shift local indices inside
+    /// `ptr`, `val`, and `replacement` so module verification succeeds.
+    #[test]
+    fn inline_shifts_atomic_operand_locals() {
+        use crate::types::AtomicOp;
+        let mut callee = Function::new(vec![Type::Ptr, Type::I64], vec![Type::I64], vec![Type::I64]);
+        callee.body = vec![
+            Op::Atomic {
+                op: AtomicOp::Sub,
+                width: 8,
+                offset: 0,
+                ptr: Some(Expr::LocalGet(0)),
+                val: Some(Expr::LocalGet(1)),
+                replacement: None,
+                dest: Some(2),
+            },
+            Op::Return { vals: vec![Expr::LocalGet(2)] },
+        ];
+        let mut caller = Function::new(vec![Type::Ptr], vec![Type::I64], vec![Type::I64]);
+        caller.body = vec![
+            Op::LocalSet {
+                idx: 1,
+                val: Expr::Call {
+                    func_idx: 0,
+                    args: vec![
+                        Expr::LocalGet(0),
+                        Expr::Const { ty: Type::I64, val: ConstVal::I64(5) },
+                    ],
+                },
+            },
+            Op::Return { vals: vec![Expr::LocalGet(1)] },
+        ];
+        let mut m = module_of(vec![callee, caller]);
+        m.target_layout = crate::TargetLayout::linux_x86_64();
+        optimize_module(&mut m, Level::O2);
+        crate::verify_module(&m).expect("module must verify after inlining Op::Atomic");
+    }
 }

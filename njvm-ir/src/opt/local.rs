@@ -60,26 +60,50 @@ impl Env {
         self.vals.get(local as usize).and_then(|v| v.as_ref())
     }
 
+    /// Resolve an alias chain to its root local without risking cycles.
+    fn resolve_alias(&self, mut local: u32) -> u32 {
+        let limit = self.vals.len().min(64);
+        for _ in 0..limit {
+            match self.get(local) {
+                Some(Val::Alias(target)) if *target != local => local = *target,
+                _ => break,
+            }
+        }
+        local
+    }
+
     /// Record what the local holds now, dropping anything about its old value.
-    fn set(&mut self, local: u32, val: Option<Val>) {
-        let Some(slot) = self.vals.get_mut(local as usize) else {
+    fn set(&mut self, local: u32, mut val: Option<Val>) {
+        if let Some(Val::Alias(target)) = val {
+            let root = self.resolve_alias(target);
+            if root == local {
+                // Self-assignment (`x = x`) or cycle: never create an alias cycle.
+                val = None;
+            } else {
+                val = Some(Val::Alias(root));
+            }
+        }
+        if (local as usize) >= self.vals.len() {
             return;
-        };
-        *slot = val;
-        // Aliases form chains: sweep until nothing describes this local.
-        for _ in 0..8 {
+        }
+        // Any other local that directly or transitively depended on `local`'s
+        // old value becomes stale.
+        let mut invalidated = vec![false; self.vals.len()];
+        invalidated[local as usize] = true;
+        loop {
             let mut dirty = false;
             for (i, v) in self.vals.iter_mut().enumerate() {
-                if i as u32 == local {
+                if i as u32 == local || invalidated[i] {
                     continue;
                 }
                 let stale = match v {
-                    Some(Val::Alias(target)) => *target == local,
-                    Some(Val::Expr(_, root)) => *root == local,
+                    Some(Val::Alias(target)) => invalidated.get(*target as usize).copied().unwrap_or(false),
+                    Some(Val::Expr(_, root)) => invalidated.get(*root as usize).copied().unwrap_or(false),
                     _ => false,
                 };
                 if stale {
                     *v = None;
+                    invalidated[i] = true;
                     dirty = true;
                 }
             }
@@ -87,15 +111,20 @@ impl Env {
                 break;
             }
         }
+        self.vals[local as usize] = val;
     }
 
     /// The constant this local holds, if any.
-    fn constant(&self, local: u32) -> Option<ConstVal> {
-        match self.get(local) {
-            Some(Val::Const(c)) => Some(*c),
-            Some(Val::Alias(target)) => self.constant(*target),
-            _ => None,
+    fn constant(&self, mut local: u32) -> Option<ConstVal> {
+        let limit = self.vals.len().min(64);
+        for _ in 0..limit {
+            match self.get(local) {
+                Some(Val::Const(c)) => return Some(*c),
+                Some(Val::Alias(target)) if *target != local => local = *target,
+                _ => return None,
+            }
         }
+        None
     }
 }
 
@@ -311,6 +340,61 @@ pub(crate) fn rewrite(e: &mut Expr, env: &Env, types: &[Type]) -> bool {
     changed
 }
 
+fn expr_reads_local(e: &Expr, target: u32) -> bool {
+    match e {
+        Expr::LocalGet(i) => *i == target,
+        Expr::LocalTee { idx, val } => *idx == target || expr_reads_local(val, target),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::SimdBinary { lhs, rhs, .. }
+        | Expr::SimdShuffle { lhs, rhs, .. } => {
+            expr_reads_local(lhs, target) || expr_reads_local(rhs, target)
+        }
+        Expr::Unary { val, .. }
+        | Expr::Convert { val, .. }
+        | Expr::Bitcast { val, .. }
+        | Expr::SimdUnary { val, .. }
+        | Expr::SimdSplat { val, .. } => expr_reads_local(val, target),
+        Expr::Select {
+            cond,
+            then_val,
+            else_val,
+        } => {
+            expr_reads_local(cond, target)
+                || expr_reads_local(then_val, target)
+                || expr_reads_local(else_val, target)
+        }
+        Expr::Load { ptr, .. } | Expr::SimdLoadExt { ptr, .. } => expr_reads_local(ptr, target),
+        Expr::MemoryGrow { delta } => expr_reads_local(delta, target),
+        Expr::Call { args, .. } | Expr::CallC { args, .. } => {
+            args.iter().any(|a| expr_reads_local(a, target))
+        }
+        Expr::CallIndirect { callee, args, .. } | Expr::CallCIndirect { callee, args, .. } => {
+            expr_reads_local(callee, target) || args.iter().any(|a| expr_reads_local(a, target))
+        }
+        Expr::SimdTernary { a, b, c, .. } => {
+            expr_reads_local(a, target)
+                || expr_reads_local(b, target)
+                || expr_reads_local(c, target)
+        }
+        Expr::SimdShift { vec, shift, .. } => {
+            expr_reads_local(vec, target) || expr_reads_local(shift, target)
+        }
+        Expr::SimdExtractLane { vec, .. } => expr_reads_local(vec, target),
+        Expr::SimdReplaceLane { vec, val, .. } => {
+            expr_reads_local(vec, target) || expr_reads_local(val, target)
+        }
+        Expr::SimdLoadLane { ptr, vec, .. } => {
+            expr_reads_local(ptr, target) || expr_reads_local(vec, target)
+        }
+        Expr::Const { .. }
+        | Expr::GlobalGet(_)
+        | Expr::MemorySize
+        | Expr::LabelAddr(_)
+        | Expr::ExternGlobalAddr(_)
+        | Expr::FuncAddr(_) => false,
+    }
+}
+
 /// Values already computed into a local, for reuse while they stay live.
 struct Memo {
     entries: Vec<(Expr, u32, bool)>,
@@ -334,8 +418,9 @@ impl Memo {
         self.entries.push((e.clone(), root, memory_free));
     }
 
-    fn forget_root(&mut self, root: u32) {
-        self.entries.retain(|(_, r, _)| *r != root);
+    fn forget_local(&mut self, local: u32) {
+        self.entries
+            .retain(|(e, r, _)| *r != local && !expr_reads_local(e, local));
     }
 
     fn forget_memory(&mut self) {
@@ -363,36 +448,48 @@ fn run_body(ops: &mut Vec<Op>, types: &[Type], env: &mut Env, memo: &mut Memo, c
                 let memory_free = is_memory_free(val);
                 if let Expr::Const { val: c, .. } = val {
                     let c = *c;
+                    memo.forget_local(idx);
                     env.set(idx, Some(Val::Const(c)));
                 } else if let Expr::LocalGet(j) = val {
                     let j = *j;
-                    match env.constant(j) {
-                        Some(c) => {
-                            if let Some(ty) = local_ty(types, idx) {
-                                *val = Expr::Const { ty, val: c };
-                                changed = true;
+                    if j == idx {
+                        // Self-copy (`x = x`) leaves `x`'s known value intact and never aliases itself.
+                    } else {
+                        memo.forget_local(idx);
+                        match env.constant(j) {
+                            Some(c) => {
+                                if let Some(ty) = local_ty(types, idx) {
+                                    *val = Expr::Const { ty, val: c };
+                                    changed = true;
+                                }
+                                env.set(idx, Some(Val::Const(c)));
                             }
-                            env.set(idx, Some(Val::Const(c)));
+                            None => env.set(idx, Some(Val::Alias(j))),
                         }
-                        None => env.set(idx, Some(Val::Alias(j))),
                     }
                 } else if cse && is_pure(val) {
                     match memo.find(val) {
-                        Some(root) => {
+                        Some(root) if root != idx => {
                             *val = Expr::LocalGet(root);
+                            memo.forget_local(idx);
                             env.set(idx, Some(Val::Alias(root)));
                             changed = true;
                         }
-                        None => {
+                        _ => {
                             let expr = val.clone();
-                            memo.add(&expr, idx, memory_free);
-                            env.set(idx, Some(Val::Expr(expr, idx)));
+                            memo.forget_local(idx);
+                            if !expr_reads_local(&expr, idx) {
+                                memo.add(&expr, idx, memory_free);
+                                env.set(idx, Some(Val::Expr(expr, idx)));
+                            } else {
+                                env.set(idx, None);
+                            }
                         }
                     }
                 } else {
+                    memo.forget_local(idx);
                     env.set(idx, None);
                 }
-                memo.forget_root(idx);
             }
             other => {
                 crate::computed_goto::for_each_expr_mut(other, &mut |e| {
@@ -402,6 +499,18 @@ fn run_body(ops: &mut Vec<Op>, types: &[Type], env: &mut Env, memo: &mut Memo, c
                 if clobbers_memory(other) {
                     env.clear_memory_derived();
                     memo.forget_memory();
+                }
+                match other {
+                    Op::CallC { ret_local: Some(d), .. }
+                    | Op::CallCIndirect { ret_local: Some(d), .. }
+                    | Op::Atomic { dest: Some(d), .. }
+                    | Op::Syscall { dest: Some(d), .. }
+                    | Op::Setjmp { dest: d, .. } => {
+                        let d = *d;
+                        memo.forget_local(d);
+                        env.set(d, None);
+                    }
+                    _ => {}
                 }
                 match other {
                     Op::Block { body } | Op::Loop { body } => {

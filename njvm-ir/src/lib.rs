@@ -23,7 +23,8 @@ pub use builder::{FunctionBuilder, ModuleBuilder};
 pub use computed_goto::{lower_function, lower_module, ComputedGotoError, Dispatch, Lowered};
 pub use expr::Expr;
 pub use module::{
-    AbiField, AbiStructLayout, CallCSig, DataLabelFixup, DataSegment, ElementSegment, Export,
+    AbiField, AbiStructLayout, CallCSig, DataLabelFixup, DataReloc, DataRelocTarget, DataSegment,
+    DataSymbol, ElementSegment, Export,
     ExportKind, ExternFunc, ExternGlobal, Function, FunctionType, Global, GlobalType, Import,
     ImportKind, InitExpr, MemoryType, Module, SegmentMode, TableType, Tag,
 };

@@ -1839,6 +1839,11 @@ fn is_rewritable_inst(kind: &MachineInstKind) -> bool {
             | MachineInstKind::NativeLocalFuncAddr { .. }
             | MachineInstKind::NativeMemcpy { .. }
             | MachineInstKind::NativeCallC { .. }
+            | MachineInstKind::AtomicLoad { .. }
+            | MachineInstKind::AtomicStore { .. }
+            | MachineInstKind::AtomicRmw { .. }
+            | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicFence
     )
 }
 
@@ -1955,6 +1960,25 @@ fn rewrite_dynamic_uses(
         MachineInstKind::TrapIf { cond, .. } => {
             rewrite_branch_cond_dynamic_uses(cond, config, f);
         }
+        MachineInstKind::AtomicLoad { addr, .. } => {
+            rewrite_reg_dyn(&mut addr.base, config, &mut f);
+        }
+        MachineInstKind::AtomicStore { addr, src, .. }
+        | MachineInstKind::AtomicRmw { addr, src, .. } => {
+            rewrite_reg_dyn(&mut addr.base, config, &mut f);
+            rewrite_val_dyn(src, config, &mut f);
+        }
+        MachineInstKind::AtomicCmpxchg {
+            addr,
+            expected,
+            replacement,
+            ..
+        } => {
+            rewrite_reg_dyn(&mut addr.base, config, &mut f);
+            rewrite_val_dyn(expected, config, &mut f);
+            rewrite_val_dyn(replacement, config, &mut f);
+        }
+        MachineInstKind::AtomicFence => {}
         MachineInstKind::NativeMemcpy {
             dst_ptr, src_ptr, ..
         } => {
@@ -2018,7 +2042,10 @@ fn rewrite_dynamic_defs(
         | MachineInstKind::Select { dst, .. }
         | MachineInstKind::NativeFrameAddr { dst, .. }
         | MachineInstKind::NativeExternGlobalAddr { dst, .. }
-        | MachineInstKind::NativeLocalFuncAddr { dst, .. } => {
+        | MachineInstKind::NativeLocalFuncAddr { dst, .. }
+        | MachineInstKind::AtomicLoad { dst, .. }
+        | MachineInstKind::AtomicRmw { dst, .. }
+        | MachineInstKind::AtomicCmpxchg { dst, .. } => {
             rewrite_reg_dyn(dst, config, &mut f);
         }
         MachineInstKind::NativeCallC { result, .. } => {

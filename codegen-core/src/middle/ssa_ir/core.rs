@@ -149,7 +149,12 @@ impl Effect {
                 atomic: None,
                 may_call: false,
             },
-            P::AtomicFence | P::Atomic { .. } => Self::atomic(AtomicOrder::SeqCst),
+            P::AtomicFence
+            | P::Atomic { .. }
+            | P::NativeAtomicLoad { .. }
+            | P::NativeAtomicStore { .. }
+            | P::NativeAtomicRmw { .. }
+            | P::NativeAtomicCmpxchg { .. } => Self::atomic(AtomicOrder::SeqCst),
             P::OrderedFence { order } => Self::atomic(*order),
             P::NativeMemcpy { .. }
             | P::MemoryFill { .. }

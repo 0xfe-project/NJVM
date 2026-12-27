@@ -389,6 +389,82 @@ impl CompiledArtifact {
         }
         section
     }
+
+    /// Intern an external symbol by name (reusing an existing one if present).
+    pub fn intern_extern_symbol(&mut self, name: &str, kind: ExternSymbolKind) -> ExternSymbolId {
+        if let Some(existing) = self.object.extern_symbols.iter().find(|s| s.name.as_str() == name) {
+            return existing.id;
+        }
+        let next_id = self
+            .object
+            .extern_symbols
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .map_or(0, |m| m + 1);
+        let id = ExternSymbolId(next_id);
+        self.object.extern_symbols.push(ExternSymbol {
+            id,
+            name: String::from(name),
+            kind,
+        });
+        id
+    }
+
+    /// Append a 64-bit absolute relocation inside a data section.
+    pub fn add_data_reloc(
+        &mut self,
+        section: SectionId,
+        offset: u64,
+        target: RelocTarget,
+        addend: i64,
+    ) {
+        self.object.relocations.push(Relocation {
+            section,
+            offset,
+            kind: RelocKind::Abs64,
+            target,
+            addend,
+        });
+    }
+
+    /// Define a symbol inside a static data/BSS section.
+    pub fn define_data_symbol(
+        &mut self,
+        name: &str,
+        section: SectionId,
+        offset: u64,
+        size: u64,
+        linkage: SymbolLinkage,
+    ) -> SymbolId {
+        let next_id = self
+            .object
+            .symbols
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .map_or(0, |m| m + 1);
+        let id = SymbolId(next_id);
+        self.object.symbols.push(SymbolDef {
+            id,
+            name: String::from(name),
+            section,
+            offset,
+            size,
+            linkage,
+            kind: SymbolKind::Data,
+        });
+        id
+    }
+
+    /// Mark any defined symbol with `name` as weak linkage.
+    pub fn set_symbol_weak(&mut self, name: &str) {
+        for sym in &mut self.object.symbols {
+            if sym.name.as_str() == name && sym.linkage == SymbolLinkage::Global {
+                sym.linkage = SymbolLinkage::Weak;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
