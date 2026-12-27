@@ -27,7 +27,7 @@
 | Crate 名（Cargo package） | Rust 模块名 | 层级 | 核心职责 | 允许的内部依赖 | 严禁依赖 |
 |---|---|---|---|---|---|
 | `njvm-ir` | `njvm_ir` | L0 (IR) | NJVM v2 数据结构、校验器、前置降级（`computed_goto`、`setjmp`），`no_std + alloc` | 无（仅 `serde` / `tracked_alloc`） | `codegen-core`, `jit-core`, `aot-core`, `wnjr-core`, `wasm-encoder` |
-| `njvm-io` | `njvm_io` | L0 (IO) | NJVM v2 MessagePack 信封编解码与文本 dump | `njvm-ir` | `codegen-core`, `jit-core`, `wnjr-core` |
+| `njvm-io` | `njvm_io` | L0 (IO) | NJVM Binary IR (`.nir`) 32-bit Word 流编解码与文本 dump | `njvm-ir` | `codegen-core`, `jit-core`, `wnjr-core` |
 | `codegen-core` | `codegen_core` | L1 (Backend) | `TargetSpec`、`middle/` (SSA-IR)、`machine/` (MachineIR/peephole)、`arch/` (x86_64/arm64/riscv64)、C ABI 分类器、段字节与抽象重定位 | 无（仅 `serde` / `tracked_alloc`） | `jit-core`, `aot-core`, `wnjr-core`, `njvm-ir`, `libc` 执行期 API |
 | `jit-core` | `jit_core` | L2 (JIT) | `CodeBuffer`、可执行内存、运行时重定位与 veneer、guard-page / 信号处理、`disk_cache`、动态符号解析（`dlsym`） | `codegen-core` | `aot-core`, `wnjr-core`, `njvm-ir` |
 | `aot-core` | `aot_core` | L2 (AOT) | 将 `CompiledObject` 封装为标准 ELF64 `.o` 与 Mach-O ARM64 `.o` | `codegen-core` | **`jit-core`（硬约束）**, `wnjr-core`, `njvm-ir` |
@@ -44,7 +44,7 @@
 ```mermaid
 graph TD
     njvm_ir["njvm-ir (L0, no_std)"]
-    njvm_io["njvm-io (L0, MessagePack v2)"]
+    njvm_io["njvm-io (L0, .nir Word Stream v1)"]
     codegen_core["codegen-core (L1, 纯编译后端)"]
     jit_core["jit-core (L2, 运行时/可执行内存)"]
     aot_core["aot-core (L2, ELF/Mach-O .o)"]
@@ -353,26 +353,24 @@ pub struct Relocation {
 
 ## 4. NJVM v2 IR 与线格式规格
 
-### 4.1 线格式信封（`njvm-io`）
+### 4.1 线格式（`njvm-io`，`.nir` 二进制 Word 流）
 
-- 保留现有 MessagePack 外部标签编码规则（struct 为字段名 map，无字段 enum 变体为字符串，带字段 enum 变体为单键 map `{ "Variant": payload }`，浮点常量使用原始 IEEE-754 位整数）。
-- 信封版本号升级为 `FORMAT_VERSION: u32 = 2`：
-  ```text
-  { "version": 2, "module": <Module map> }
-  ```
-- `njvm-io::decode_module` / `read_module` 校验 `version == 2`，不匹配则返回 `Error::UnsupportedVersion { found, expected: 2 }`。
+- 彻底废弃旧版 MessagePack（`.mp`）并移除 `njvm-ir` / `njvm-io` 的 `serde` 与 `rmp-serde` 依赖，统一采用 **SPIR-V 风格小端 32-bit Word 流（`.nir`）**，完整字节布局见 [`docs/NIR_BINARY_FORMAT.md`](./NIR_BINARY_FORMAT.md)。
+- 固定 5-Word 文件头：`MAGIC (0x52494E4A "NJIR")`、`VERSION (0x0001_0000)`、`GENERATOR`、`FLAGS`、`SECTION_COUNT`。
+- 紧跟节目录（`STRTAB`、`MODULE_META`、`ABI_INFO`、`DATA`、`DATA_META`、`FUNC_INDEX`、`FUNC_BODIES`），函数体内指令采用 `(word_count << 16) | opcode` 自定界编码，支持 O(1) 跳过未知扩展指令、多线程并行解码与按函数懒加载。
+- `njvm-io::decode_module` / `read_module` 校验 Magic、对齐与主版本号，不匹配则返回对应错误。
 
 ### 4.2 模块头：`TargetLayout`
 
-`Module` 新增必需字段 `target_layout: TargetLayout`（Rust 侧提供 `#[serde(default = "TargetLayout::wasm32")]` 以便构造测试，但前端写入器必须显式写出）：
+`Module` 新增必需字段 `target_layout: TargetLayout`（编码在 `MODULE_META` 节头部，前端写入器必须显式写出）：
 
 ```rust
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Endian {
     Little,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TargetKind {
     Wasm32,
     LinuxX86_64,
@@ -381,7 +379,7 @@ pub enum TargetKind {
     IosArm64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TargetLayout {
     pub target: TargetKind,
     /// 指针字节宽：Wasm32 = 4；Native 64-bit = 8。
@@ -714,13 +712,13 @@ Op::Syscall {
 
 | CLI 参数 | 解析后的 `TargetKind` | 数据模型 | 默认 libc 策略 | 产物语义 |
 |---|---|---|---|---|
-| 省略或 `--target=wasm` / `wasm32` / `wasm32-wasi` | `Wasm32` | **ILP32** | 内嵌 `njvm-cc-libc`（`link_libc = true`） | NJVM v2 `.mp`（32 位指针，供 `njvm-link` 转 Wasm32） |
-| `--target=njvm` | 宿主原生 64 位目标 | **LP64** | **跳过内嵌 libc**（`link_libc = false`），使用轻量平台头文件，外部符号走 `CallC` / `ExternGlobal` | NJVM v2 `.mp`（64 位指针，供 `njvm` JIT 直连宿主 libc） |
-| `--target=native` | 宿主原生 64 位目标 | **LP64** | 同 `--target=njvm` | NJVM v2 `.mp` 或经 `aot_core` + `libaot_rt.a` + 系统链接器产出独立原生可执行文件 |
-| `--target=linux-x86_64` | `LinuxX86_64` | **LP64** | 轻量 `linux-x86_64` 头文件，`link_libc = false` | 交叉目标 NJVM v2 `.mp` / ELF64 `.o` |
-| `--target=linux-arm64` | `LinuxArm64` | **LP64** | 轻量 `linux-arm64` 头文件，`link_libc = false` | 交叉目标 NJVM v2 `.mp` / ELF64 `.o` |
-| `--target=darwin-arm64` | `DarwinArm64` | **LP64** | 轻量 `darwin-arm64` 头文件，`link_libc = false` | 交叉目标 NJVM v2 `.mp` / Mach-O ARM64 `.o` |
-| `--target=ios-arm64` | `IosArm64` | **LP64** | 轻量 `darwin-arm64` 头文件，`link_libc = false` | 交叉目标 NJVM v2 `.mp` / Mach-O ARM64 `.o` |
+| 省略或 `--target=wasm` / `wasm32` / `wasm32-wasi` | `Wasm32` | **ILP32** | 内嵌 `njvm-cc-libc`（`link_libc = true`） | NJVM Binary IR `.nir`（32 位指针，供 `njvm-link` 转 Wasm32） |
+| `--target=njvm` | 宿主原生 64 位目标 | **LP64** | **跳过内嵌 libc**（`link_libc = false`），使用轻量平台头文件，外部符号走 `CallC` / `ExternGlobal` | NJVM Binary IR `.nir`（64 位指针，供 `njvm` JIT 直连宿主 libc） |
+| `--target=native` | 宿主原生 64 位目标 | **LP64** | 同 `--target=njvm` | NJVM Binary IR `.nir` 或经 `aot_core` + `libaot_rt.a` + 链接器产出独立原生可执行文件 |
+| `--target=linux-x86_64` | `LinuxX86_64` | **LP64** | 轻量 `linux-x86_64` 头文件，`link_libc = false` | 交叉目标 NJVM Binary IR `.nir` / ELF64 `.o` |
+| `--target=linux-arm64` | `LinuxArm64` | **LP64** | 轻量 `linux-arm64` 头文件，`link_libc = false` | 交叉目标 NJVM Binary IR `.nir` / ELF64 `.o` |
+| `--target=darwin-arm64` | `DarwinArm64` | **LP64** | 轻量 `darwin-arm64` 头文件，`link_libc = false` | 交叉目标 NJVM Binary IR `.nir` / Mach-O ARM64 `.o` |
+| `--target=ios-arm64` | `IosArm64` | **LP64** | 轻量 `darwin-arm64` 头文件，`link_libc = false` | 交叉目标 NJVM Binary IR `.nir` / Mach-O ARM64 `.o` |
 
 ### 6.2 `TargetConfig` C 结构体契约（`njvm-cc`）
 

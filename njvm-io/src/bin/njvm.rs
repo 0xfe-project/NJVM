@@ -1,4 +1,4 @@
-//! `njvm <module.mp> <out.wasm>`: lower a NJVM-IR module and write the wasm.
+//! `njvm <module.nir> <out.wasm>`: lower an NJVM Binary IR module and write the wasm.
 //!
 //! This is the release binary: it reads the format the front end writes and
 //! produces the module a WASI host runs, and does nothing else. No engine, no
@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: njvm <module.mp> <out.wasm>";
+const USAGE: &str = "usage: njvm <module.nir> <out.wasm>";
 
 fn main() -> ExitCode {
     match run() {

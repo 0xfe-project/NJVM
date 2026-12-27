@@ -1,70 +1,75 @@
-//! Wire-format byte examples asserted against the library docs.
+//! Wire-format binary layout assertions for `.nir` v1.
 
-use njvm_io::{write_module, FORMAT_VERSION};
-use njvm_link::{ConstVal, Expr, Op, Type};
+use njvm_io::wire::{
+    GEN_NJVM_IO, HEADER_WORDS, NIR_MAGIC, SECTION_ENTRY_WORDS, SEC_ABI_INFO, SEC_DATA,
+    SEC_DATA_META, SEC_FUNC_BODIES, SEC_FUNC_INDEX, SEC_MODULE_META, SEC_STRTAB,
+};
+use njvm_io::{decode_function, decode_module, decode_module_header, write_module, FORMAT_VERSION};
+use njvm_link::{ConstVal, Expr, Function, ModuleBuilder, Op, Type};
 
 mod common;
 
-fn hex(b: &[u8]) -> String {
-    b.iter()
-        .map(|x| format!("{:02x}", x))
-        .collect::<Vec<_>>()
-        .join(" ")
+fn read_u32_le(bytes: &[u8], word_idx: usize) -> u32 {
+    let off = word_idx * 4;
+    u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
 }
 
-/// Serialize a value using rmp_serde and return its bytes as hex.
-fn bytes_of<T: serde::Serialize>(v: &T) -> String {
-    hex(&rmp_serde::to_vec_named(v).unwrap())
-}
-
-/// The lib.rs doctable claims these bytes; these tests anchor the text to the
-/// actual encoding.
 #[test]
-fn documented_bytes_are_correct() {
-    assert_eq!(bytes_of(&Type::I32), "a3 49 33 32");
-    assert_eq!(bytes_of(&Op::Nop), "a3 4e 6f 70");
-    assert_eq!(
-        bytes_of(&Op::Unreachable),
-        "ab 55 6e 72 65 61 63 68 61 62 6c 65"
-    );
-    assert_eq!(
-        bytes_of(&Expr::LocalGet(1)),
-        "81 a8 4c 6f 63 61 6c 47 65 74 01"
-    );
-    assert_eq!(
-        bytes_of(&Op::Jmp { target: 3 }),
-        "81 a3 4a 6d 70 81 a6 74 61 72 67 65 74 03"
-    );
-}
-
-/// The envelope prefix documented on `FORMAT_VERSION`:
-/// `82 a7 76 65 72 73 69 6f 6e 02 a6 6d 6f 64 75 6c 65`.
-#[test]
-fn envelope_version_prefix() {
+fn header_and_section_directory_layout() {
     let bytes = write_module(&common::add());
-    assert_eq!(
-        hex(&bytes[..17]),
-        "82 a7 76 65 72 73 69 6f 6e 02 a6 6d 6f 64 75 6c 65"
-    );
-    assert_eq!(bytes[9], FORMAT_VERSION as u8);
+    assert_eq!(bytes.len() % 4, 0, ".nir must be 4-byte aligned");
+    assert_eq!(&bytes[0..4], b"JNIR");
+    assert_eq!(read_u32_le(&bytes, 0), NIR_MAGIC);
+    assert_eq!(read_u32_le(&bytes, 1), FORMAT_VERSION);
+    assert_eq!(read_u32_le(&bytes, 2), GEN_NJVM_IO);
+    assert_eq!(read_u32_le(&bytes, 3), 0);
+    let sec_count = read_u32_le(&bytes, 4) as usize;
+    assert_eq!(sec_count, 7);
+
+    let hdr = decode_module_header(&bytes).unwrap();
+    assert_eq!(hdr.version, FORMAT_VERSION);
+    assert_eq!(hdr.generator, GEN_NJVM_IO);
+    assert_eq!(hdr.sections.len(), 7);
+    for kind in [
+        SEC_STRTAB,
+        SEC_MODULE_META,
+        SEC_ABI_INFO,
+        SEC_DATA,
+        SEC_DATA_META,
+        SEC_FUNC_INDEX,
+        SEC_FUNC_BODIES,
+    ] {
+        assert!(hdr.find_section(kind).is_some(), "missing section {kind}");
+    }
+    let first_payload_off = (HEADER_WORDS + sec_count * SECTION_ENTRY_WORDS) as u32;
+    assert_eq!(hdr.sections[0].word_offset, first_payload_off);
 }
 
 #[test]
-fn v2_type_and_const_wire_format() {
-    assert_eq!(bytes_of(&Type::V128), "a4 56 31 32 38");
-    assert_eq!(bytes_of(&Expr::ExternGlobalAddr(0)), "81 b0 45 78 74 65 72 6e 47 6c 6f 62 61 6c 41 64 64 72 00");
+fn lazy_single_function_decode() {
+    let m = common::showcase();
+    let bytes = write_module(&m);
+    for (idx, expected) in m.functions.iter().enumerate() {
+        let decoded = decode_function(&bytes, idx).expect("decode_function");
+        assert_eq!(&decoded, expected, "function {idx} mismatch");
+    }
+    assert!(decode_function(&bytes, m.functions.len()).is_err());
 }
 
-/// Floats travel as raw bits: `ConstVal::F64(1.0)` is the uint64
-/// `cf 3f f0 00 00 00 00 00 00`, never a msgpack float (`cb`).
 #[test]
-fn f64_const_is_raw_bits() {
-    let e = Expr::Const {
-        ty: Type::F64,
-        val: ConstVal::f64(1.0),
-    };
-    assert_eq!(
-        bytes_of(&e),
-        "81 a5 43 6f 6e 73 74 82 a2 74 79 a3 46 36 34 a3 76 61 6c 81 a3 46 36 34 cf 3f f0 00 00 00 00 00 00"
-    );
+fn f64_nan_payload_roundtrips_as_raw_bits() {
+    let nan_bits: u64 = 0x7ff8_0000_0000_1234;
+    let mut mb = ModuleBuilder::new();
+    let mut f = Function::new(vec![], vec![Type::F64], vec![]);
+    f.body = vec![Op::Return {
+        vals: vec![Expr::Const {
+            ty: Type::F64,
+            val: ConstVal::F64(nan_bits),
+        }],
+    }];
+    mb.add_function(f);
+    let m = mb.build();
+    let bytes = write_module(&m);
+    let decoded = decode_module(&bytes).unwrap();
+    assert_eq!(decoded, m);
 }

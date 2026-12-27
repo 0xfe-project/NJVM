@@ -1,21 +1,20 @@
 //! NJVM-IR v2 operation (statement/control flow) enum, groups A-H.
 
 use crate::collections::Vec;
-use serde::{Deserialize, Serialize};
 
 use super::expr::Expr;
 use super::types::{AtomicOp, ConstVal, MemType, Type};
 
 pub type LabelId = u32;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Catch {
     pub tag: Option<u32>,
     pub bind: Vec<u32>,
     pub body: Vec<Op>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     Label { id: LabelId, params: Vec<Type> },
     Jmp { target: LabelId },

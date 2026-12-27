@@ -2,7 +2,6 @@
 
 use crate::collections::Vec;
 use alloc::boxed::Box;
-use serde::{Deserialize, Serialize};
 
 use super::op::LabelId;
 use super::types::{
@@ -10,7 +9,7 @@ use super::types::{
     SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
 };
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Const { ty: Type, val: ConstVal },
     Binary {

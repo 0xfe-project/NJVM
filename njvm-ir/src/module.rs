@@ -1,14 +1,13 @@
 //! NJVM-IR v2 function and module structures.
 
 use alloc::string::String;
-use serde::{Deserialize, Serialize};
 
 use crate::collections::Vec;
 
 use super::op::{LabelId, Op};
 use super::types::{AbiType, ConstVal, TargetLayout, Type};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub params: Vec<Type>,
     pub results: Vec<Type>,
@@ -34,13 +33,13 @@ impl Function {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FunctionType {
     pub params: Vec<Type>,
     pub results: Vec<Type>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InitExpr {
     Const(ConstVal),
     GlobalGet(u32),
@@ -52,50 +51,50 @@ impl InitExpr {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SegmentMode {
     Active { index: u32, offset: InitExpr },
     Passive,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TableType {
     pub min: u32,
     pub max: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ElementSegment {
     pub mode: SegmentMode,
     pub funcs: Vec<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MemoryType {
     pub min: u32,
     pub max: Option<u32>,
     pub shared: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GlobalType {
     pub ty: Type,
     pub mutable: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Global {
     pub ty: GlobalType,
     pub init: InitExpr,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DataSegment {
     pub mode: SegmentMode,
     pub bytes: Vec<u8>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DataLabelFixup {
     pub segment: u32,
     pub offset: u32,
@@ -104,7 +103,7 @@ pub struct DataLabelFixup {
 }
 
 /// Target of a 64-bit absolute relocation inside static initialized data.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DataRelocTarget {
     /// Local data offset inside the module's initialized data section.
     DataOffset(u64),
@@ -117,40 +116,33 @@ pub enum DataRelocTarget {
 }
 
 /// 64-bit absolute relocation applied at `offset` inside the module's static data image.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DataReloc {
     pub offset: u64,
     pub target: DataRelocTarget,
-    #[serde(default)]
     pub addend: i64,
 }
 
 /// Exported static data/BSS symbol defined inside the module's data image.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DataSymbol {
     pub name: String,
     pub offset: u64,
     pub size: u64,
-    #[serde(default)]
     pub is_bss: bool,
-    #[serde(default)]
     pub is_tls: bool,
-    #[serde(default)]
     pub weak: bool,
-    #[serde(default)]
     pub is_local: bool,
-    #[serde(default)]
     pub align: u32,
-    #[serde(default)]
     pub bind_name: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Tag {
     pub params: Vec<Type>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ImportKind {
     Function(u32),
     Table(TableType),
@@ -159,14 +151,14 @@ pub enum ImportKind {
     Tag(Tag),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Import {
     pub module: String,
     pub name: String,
     pub kind: ImportKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExportKind {
     Function,
     Table,
@@ -175,7 +167,7 @@ pub enum ExportKind {
     Tag,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Export {
     pub name: String,
     pub kind: ExportKind,
@@ -183,7 +175,7 @@ pub struct Export {
 }
 
 /// External host data symbol (e.g. stdin, stdout, stderr, environ, __stdoutp).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ExternGlobal {
     pub name: String,
     pub ty: Type,
@@ -193,14 +185,14 @@ pub struct ExternGlobal {
 }
 
 /// One field inside an AbiStructLayout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AbiField {
     pub offset: u32,
     pub ty: AbiType,
 }
 
 /// Declarative C ABI layout of a struct or union passed/returned by value.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AbiStructLayout {
     pub size: u32,
     pub align: u32,
@@ -208,7 +200,7 @@ pub struct AbiStructLayout {
 }
 
 /// Signature for a platform-independent CallC / CallCIndirect.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CallCSig {
     pub params: Vec<AbiType>,
     pub ret: AbiType,
@@ -216,16 +208,15 @@ pub struct CallCSig {
 }
 
 /// An external C function declaration.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ExternFunc {
     pub name: String,
     pub sig: u32,
 }
 
 /// An NJVM-IR v2 module.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Module {
-    #[serde(default = "TargetLayout::wasm32")]
     pub target_layout: TargetLayout,
     pub types: Vec<FunctionType>,
     pub imports: Vec<Import>,
@@ -238,37 +229,25 @@ pub struct Module {
     pub start: Option<u32>,
     pub elements: Vec<ElementSegment>,
     pub data: Vec<DataSegment>,
-    #[serde(default)]
     pub data_label_fixups: Vec<DataLabelFixup>,
     pub stack_pointer: Option<u32>,
     pub tls_base: Option<u32>,
-    #[serde(default)]
     pub abi_structs: Vec<AbiStructLayout>,
-    #[serde(default)]
     pub call_c_sigs: Vec<CallCSig>,
-    #[serde(default)]
     pub extern_funcs: Vec<ExternFunc>,
-    #[serde(default)]
     pub extern_globals: Vec<ExternGlobal>,
-    #[serde(default)]
     pub data_relocs: Vec<DataReloc>,
-    #[serde(default)]
     pub data_symbols: Vec<DataSymbol>,
-    #[serde(default)]
     pub weak_exports: Vec<String>,
     /// Optional C ABI signature indices `(func_index, call_c_sig_index)` for defined
     /// functions whose external calling convention includes aggregate parameters or
     /// aggregate returns (e.g. structs, unions, 128-bit integers).
-    #[serde(default)]
     pub func_c_abi_sigs: Vec<(u32, u32)>,
     /// Indices into `extern_globals` that refer to ELF/native thread-local (`STT_TLS`) symbols.
-    #[serde(default)]
     pub extern_tls_globals: Vec<u32>,
     /// Optional native thread-local initialized data (`.tdata`) bytes.
-    #[serde(default)]
     pub tls_data: Vec<u8>,
     /// Optional native thread-local zero-initialized size (`.tbss`) in bytes.
-    #[serde(default)]
     pub tls_bss_size: u64,
 }
 

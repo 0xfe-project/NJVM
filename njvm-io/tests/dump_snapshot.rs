@@ -1,4 +1,4 @@
-//! Dump snapshot. `tests/snapshots/showcase.msgpack` is a committed test
+//! Dump snapshot. `tests/snapshots/showcase.nir` is a committed test
 //! file (written from `common::showcase()`); running the `njvm-dump` binary
 //! on it must print exactly `tests/snapshots/showcase.dump`.
 //! `UPDATE_SNAPSHOTS=1 cargo test -p njvm-io` rewrites both files.
@@ -21,14 +21,14 @@ fn update() -> bool {
 }
 
 #[test]
-fn committed_msgpack_matches_writer() {
+fn committed_nir_matches_writer() {
     let bytes = write_module(&common::showcase());
-    let path = snap("showcase.msgpack");
+    let path = snap("showcase.nir");
     if update() {
         std::fs::write(&path, &bytes).unwrap();
     }
     let golden =
-        std::fs::read(&path).expect("showcase.msgpack missing; run with UPDATE_SNAPSHOTS=1");
+        std::fs::read(&path).expect("showcase.nir missing; run with UPDATE_SNAPSHOTS=1");
     assert_eq!(
         bytes, golden,
         "writer output differs from the committed test file"
@@ -38,7 +38,7 @@ fn committed_msgpack_matches_writer() {
 #[test]
 fn njvm_dump_output_matches_snapshot() {
     let out = Command::new(env!("CARGO_BIN_EXE_njvm-dump"))
-        .arg(snap("showcase.msgpack"))
+        .arg(snap("showcase.nir"))
         .output()
         .expect("run njvm-dump");
     assert!(
@@ -61,7 +61,7 @@ fn njvm_dump_output_matches_snapshot() {
 fn njvm_dump_exit_codes() {
     let dir = std::env::temp_dir().join(format!("njvm-dump-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let truncated = dir.join("truncated.msgpack");
+    let truncated = dir.join("truncated.nir");
     let bytes = write_module(&common::add());
     std::fs::write(&truncated, &bytes[..bytes.len() / 2]).unwrap();
     let st = Command::new(env!("CARGO_BIN_EXE_njvm-dump"))
@@ -75,7 +75,7 @@ fn njvm_dump_exit_codes() {
     m.functions[0]
         .body
         .push(njvm_link::Op::Jmp { target: 9 });
-    let invalid = dir.join("invalid.msgpack");
+    let invalid = dir.join("invalid.nir");
     std::fs::write(&invalid, write_module(&m)).unwrap();
     let st = Command::new(env!("CARGO_BIN_EXE_njvm-dump"))
         .arg(&invalid)

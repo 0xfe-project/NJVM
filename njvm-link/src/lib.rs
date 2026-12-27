@@ -4,7 +4,7 @@
 //! This is the whole of the module format the front end writes and the host
 //! consumes, and none of the execution engine: `emit` reads a Module and
 //! returns the wasm it stands for, which is what a machine that only has to
-//! convert a .mp needs in its binary. Nothing here touches the JIT, so this
+//! convert a .nir needs in its binary. Nothing here touches the JIT, so this
 //! crate builds for wasm32-wasip1 and the engine's crate does not have to.
 //!
 //! Op groups (see `op::Op`): A flat CFG, B expressions, C structured control,

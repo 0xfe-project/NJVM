@@ -1,4 +1,4 @@
-njvm-ir version 2
+njvm-ir version 65536
 target: Wasm32 ptr=4 align=4 long=4 endian=Little
 types:
   type 0: (i32) -> (i32)

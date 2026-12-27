@@ -387,7 +387,7 @@ fn wcc_four_benchmarks_run_on_both_njvm_jit_and_aot_with_matching_checksums() {
 
     for (name, expect_checksum) in expected {
         let src = cc.join("bench").join(format!("{name}.c"));
-        let mp_path = dir.join(format!("{name}.mp"));
+        let mp_path = dir.join(format!("{name}.nir"));
         let aot_path = dir.join(format!("{name}.aot"));
 
         let build_mp = Command::new(cc.join("wcc"))
@@ -399,7 +399,7 @@ fn wcc_four_benchmarks_run_on_both_njvm_jit_and_aot_with_matching_checksums() {
             .unwrap();
         assert!(
             build_mp.status.success(),
-            "wcc .mp failed for {name}: {}",
+            "wcc .nir failed for {name}: {}",
             String::from_utf8_lossy(&build_mp.stderr)
         );
 

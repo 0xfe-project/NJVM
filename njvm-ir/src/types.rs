@@ -1,15 +1,14 @@
 //! NJVM-IR v2 types, target layout, SIMD128 operators, and C ABI types.
 
-use serde::{Deserialize, Serialize};
 
 /// Byte order of a compilation target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Endian {
     Little,
 }
 
 /// Target platform identifier carried in the module header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TargetKind {
     Wasm32,
     LinuxX86_64,
@@ -23,7 +22,7 @@ pub enum TargetKind {
 }
 
 /// Target data layout header for an NJVM-IR v2 module.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TargetLayout {
     pub target: TargetKind,
     /// Pointer size in bytes: Wasm32 = 4; Native 64-bit = 8.
@@ -146,7 +145,7 @@ impl Default for TargetLayout {
 }
 
 /// NJVM-IR v2 value type system.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     I8,
     U8,
@@ -165,7 +164,7 @@ pub enum Type {
 }
 
 /// Memory access width/type for Load and Store (group B).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemType {
     I8,
     U8,
@@ -182,7 +181,7 @@ pub enum MemType {
 }
 
 /// Binary operators (group B).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryOp {
     Add,
     Sub,
@@ -208,7 +207,7 @@ pub enum BinaryOp {
 }
 
 /// Unary operators (group B).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
     Neg,
     Not,
@@ -224,7 +223,7 @@ pub enum UnaryOp {
 }
 
 /// Atomic operation kind for Op::Atomic (group G).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AtomicOp {
     Load,
     Store,
@@ -241,7 +240,7 @@ pub enum AtomicOp {
 }
 
 /// A constant literal (group H Const).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ConstVal {
     I32(i32),
     I64(i64),
@@ -264,7 +263,7 @@ impl ConstVal {
 }
 
 /// Lane shape for SIMD128 operations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdLaneShape {
     I8x16,
     I16x8,
@@ -300,7 +299,7 @@ impl SimdLaneShape {
 }
 
 /// Unary SIMD128 operators.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdUnaryOp {
     V128Not,
     V128AnyTrue,
@@ -327,7 +326,7 @@ pub enum SimdUnaryOp {
 }
 
 /// Binary SIMD128 operators.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdBinaryOp {
     V128And,
     V128AndNot,
@@ -372,13 +371,13 @@ pub enum SimdBinaryOp {
 }
 
 /// Ternary SIMD128 operators.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdTernaryOp {
     V128Bitselect,
 }
 
 /// Shift SIMD128 operators (integer lane shapes, shift operand is I32).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdShiftOp {
     Shl(SimdLaneShape),
     ShrS(SimdLaneShape),
@@ -386,7 +385,7 @@ pub enum SimdShiftOp {
 }
 
 /// Extending, splatting, or zero-extending SIMD128 load kinds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdLoadKind {
     Load8x8S,
     Load8x8U,
@@ -403,11 +402,11 @@ pub enum SimdLoadKind {
 }
 
 /// Index into Module::abi_structs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AbiStructId(pub u32);
 
 /// Declarative C ABI parameter / return / field type for CallC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AbiType {
     Void,
     I8,

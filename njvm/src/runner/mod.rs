@@ -55,7 +55,7 @@ pub fn run() -> Result<i32, String> {
             m.target_layout = njvm_ir::TargetLayout::portable64();
         } else {
             return Err(format!(
-                "expected host layout {layout:?} or Portable64, got {:?} (pass --portable or NJVM_CROSS_OS=1 to run cross-OS Native64 .mp)",
+                "expected host layout {layout:?} or Portable64, got {:?} (pass --portable or NJVM_CROSS_OS=1 to run cross-OS Native64 .nir)",
                 m.target_layout
             ));
         }

@@ -1,4 +1,4 @@
-//! `njvm-dump FILE`: print an NJVM-IR msgpack file as text.
+//! `njvm-dump FILE`: print an NJVM Binary IR (`.nir`) file as text.
 //!
 //! The text (see `njvm_io::dump`) goes to stdout. The module is decoded
 //! without verification so that even a rejected module can be inspected; the
