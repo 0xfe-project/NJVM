@@ -1382,6 +1382,104 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Ok(false)
             }
+            Op::Syscall { nr, args, dest } => {
+                if !self.target.allow_raw_syscall {
+                    return Err(bad("Op::Syscall is not allowed on this target"));
+                }
+                if args.len() > 6 {
+                    return Err(bad("Op::Syscall accepts at most 6 arguments"));
+                }
+                let total = 1 + args.len();
+                let call_span = self.alloc_call_slots(total as u16);
+                let mut param_types = Vec::with_capacity(total);
+                let mut live_suffix = Vec::with_capacity(total);
+
+                let (nr_v, nr_ty) = self.lower_expr(nr)?;
+                let nr_i64 = match nr_ty {
+                    SsaType::I64 => nr_v,
+                    SsaType::I32 => self.emit_prim(P::I64ExtendI32S, &[nr_v], SsaType::I64)?,
+                    SsaType::Ptr { .. } => self.emit_prim(P::NativePtrToInt, &[nr_v], SsaType::I64)?,
+                    _ => return Err(bad("Op::Syscall nr must be integer")),
+                };
+                param_types.push(SsaType::I64);
+                live_suffix.push(SsaCallLiveArg {
+                    param_index: 0,
+                    value: nr_i64,
+                    ty: SsaType::I64,
+                    frame_slot: FrameSlot(call_span.start.0),
+                });
+
+                for (i, arg_expr) in args.iter().enumerate() {
+                    let (av, aty) = self.lower_expr(arg_expr)?;
+                    let a64 = match aty {
+                        SsaType::I64 => av,
+                        SsaType::I32 => self.emit_prim(P::I64ExtendI32U, &[av], SsaType::I64)?,
+                        SsaType::Ptr { .. } => self.emit_prim(P::NativePtrToInt, &[av], SsaType::I64)?,
+                        _ => return Err(bad("Op::Syscall arg must be integer or pointer")),
+                    };
+                    param_types.push(SsaType::I64);
+                    live_suffix.push(SsaCallLiveArg {
+                        param_index: (1 + i) as u16,
+                        value: a64,
+                        ty: SsaType::I64,
+                        frame_slot: FrameSlot(call_span.start.0 + 1 + i as u16),
+                    });
+                }
+
+                let plan = Plan {
+                    args: Vec::new(),
+                    result: Vec::new(),
+                    frame: 0,
+                    xmm: None,
+                };
+                let (result_span, result_types) = if dest.is_some() {
+                    (self.alloc_call_slots(1), vec![SsaType::I64])
+                } else {
+                    (FrameSpan::new(FrameSlot(0), 0), Vec::new())
+                };
+                let call_op = SsaCallOp::CallC {
+                    extern_func_idx: u32::MAX,
+                    abi: SsaCallCAbi {
+                        sig_idx: u32::MAX,
+                        plan,
+                        fixed_args: None,
+                        sret_dst: None,
+                    },
+                    args: SsaCallArgs {
+                        frame_base: call_span.start,
+                        total_params: total as u16,
+                        stack_prefix_count: 0,
+                        param_types,
+                        live_suffix,
+                    },
+                    results: result_span,
+                    result_types,
+                };
+                let call_idx = self
+                    .builder
+                    .add_call(call_op)
+                    .map_err(|_| bad("SSA call_ops overflow"))?;
+                if let Some(idx) = *dest {
+                    let raw = self.builder.value(SsaType::I64);
+                    self.builder
+                        .append_inst(SsaInst::call_result(call_idx, raw))
+                        .map_err(|_| bad("failed to append Syscall"))?;
+                    let target_ty = self.local_ssa_types[idx as usize];
+                    let coerced = match target_ty {
+                        SsaType::I64 => raw,
+                        SsaType::I32 => self.emit_prim(P::I32WrapI64, &[raw], SsaType::I32)?,
+                        SsaType::Ptr { .. } => self.emit_prim(P::NativeIntToPtr, &[raw], native_ptr_type())?,
+                        _ => raw,
+                    };
+                    let slot = self.env.get_mut(idx as usize).ok_or(bad("syscall dest out of range"))?;
+                    *slot = coerced;
+                } else {
+                    self.builder
+                        .append_inst(SsaInst::call(call_idx))
+                        .map_err(|_| bad("failed to append Syscall"))?;
+                }
+                Ok(false)
+            }
             Op::Unreachable => {
                 self.builder
                     .set_terminator(SsaTerminator::TrapUnreachable)

@@ -971,3 +971,121 @@ fn native_simd_cmp_and_bitmask_compile_x64_and_arm64() {
         assert!(!obj.sections[0].bytes.is_empty());
     }
 }
+
+#[test]
+fn native_syscall_compiles_on_linux_and_rejects_non_linux() {
+    let mut m = Module::with_target_layout(TargetLayout::linux_x86_64());
+    // getpid(): syscall(39) -> i64
+    m.functions.push(Function {
+        params: vec![],
+        results: vec![Type::I64],
+        locals: vec![Type::I64],
+        body: vec![
+            Op::Syscall {
+                nr: Expr::Const { ty: Type::I64, val: ConstVal::I64(39) },
+                args: vec![],
+                dest: Some(0),
+            },
+            Op::Return { vals: vec![Expr::LocalGet(0)] },
+        ],
+    });
+    m.exports.push(Export { name: "sys_getpid".into(), kind: ExportKind::Function, index: 0 });
+    for lvl in [njvm::OptimizationLevel::O0, njvm::OptimizationLevel::O1, njvm::OptimizationLevel::O2] {
+        let obj = njvm::compile_with_optimization(X, &m, lvl).unwrap();
+        assert!(!obj.sections[0].bytes.is_empty());
+    }
+    m.target_layout = TargetLayout::linux_arm64();
+    let obj_arm = njvm::compile_with_optimization(A, &m, njvm::OptimizationLevel::O2).unwrap();
+    assert!(!obj_arm.sections[0].bytes.is_empty());
+
+    // Darwin & Windows must reject Op::Syscall
+    m.target_layout = TargetLayout::darwin_arm64();
+    assert!(njvm::compile_with_optimization(TargetSpec::darwin_arm64_aot(), &m, njvm::OptimizationLevel::O2).is_err());
+    m.target_layout = TargetLayout::windows_x86_64();
+    assert!(njvm::compile_with_optimization(TargetSpec::windows_x86_64_aot(), &m, njvm::OptimizationLevel::O2).is_err());
+}
+
+#[cfg(all(feature = "jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn jit_executes_njvm_tls_and_syscall_end_to_end() {
+    use jit_core::{dlsym::HostProcess, LoadedArtifact};
+
+    // 1. Syscall getpid()
+    let mut m_sys = Module::with_target_layout(TargetLayout::linux_x86_64());
+    m_sys.functions.push(Function {
+        params: vec![],
+        results: vec![Type::I64],
+        locals: vec![Type::I64],
+        body: vec![
+            Op::Syscall {
+                nr: Expr::Const { ty: Type::I64, val: ConstVal::I64(39) },
+                args: vec![],
+                dest: Some(0),
+            },
+            Op::Return { vals: vec![Expr::LocalGet(0)] },
+        ],
+    });
+    m_sys.exports.push(Export { name: "sys_getpid".into(), kind: ExportKind::Function, index: 0 });
+    let art_sys = njvm::compile_artifact(X, &m_sys, njvm::OptimizationLevel::O2, None).unwrap();
+    let loaded_sys = LoadedArtifact::load(&art_sys, &HostProcess::open().unwrap()).unwrap();
+    let addr_sys = loaded_sys.symbol_addr("sys_getpid").unwrap();
+    let f_getpid: extern "C" fn() -> i64 = unsafe { core::mem::transmute(addr_sys) };
+    assert_eq!(f_getpid(), std::process::id() as i64);
+
+    // 2. Multi-threaded TLS counter in NJVM IR
+    let mut m_tls = Module::with_target_layout(TargetLayout::linux_x86_64());
+    m_tls.extern_globals.push(ExternGlobal {
+        name: "__njvm_jit_e2e_tls_val".into(),
+        ty: Type::Ptr,
+        mutable: true,
+        size: 8,
+        align: 8,
+    });
+    m_tls.extern_tls_globals.push(0);
+    m_tls.functions.push(Function {
+        params: vec![Type::I64],
+        results: vec![Type::I64],
+        locals: vec![Type::I64],
+        body: vec![
+            Op::LocalSet {
+                idx: 1,
+                val: Expr::Binary {
+                    op: BinaryOp::Add,
+                    ty: Type::I64,
+                    lhs: Box::new(Expr::Load {
+                        ty: MemType::I64,
+                        ptr: Box::new(Expr::ExternGlobalAddr(0)),
+                        offset: 0,
+                        align: 8,
+                    }),
+                    rhs: Box::new(Expr::LocalGet(0)),
+                },
+            },
+            Op::Store {
+                ty: MemType::I64,
+                ptr: Expr::ExternGlobalAddr(0),
+                val: Expr::LocalGet(1),
+                offset: 0,
+                align: 8,
+            },
+            Op::Return { vals: vec![Expr::LocalGet(1)] },
+        ],
+    });
+    m_tls.exports.push(Export { name: "tls_add".into(), kind: ExportKind::Function, index: 0 });
+    let art_tls = njvm::compile_artifact(X, &m_tls, njvm::OptimizationLevel::O2, None).unwrap();
+    let loaded_tls = LoadedArtifact::load(&art_tls, &HostProcess::open().unwrap()).unwrap();
+    let addr_tls = loaded_tls.symbol_addr("tls_add").unwrap();
+
+    let handles: Vec<_> = (1i64..=3)
+        .map(|tid| {
+            std::thread::spawn(move || {
+                let f: extern "C" fn(i64) -> i64 = unsafe { core::mem::transmute(addr_tls) };
+                (f(tid * 100), f(5))
+            })
+        })
+        .collect();
+    for (i, h) in handles.into_iter().enumerate() {
+        let tid = (i + 1) as i64;
+        assert_eq!(h.join().unwrap(), (tid * 100, tid * 100 + 5));
+    }
+}

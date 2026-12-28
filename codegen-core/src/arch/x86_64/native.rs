@@ -799,6 +799,87 @@ impl<'a> X86_64Backend<'a> {
         Ok(())
     }
 
+    fn lower_native_syscall_x64(
+        &mut self,
+        args: &[(NativeCallCArg, MachineStorageType)],
+        result: Option<(MachineReg, MachineStorageType)>,
+        save_volatiles: bool,
+    ) -> Result<(), WasmError> {
+        // Linux x86_64 syscall ABI: nr in RAX, a0..a5 in RDI, RSI, RDX, R10, R8, R9;
+        // clobbers RCX, R11, RAX; returns i64 in RAX.
+        const SYSCALL_REGS: [X86Reg; 7] = [
+            X86Reg::RAX,
+            X86Reg::RDI,
+            X86Reg::RSI,
+            X86Reg::RDX,
+            X86Reg::R10,
+            X86Reg::R8,
+            X86Reg::R9,
+        ];
+        const VOLATILE_GP: [X86Reg; 7] = [
+            X86Reg::RSI,
+            X86Reg::RDI,
+            X86Reg::R8,
+            X86Reg::R9,
+            X86Reg::R10,
+            X86Reg::RCX,
+            X86Reg::R11,
+        ];
+        if args.is_empty() || args.len() > 7 {
+            return Err(WasmError::invalid("x86_64 NativeSyscall expects 1..=7 args"));
+        }
+        // Stage all args into a 64-byte stack area (safe against any register overlap & FrameOffset spills)
+        let save_gp_bytes: u32 = if save_volatiles { 64 } else { 0 };
+        let stage_bytes: u32 = 64;
+        let total = (save_gp_bytes + stage_bytes + 15) & !15;
+        let stage_base: i32 = save_gp_bytes as i32;
+        emit_sub_rsp(&mut self.core.text, total);
+        if save_volatiles {
+            for (i, &r) in VOLATILE_GP.iter().enumerate() {
+                enc::store_64(&mut self.core.text, X86Reg::RSP, (i * 8) as i32, r);
+            }
+        }
+        for (i, (arg, _)) in args.iter().enumerate() {
+            let slot_off = stage_base + (i as i32) * 8;
+            match arg {
+                NativeCallCArg::Value(MachineValue::Reg(r)) => {
+                    let src = self.map_gp_reg(*r)?;
+                    enc::store_64(&mut self.core.text, X86Reg::RSP, slot_off, src);
+                }
+                NativeCallCArg::Value(MachineValue::Imm64(imm)) => {
+                    enc::mov_ri_64(&mut self.core.text, X86Reg::RAX, *imm);
+                    enc::store_64(&mut self.core.text, X86Reg::RSP, slot_off, X86Reg::RAX);
+                }
+                NativeCallCArg::FrameOffset(off) => {
+                    enc::load_64(&mut self.core.text, X86Reg::RAX, X86Reg::RBP, *off as i32);
+                    enc::store_64(&mut self.core.text, X86Reg::RSP, slot_off, X86Reg::RAX);
+                }
+                NativeCallCArg::Value(MachineValue::ReservedReg(_)) => {
+                    return Err(WasmError::internal("reserved reg in x86_64 NativeSyscall"));
+                }
+            }
+        }
+        for i in 0..args.len() {
+            enc::load_64(&mut self.core.text, SYSCALL_REGS[i], X86Reg::RSP, stage_base + (i as i32) * 8);
+        }
+        // syscall (0F 05)
+        self.core.text.emit_u8(0x0F);
+        self.core.text.emit_u8(0x05);
+        if save_volatiles {
+            for (i, &r) in VOLATILE_GP.iter().enumerate() {
+                enc::load_64(&mut self.core.text, r, X86Reg::RSP, (i * 8) as i32);
+            }
+        }
+        emit_add_rsp(&mut self.core.text, total);
+        if let Some((dst_mreg, _)) = result {
+            let dst = self.map_gp_reg(dst_mreg)?;
+            if dst != X86Reg::RAX {
+                enc::mov_rr_64(&mut self.core.text, dst, X86Reg::RAX);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn lower_native_call_c_x64(
         &mut self,
         target: &NativeCallCTarget,
@@ -814,8 +895,11 @@ impl<'a> X86_64Backend<'a> {
             .ok_or_else(|| WasmError::internal("missing native_ctx in x86_64 NativeCallC"))?;
         let target_abi = self.core.compiled.target().abi;
 
+        if matches!(target, NativeCallCTarget::Syscall) {
+            return self.lower_native_syscall_x64(args, result, !ctx.meta.regalloc_handled_call_clobbers);
+        }
         let (param_abi_types, ret_abi_type): (Vec<AbiType>, AbiType) = match target {
-            NativeCallCTarget::LocalFunc(_) => (Vec::new(), AbiType::Void),
+            NativeCallCTarget::LocalFunc(_) | NativeCallCTarget::Syscall => (Vec::new(), AbiType::Void),
             NativeCallCTarget::ExternFunc(_) | NativeCallCTarget::Indirect(_) => {
                 let sig = ctx
                     .call_c_sigs
@@ -843,7 +927,7 @@ impl<'a> X86_64Backend<'a> {
             && sret_dst.is_none()
             && plan.xmm.is_none()
             && match target {
-                NativeCallCTarget::LocalFunc(_) | NativeCallCTarget::ExternFunc(_) => true,
+                NativeCallCTarget::LocalFunc(_) | NativeCallCTarget::ExternFunc(_) | NativeCallCTarget::Syscall => true,
                 NativeCallCTarget::Indirect(MachineValue::Reg(_)) => true,
                 NativeCallCTarget::Indirect(_) => false,
             }
@@ -948,6 +1032,7 @@ impl<'a> X86_64Backend<'a> {
                 NativeCallCTarget::Indirect(_) => {
                     enc::call_reg(&mut self.core.text, X86Reg::R11);
                 }
+                NativeCallCTarget::Syscall => unreachable!(),
             }
             if let Some((dst_mreg, dst_ty)) = result {
                 match dst_ty {
@@ -1200,6 +1285,7 @@ impl<'a> X86_64Backend<'a> {
                 enc::load_64(&mut self.core.text, X86Reg::R10, X86Reg::RSP, target_off as i32);
                 enc::call_reg(&mut self.core.text, X86Reg::R10);
             }
+            NativeCallCTarget::Syscall => unreachable!(),
         }
 
         if !hidden_sret {

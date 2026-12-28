@@ -164,9 +164,16 @@ impl LoadedArtifact {
         //    before publishing any executable code.
         let mut extern_addrs: BTreeMap<u32, usize> = BTreeMap::new();
         for ext in &obj.extern_symbols {
-            let addr = resolver
-                .resolve(ext)
-                .ok_or_else(|| format!("unresolved host symbol: {}", ext.name))?;
+            let addr = if ext.kind == codegen_core::ExternSymbolKind::TlsData {
+                match resolver.resolve(ext) {
+                    Some(a) => a,
+                    None => crate::tls::alloc_tpoff(&ext.name, 8, 8)? as usize,
+                }
+            } else {
+                resolver
+                    .resolve(ext)
+                    .ok_or_else(|| format!("unresolved host symbol: {}", ext.name))?
+            };
             if extern_addrs.insert(ext.id.0, addr).is_some() {
                 return Err(format!("duplicate extern symbol id: {}", ext.id.0));
             }

@@ -93,8 +93,16 @@ pub fn lower_native_ssa_module(
     // the stack. Real physical register assignment and selective spilling are then
     // performed by unified regalloc2 (Fastalloc at O0/O1, Ion at O2/O3).
     let mut virtual_backend = physical_backend;
+    // Functions calling `setjmp` cannot rely on transient stack-push volatile saving around
+    // calls (longjmp unwinds SP after subsequent calls clobber that transient area); route
+    // them through Fastalloc whole-function regalloc2 even at O0 so live values stay in
+    // frame spill slots or callee-saved registers.
+    let has_setjmp = native_ssa
+        .extern_funcs
+        .iter()
+        .any(|name| matches!(name.as_str(), "setjmp" | "_setjmp" | "sigsetjmp" | "__sigsetjmp"));
     let use_virtual_regalloc =
-        physical_backend.gp_unit_bytes == 8 && level != crate::OptimizationLevel::O0;
+        physical_backend.gp_unit_bytes == 8 && (level != crate::OptimizationLevel::O0 || has_setjmp);
     if use_virtual_regalloc {
         // Reserve 128 virtual GP regs and 64 virtual FP regs (well within u8/u16 limits).
         virtual_backend.gp_volatile_dynamic = 120;

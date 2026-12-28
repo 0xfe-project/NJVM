@@ -159,7 +159,12 @@ impl<'a> ObjectLinker<'a> {
         }
         let site = add(self.text.as_ptr() as usize, at)?;
         let dest = match relocation.kind {
-            X64GotPcRel32 | Arm64GotAdrpPage21 | Arm64GotLdPageOff12 => self.slot(target)?,
+            X64GotPcRel32
+            | X64GotTpOff32
+            | Arm64GotAdrpPage21
+            | Arm64GotLdPageOff12
+            | Arm64TlsIeAdrpPage21
+            | Arm64TlsIeLdPageOff12 => self.slot(target)?,
             _ => target,
         };
         let value = dest as i128 + relocation.addend as i128;
@@ -170,10 +175,12 @@ impl<'a> ObjectLinker<'a> {
                     .patch_u64(at, u64::try_from(value).map_err(|_| invalid)?);
                 return Ok(());
             }
-            X64GotTpOff32 | X64TpOff32 => {
-                return Err(invalid);
+            X64TpOff32 => {
+                let tpoff = i32::try_from(target as isize as i128 + relocation.addend as i128)
+                    .map_err(|_| invalid)?;
+                tpoff as u32
             }
-            X64CallRel32 | X64PcRel32 | X64GotPcRel32 => {
+            X64CallRel32 | X64PcRel32 | X64GotPcRel32 | X64GotTpOff32 => {
                 let rel = match i32::try_from(delta) {
                     Ok(v) => v,
                     Err(_) if relocation.kind == X64CallRel32 => {
@@ -213,7 +220,7 @@ impl<'a> ObjectLinker<'a> {
                         })?;
                         (inst & !0x03ff_ffff) | (words as u32 & 0x03ff_ffff)
                     }
-                    Arm64AdrpPage21 | Arm64GotAdrpPage21 => {
+                    Arm64AdrpPage21 | Arm64GotAdrpPage21 | Arm64TlsIeAdrpPage21 => {
                         let pages = (value >> 12) - (site as i128 >> 12);
                         if !(-(1 << 20)..(1 << 20)).contains(&pages) {
                             return Err(invalid);
@@ -221,10 +228,13 @@ impl<'a> ObjectLinker<'a> {
                         let imm = pages as u32;
                         (inst & !0x60ff_ffe0) | ((imm & 3) << 29) | (((imm >> 2) & 0x7ffff) << 5)
                     }
-                    Arm64AddPageOff12 | Arm64GotLdPageOff12 | Arm64LdStPageOff12 { .. } => {
+                    Arm64AddPageOff12
+                    | Arm64GotLdPageOff12
+                    | Arm64TlsIeLdPageOff12
+                    | Arm64LdStPageOff12 { .. } => {
                         let shift = match kind {
                             Arm64LdStPageOff12 { shift } => shift,
-                            Arm64GotLdPageOff12 => 3,
+                            Arm64GotLdPageOff12 | Arm64TlsIeLdPageOff12 => 3,
                             _ => 0,
                         };
                         if shift > 4 || address & ((1 << shift) - 1) != 0 {

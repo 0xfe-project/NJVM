@@ -536,6 +536,56 @@ impl<'a> Arm64Backend<'a> {
         Ok(())
     }
 
+    fn lower_native_syscall_arm64(
+        &mut self,
+        args: &[(NativeCallCArg, MachineStorageType)],
+        result: Option<(MachineReg, MachineStorageType)>,
+    ) -> Result<(), WasmError> {
+        // Linux AArch64 syscall ABI: nr in X8, a0..a5 in X0..X5; svc #0; returns i64 in X0.
+        const SYSCALL_REGS: [u8; 7] = [8, 0, 1, 2, 3, 4, 5];
+        if args.is_empty() || args.len() > 7 {
+            return Err(WasmError::invalid("arm64 NativeSyscall expects 1..=7 args"));
+        }
+        let sp = abi::stack_reg();
+        let fp = Arm64Reg::from_raw(29);
+        // Allocate 64 bytes on SP to stage args safely
+        self.core.text.emit_u32(enc::sub_imm_64(sp, sp, 64));
+        for (i, (arg, _)) in args.iter().enumerate() {
+            let slot_off = (i as u32) * 8;
+            match arg {
+                NativeCallCArg::Value(MachineValue::Reg(r)) => {
+                    let src = self.map_gp_reg(*r)?;
+                    emit_mem_gp(&mut self.core.text, false, src, sp, slot_off, 8);
+                }
+                NativeCallCArg::Value(MachineValue::Imm64(imm)) => {
+                    self.materialize_u64(SCRATCH_DATA, *imm);
+                    emit_mem_gp(&mut self.core.text, false, SCRATCH_DATA, sp, slot_off, 8);
+                }
+                NativeCallCArg::FrameOffset(off) => {
+                    emit_mem_gp(&mut self.core.text, true, SCRATCH_DATA, fp, *off, 8);
+                    emit_mem_gp(&mut self.core.text, false, SCRATCH_DATA, sp, slot_off, 8);
+                }
+                NativeCallCArg::Value(MachineValue::ReservedReg(_)) => {
+                    return Err(WasmError::internal("reserved reg in arm64 NativeSyscall"));
+                }
+            }
+        }
+        for i in 0..args.len() {
+            emit_mem_gp(&mut self.core.text, true, Arm64Reg::from_raw(SYSCALL_REGS[i]), sp, (i as u32) * 8, 8);
+        }
+        // svc #0 (0xD400_0001)
+        self.core.text.emit_u32(0xD400_0001);
+        self.core.text.emit_u32(enc::add_imm_64(sp, sp, 64));
+        if let Some((dst_mreg, _)) = result {
+            let dst = self.map_gp_reg(dst_mreg)?;
+            let x0 = Arm64Reg::from_raw(0);
+            if dst != x0 {
+                self.core.text.emit_u32(enc::mov_reg_64(dst, x0));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn lower_native_call_c_arm64(
         &mut self,
         target: &NativeCallCTarget,
@@ -551,8 +601,11 @@ impl<'a> Arm64Backend<'a> {
             .ok_or_else(|| WasmError::internal("missing native_ctx in arm64 NativeCallC"))?;
         let sp = abi::stack_reg();
 
+        if matches!(target, NativeCallCTarget::Syscall) {
+            return self.lower_native_syscall_arm64(args, result);
+        }
         let (param_abi_types, ret_abi_type): (Vec<AbiType>, AbiType) = match target {
-            NativeCallCTarget::LocalFunc(_) => (Vec::new(), AbiType::Void),
+            NativeCallCTarget::LocalFunc(_) | NativeCallCTarget::Syscall => (Vec::new(), AbiType::Void),
             NativeCallCTarget::ExternFunc(_) | NativeCallCTarget::Indirect(_) => {
                 let sig = ctx
                     .call_c_sigs
@@ -731,6 +784,7 @@ impl<'a> Arm64Backend<'a> {
                 emit_mem_gp(&mut self.core.text, true, SCRATCH_DATA, sp, target_off, 8);
                 self.core.text.emit_u32(enc::blr(SCRATCH_DATA));
             }
+            NativeCallCTarget::Syscall => unreachable!(),
         }
 
         if !hidden_sret {

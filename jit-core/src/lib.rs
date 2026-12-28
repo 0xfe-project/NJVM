@@ -15,6 +15,7 @@ pub mod loader;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub mod guard_pages;
 pub mod os;
+pub mod tls;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub mod trap_signal;
 pub use error::JitError;
