@@ -165,7 +165,7 @@ Each entry in `FUNC_BODIES` begins with a compact function header:
 - `0x11F MemorySize`
 - `0x120 MemoryGrow` (`delta_id`)
 - `0x121 Atomic` (`op, width, offset, ptr_opt, val_opt, replacement_opt, dest_opt`)
-- `0x122 Syscall` (`nr_id, dest_opt, arg_count, arg_ids...`)
+- `0x122` (reserved — raw syscalls are disallowed to keep `.nir` strictly cross-platform)
 - `0x123 Const` (`ty, const_tag, val_words...`)
 - `0x124 Drop` (`val_id`)
 

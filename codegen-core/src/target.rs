@@ -69,8 +69,6 @@ pub struct TargetSpec {
     pub reserve_x18: bool,
     /// Force variadic args onto stack: true on Apple Darwin / iOS, false on Linux.
     pub variadic_on_stack: bool,
-    /// Allow raw Op::Syscall: true only on Linux Native64; false on Apple / Wasm.
-    pub allow_raw_syscall: bool,
     /// Allow omitting linear memory bounds checks via SIGSEGV guard pages.
     /// Must be false for all AOT targets, all Apple Darwin/iOS targets, and all Native64 targets.
     pub use_guard_pages: bool,
@@ -87,7 +85,6 @@ impl TargetSpec {
             symbol_prefix: SymbolPrefix::None,
             reserve_x18: false,
             variadic_on_stack: false,
-            allow_raw_syscall: true,
             use_guard_pages: false,
         }
     }
@@ -102,7 +99,6 @@ impl TargetSpec {
             symbol_prefix: SymbolPrefix::None,
             reserve_x18: false,
             variadic_on_stack: false,
-            allow_raw_syscall: true,
             use_guard_pages: false,
         }
     }
@@ -117,7 +113,6 @@ impl TargetSpec {
             symbol_prefix: SymbolPrefix::Underscore,
             reserve_x18: false,
             variadic_on_stack: false,
-            allow_raw_syscall: false,
             use_guard_pages: false,
         }
     }
@@ -132,7 +127,6 @@ impl TargetSpec {
             symbol_prefix: SymbolPrefix::None,
             reserve_x18: false,
             variadic_on_stack: false,
-            allow_raw_syscall: false,
             use_guard_pages: false,
         }
     }
@@ -147,7 +141,6 @@ impl TargetSpec {
             symbol_prefix: SymbolPrefix::None,
             reserve_x18: true,
             variadic_on_stack: false,
-            allow_raw_syscall: false,
             use_guard_pages: false,
         }
     }
@@ -162,7 +155,6 @@ impl TargetSpec {
             symbol_prefix: SymbolPrefix::Underscore,
             reserve_x18: true,
             variadic_on_stack: true,
-            allow_raw_syscall: false,
             use_guard_pages: false,
         }
     }
@@ -177,7 +169,6 @@ impl TargetSpec {
             symbol_prefix: SymbolPrefix::Underscore,
             reserve_x18: true,
             variadic_on_stack: true,
-            allow_raw_syscall: false,
             use_guard_pages: false,
         }
     }
@@ -195,7 +186,6 @@ impl TargetSpec {
             symbol_prefix: SymbolPrefix::None,
             reserve_x18: false,
             variadic_on_stack: false,
-            allow_raw_syscall: false,
             use_guard_pages: false,
         }
     }
@@ -227,7 +217,6 @@ impl TargetSpec {
             symbol_prefix: if is_apple { SymbolPrefix::Underscore } else { SymbolPrefix::None },
             reserve_x18: is_apple || is_windows,
             variadic_on_stack: is_apple,
-            allow_raw_syscall: false,
             use_guard_pages: false,
         }
     }

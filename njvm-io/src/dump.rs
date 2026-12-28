@@ -536,13 +536,6 @@ impl Printer {
                 }
                 self.exprs(&es);
             }
-            Op::Syscall { nr, args, dest } => {
-                let d = dest.map(|l| format!(" -> local {l}")).unwrap_or_default();
-                self.line(format_args!("syscall{d}"));
-                let mut es: Vec<&Expr> = vec![nr];
-                es.extend(args.iter());
-                self.exprs(&es);
-            }
             Op::Nop => self.line(format_args!("nop")),
         }
     }

@@ -898,15 +898,6 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             push_opt_u32(&mut p, *dest);
             OP_ATOMIC
         }
-        Op::Syscall { nr, args, dest } => {
-            p.push(exprs.emit_expr(nr));
-            push_opt_u32(&mut p, *dest);
-            p.push(args.len() as u32);
-            for a in args {
-                p.push(exprs.emit_expr(a));
-            }
-            OP_SYSCALL
-        }
         Op::Const { ty, val } => {
             p.push(encode_type(*ty));
             push_const_val(&mut p, *val);

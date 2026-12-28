@@ -625,12 +625,6 @@ pub(crate) fn op(o: &mut Op) -> bool {
                 changed |= expr(r)
             }
         }
-        Op::Syscall { nr, args, .. } => {
-            changed |= expr(nr);
-            for a in args.iter_mut() {
-                changed |= expr(a);
-            }
-        }
         Op::Label { .. }
         | Op::Jmp { .. }
         | Op::Unreachable

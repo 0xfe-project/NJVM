@@ -1313,18 +1313,6 @@ fn decode_one_op(r: &mut WordReader<'_>, exprs: &mut [Option<Expr>]) -> Result<O
                 dest,
             }
         }
-        OP_SYSCALL => {
-            let nr_id = pr.read_u32()?;
-            let dest = pr.read_opt_u32()?;
-            let ac = pr.read_u32()? as usize;
-            let nr = take_expr(exprs, nr_id)?;
-            let mut args = Vec::with_capacity(ac);
-            for _ in 0..ac {
-                let id = pr.read_u32()?;
-                args.push(take_expr(exprs, id)?);
-            }
-            Op::Syscall { nr, args, dest }
-        }
         OP_CONST => {
             let ty = read_type(&mut pr)?;
             let val = read_const_val(&mut pr)?;

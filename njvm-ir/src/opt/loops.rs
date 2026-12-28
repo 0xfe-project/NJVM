@@ -164,10 +164,6 @@ fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
                 f(x);
             }
         }
-        Op::Syscall { nr, args, .. } => {
-            f(nr);
-            args.iter().for_each(|a| f(a));
-        }
         Op::Drop { val } => f(val),
         Op::Label { .. }
         | Op::Jmp { .. }
@@ -191,7 +187,7 @@ fn writes_of(o: &Op, out: &mut Vec<u32>) {
                 out.push(*i);
             }
         }
-        Op::Atomic { dest, .. } | Op::Syscall { dest, .. } => {
+        Op::Atomic { dest, .. } => {
             if let Some(i) = dest {
                 out.push(*i);
             }

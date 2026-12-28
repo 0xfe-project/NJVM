@@ -207,7 +207,6 @@ pub(crate) fn clobbers_memory(o: &Op) -> bool {
             | Op::Longjmp { .. }
             | Op::Await { .. }
             | Op::Throw { .. }
-            | Op::Syscall { .. }
     )
 }
 
@@ -504,7 +503,6 @@ fn run_body(ops: &mut Vec<Op>, types: &[Type], env: &mut Env, memo: &mut Memo, c
                     Op::CallC { ret_local: Some(d), .. }
                     | Op::CallCIndirect { ret_local: Some(d), .. }
                     | Op::Atomic { dest: Some(d), .. }
-                    | Op::Syscall { dest: Some(d), .. }
                     | Op::Setjmp { dest: d, .. } => {
                         let d = *d;
                         memo.forget_local(d);

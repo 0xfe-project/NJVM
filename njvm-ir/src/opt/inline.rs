@@ -176,7 +176,7 @@ fn shift(o: &mut Op, base: u32) {
                 *i += base;
             }
         }
-        Op::Atomic { dest, .. } | Op::Syscall { dest, .. } => {
+        Op::Atomic { dest, .. } => {
             if let Some(i) = dest {
                 *i += base;
             }

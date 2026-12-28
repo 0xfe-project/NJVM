@@ -52,7 +52,7 @@ fn collect_func_imports(bytes: &[u8]) -> alloc::vec::Vec<(alloc::string::String,
     out
 }
 
-// ─── 1. Wasm32 target validation: reject 64-bit native pointer modules & Op::Syscall ───
+// ─── 1. Wasm32 target validation: reject 64-bit native pointer modules ───
 
 #[test]
 fn reject_64bit_native_pointer_modules() {
@@ -75,54 +75,6 @@ fn reject_64bit_native_pointer_modules() {
         let enc_err = encode(&m).expect_err("encode must reject native64");
         assert_eq!(enc_err, EncodeError::Wasm32TargetRequired);
     }
-}
-
-#[test]
-fn reject_syscall_on_wasm32() {
-    let mut mb = ModuleBuilder::new();
-    let mut fb = FunctionBuilder::new(vec![], vec![], vec![]);
-    let entry = fb.next_label();
-    fb.label(entry, vec![]);
-    fb.push_op(Op::Syscall {
-        nr: Expr::Const {
-            ty: Type::I64,
-            val: ConstVal::I64(60),
-        },
-        args: vec![Expr::Const {
-            ty: Type::I64,
-            val: ConstVal::I64(0),
-        }],
-        dest: None,
-    });
-    fb.push_op(Op::Return { vals: vec![] });
-    mb.add_function(fb.build());
-    let m = mb.build();
-
-    let err = verify_wasm32_module(&m).expect_err("verify_wasm32_module must reject Op::Syscall");
-    assert_eq!(
-        err.kind,
-        VerifyErrorKind::DisallowedSyscall {
-            target: TargetKind::Wasm32
-        }
-    );
-
-    let emit_err = emit(&m).expect_err("emit must reject Op::Syscall");
-    assert!(
-        emit_err.contains("DisallowedSyscall"),
-        "unexpected emit error: {emit_err}"
-    );
-
-    let enc_err = encode(&m).expect_err("encode must reject Op::Syscall");
-    assert_eq!(
-        enc_err,
-        EncodeError::Body {
-            index: 0,
-            error: crate::erase::EraseError {
-                at: Some(1),
-                kind: EraseErrorKind::Unsupported { op: "Syscall" },
-            },
-        }
-    );
 }
 
 // ─── 2. CallC / CallCIndirect lowering to Wasm named imports ───

@@ -178,7 +178,6 @@ fn cross_compile_darwin_arm64_preserves_apple_invariants_and_never_uses_x18() {
     assert!(spec.reserve_x18);
     assert!(spec.variadic_on_stack);
     assert_eq!(spec.symbol_prefix, SymbolPrefix::Underscore);
-    assert!(!spec.allow_raw_syscall);
     assert!(!spec.use_guard_pages);
 
     let (module, abi) = sample_two_func_module(spec);

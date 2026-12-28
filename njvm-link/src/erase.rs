@@ -2397,7 +2397,6 @@ impl Cx<'_, '_> {
             } => self.simd_store_lane(s, *width_bits, *lane, ptr, vec, *offset, *align)?,
             Op::CallC { .. } => return Err(EraseErrorKind::Unsupported { op: "CallC" }),
             Op::CallCIndirect { .. } => return Err(EraseErrorKind::Unsupported { op: "CallCIndirect" }),
-            Op::Syscall { .. } => return Err(EraseErrorKind::Unsupported { op: "Syscall" }),
             Op::Const { .. } => return Err(EraseErrorKind::Unsupported { op: "Const" }),
             Op::Block { .. } => return Err(EraseErrorKind::Unsupported { op: "Block" }),
             Op::Loop { .. } => return Err(EraseErrorKind::Unsupported { op: "Loop" }),

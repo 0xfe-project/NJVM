@@ -107,11 +107,6 @@ pub enum Op {
         replacement: Option<Expr>,
         dest: Option<u32>,
     },
-    Syscall {
-        nr: Expr,
-        args: Vec<Expr>,
-        dest: Option<u32>,
-    },
     Const { ty: Type, val: ConstVal },
     Drop { val: Expr },
     Nop,

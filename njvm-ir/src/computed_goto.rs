@@ -533,10 +533,6 @@ macro_rules! op_exprs {
                     $f(dst);
                 }
             }
-            Op::Syscall { nr, args, .. } => {
-                $f(nr);
-                args.$iter().for_each(|e| $f(e));
-            }
             Op::Throw { args, .. } => args.$iter().for_each(|e| $f(e)),
             Op::Setjmp { buf, .. } => $f(buf),
             Op::Longjmp { buf, val } => {

@@ -148,14 +148,6 @@ pub enum VerifyErrorKind {
     InvalidTargetLayout {
         reason: &'static str,
     },
-    /// `Op::Syscall` is only legal on Linux targets.
-    DisallowedSyscall {
-        target: TargetKind,
-    },
-    /// `Op::Syscall` received more than 6 arguments.
-    SyscallArgCount {
-        got: usize,
-    },
     ExternFuncOutOfRange {
         idx: u32,
         count: u32,
@@ -1398,29 +1390,6 @@ impl FnCx<'_, '_> {
                         }
                     } else if is_wide_int(t, layout) != is_wide_int(want_ty, layout) {
                         return Err(VerifyErrorKind::AtomicWidth { width: *width });
-                    }
-                }
-            }
-            Op::Syscall { nr, args, dest } => {
-                if !layout.allows_raw_syscall() {
-                    return Err(VerifyErrorKind::DisallowedSyscall {
-                        target: layout.target,
-                    });
-                }
-                if args.len() > 6 {
-                    return Err(VerifyErrorKind::SyscallArgCount { got: args.len() });
-                }
-                self.expect(nr, &[Type::I64])?;
-                for a in args {
-                    self.expect(a, &[Type::I64, Type::U64, Type::Ptr])?;
-                }
-                if let Some(d) = dest {
-                    let t = self.local(*d)?;
-                    if t != Type::I64 {
-                        return Err(VerifyErrorKind::TypeMismatch {
-                            expected: vec![Type::I64],
-                            got: t,
-                        });
                     }
                 }
             }

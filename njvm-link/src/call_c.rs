@@ -146,7 +146,6 @@ fn op_has_call_c(op: &Op) -> bool {
                 || val.as_ref().is_some_and(expr_has_call_c)
                 || replacement.as_ref().is_some_and(expr_has_call_c)
         }
-        Op::Syscall { nr, args, .. } => expr_has_call_c(nr) || args.iter().any(expr_has_call_c),
         Op::Label { .. }
         | Op::Jmp { .. }
         | Op::Unreachable
@@ -1018,18 +1017,6 @@ impl<'a> FnLowerer<'a> {
                     ptr,
                     val,
                     replacement,
-                    dest,
-                });
-            }
-            Op::Syscall { nr, args, dest } => {
-                let nr = self.lower_expr(nr, out)?;
-                let mut new_args = Vec::with_capacity(args.len());
-                for a in args {
-                    new_args.push(self.lower_expr(a, out)?);
-                }
-                out.push(Op::Syscall {
-                    nr,
-                    args: new_args,
                     dest,
                 });
             }

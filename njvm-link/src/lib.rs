@@ -43,7 +43,7 @@ pub use stackify::{max_depth, stackify, Node, StackifyError};
 /// module may legitimately carry `LabelAddr`/`GotoIndirect`, which it rejects by
 /// design, and those are exactly what `computed_goto` removes.
 /// Verify that `module` targets Wasm32 (rejecting 64-bit native pointer modules
-/// and `Op::Syscall`, in addition to running the full NJVM v2 IR verifier).
+/// in addition to running the full NJVM v2 IR verifier).
 pub fn verify_wasm32_module(module: &Module) -> Result<(), VerifyError> {
     if !module.target_layout.is_wasm32() || module.target_layout.ptr_bytes != 4 {
         return Err(VerifyError {

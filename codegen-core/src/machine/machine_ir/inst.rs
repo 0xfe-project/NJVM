@@ -782,8 +782,6 @@ pub enum NativeCallCTarget {
     LocalFunc(crate::machine::machine_ir::MachineFuncId),
     ExternFunc(u32),
     Indirect(MachineValue),
-    /// Linux raw kernel syscall: args[0] = nr, args[1..=6] = a0..a5, returns i64 (RAX / X0).
-    Syscall,
 }
 
 /// Argument source for `MachineInstKind::NativeCallC`.

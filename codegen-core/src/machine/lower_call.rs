@@ -380,7 +380,6 @@ impl<'a> BlockLowerContext<'a> {
     ) -> Result<(), WasmError> {
         let mut dead = collections::Vec::new();
         let target = match (extern_func_idx, callee_ptr) {
-            (Some(u32::MAX), None) => crate::machine::machine_ir::NativeCallCTarget::Syscall,
             (Some(idx), None) => crate::machine::machine_ir::NativeCallCTarget::ExternFunc(idx),
             (None, Some(loc)) => match loc {
                 SsaCallOperandLoc::Live { value, .. } => {

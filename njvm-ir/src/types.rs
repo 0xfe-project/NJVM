@@ -133,9 +133,6 @@ impl TargetLayout {
         !self.is_wasm32()
     }
 
-    pub const fn allows_raw_syscall(&self) -> bool {
-        matches!(self.target, TargetKind::LinuxX86_64 | TargetKind::LinuxArm64)
-    }
 }
 
 impl Default for TargetLayout {

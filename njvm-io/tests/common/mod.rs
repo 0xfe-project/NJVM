@@ -270,7 +270,7 @@ pub fn showcase() -> Module {
 }
 
 /// NJVM v2 native64 fixture exercising TargetLayout, 64-bit Ptr, V128/SIMD128,
-/// ExternGlobal, CallC (with AbiStructLayout + variadic fixed_args), and Op::Syscall.
+/// ExternGlobal, and CallC (with AbiStructLayout + variadic fixed_args).
 pub fn native64_v2() -> Module {
     let mut mb = ModuleBuilder::with_target_layout(TargetLayout::linux_x86_64());
     let pair = mb.add_abi_struct(AbiStructLayout {
@@ -350,14 +350,6 @@ pub fn native64_v2() -> Module {
                         },
                     ],
                 },
-            },
-            Op::Syscall {
-                nr: Expr::Const {
-                    ty: Type::I64,
-                    val: ConstVal::I64(39),
-                },
-                args: vec![],
-                dest: Some(2),
             },
             Op::Return {
                 vals: vec![Expr::LocalGet(2)],

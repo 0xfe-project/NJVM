@@ -147,7 +147,7 @@ pub const OP_DATA_DROP: u16 = 0x011E;
 pub const OP_MEMORY_SIZE: u16 = 0x011F;
 pub const OP_MEMORY_GROW: u16 = 0x0120;
 pub const OP_ATOMIC: u16 = 0x0121;
-pub const OP_SYSCALL: u16 = 0x0122;
+// 0x0122 reserved (removed non-portable Op::Syscall)
 pub const OP_CONST: u16 = 0x0123;
 pub const OP_DROP: u16 = 0x0124;
 

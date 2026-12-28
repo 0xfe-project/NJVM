@@ -114,7 +114,7 @@ fn op_writes_any(op: &Op, out: &mut Vec<u32>) {
                 out.push(*i);
             }
         }
-        Op::Atomic { dest, .. } | Op::Syscall { dest, .. } => {
+        Op::Atomic { dest, .. } => {
             if let Some(i) = dest {
                 out.push(*i);
             }
