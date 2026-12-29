@@ -86,6 +86,29 @@ mod imp {
         Ok(slab_base_tpoff().wrapping_add(rel as isize))
     }
 
+    /// Allocate a fresh anonymous thread-local block (e.g. a module's .tdata/.tbss section)
+    /// and return its signed TP-relative offset (`tpoff`).
+    pub fn alloc_tls_block(size: usize, align: usize) -> Result<isize, String> {
+        let mut guard = REGISTRY
+            .lock()
+            .map_err(|_| "JIT TLS registry poisoned".to_string())?;
+        let reg = guard.get_or_insert_with(|| Registry {
+            next_offset: 0,
+            slots: BTreeMap::new(),
+        });
+        let a = align.max(8).next_power_of_two();
+        let sz = size.max(8);
+        let aligned = (reg.next_offset + a - 1) & !(a - 1);
+        if aligned + sz > SLAB_BYTES {
+            return Err(format!(
+                "JIT TLS slab exhausted allocating {} byte TLS block (cap={} bytes)",
+                sz, SLAB_BYTES
+            ));
+        }
+        reg.next_offset = aligned + sz;
+        Ok(slab_base_tpoff().wrapping_add(aligned as isize))
+    }
+
     /// Return the current thread's address for a previously allocated JIT TLS slot.
     pub fn current_thread_slot_ptr(tpoff: isize) -> *mut u8 {
         (thread_pointer() as isize).wrapping_add(tpoff) as *mut u8
@@ -104,12 +127,16 @@ mod imp {
         Err("JIT Initial-Exec TLS is only supported on Linux x86_64/AArch64".to_string())
     }
 
+    pub fn alloc_tls_block(_size: usize, _align: usize) -> Result<isize, String> {
+        Err("JIT Initial-Exec TLS is only supported on Linux x86_64/AArch64".to_string())
+    }
+
     pub fn current_thread_slot_ptr(_tpoff: isize) -> *mut u8 {
         core::ptr::null_mut()
     }
 }
 
-pub use imp::{alloc_tpoff, current_thread_slot_ptr};
+pub use imp::{alloc_tls_block, alloc_tpoff, current_thread_slot_ptr};
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {

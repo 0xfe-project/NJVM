@@ -227,11 +227,18 @@ fn merge_strong_overrides_weak_and_disambiguates_local_data() {
     assert_eq!(merged.functions[1], make_const_fn(77));
     assert!(merged.weak_exports.is_empty());
 
-    // Local data symbols disambiguated and module B data rebased to 16-byte boundary
+    // Unreferenced local data symbols are stripped under GC; MY_VTABLE is kept and rebased
     let names: Vec<&str> = merged.data_symbols.iter().map(|s| s.name.as_str()).collect();
-    assert!(names.contains(&"__njvm_m0___const_0"));
-    assert!(names.contains(&"__njvm_m1___const_0"));
+    assert!(!names.contains(&"__njvm_m0___const_0"));
+    assert!(!names.contains(&"__njvm_m1___const_0"));
     let vt = merged.data_symbols.iter().find(|s| s.name == "MY_VTABLE").unwrap();
+
+    // Without GC, both local data symbols are preserved and disambiguated
+    let out_nogc = merge_nir_bytes(&[&ba, &bb], &MergeOptions::default()).expect("merge no-gc");
+    let merged_nogc = read_module(&out_nogc.bytes).expect("verify no-gc");
+    let nogc_names: Vec<&str> = merged_nogc.data_symbols.iter().map(|s| s.name.as_str()).collect();
+    assert!(nogc_names.contains(&"__njvm_m0___const_0"));
+    assert!(nogc_names.contains(&"__njvm_m1___const_0"));
     assert_eq!(vt.offset, 16 + 8);
     assert_eq!(merged.data_relocs.len(), 1);
     assert_eq!(merged.data_relocs[0].offset, 16 + 8);

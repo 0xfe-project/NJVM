@@ -833,6 +833,7 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         .map(|p| vec![false; p.func_slices.len()])
         .collect();
     let mut live_order: Vec<(usize, u32)> = Vec::new();
+    let mut live_data_filter: Option<HashSet<(usize, usize)>> = None;
 
     if let Some(roots) = &options.gc_roots {
         let mut queue: VecDeque<(usize, u32)> = VecDeque::new();
@@ -885,11 +886,14 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             }
         }
 
-        // Index local data symbols per module by name and bind_name for O(1) lookup during BFS
+        // Index strictly local data symbols per module by name and bind_name for O(1) lookup during BFS
         let mut local_data_lookup: Vec<HashMap<&str, usize>> = Vec::with_capacity(parsed.len());
         for p in &parsed {
             let mut map = HashMap::new();
             for (si, sym) in p.meta.data_symbols.iter().enumerate() {
+                if !sym.is_local {
+                    continue;
+                }
                 map.insert(sym.name.as_str(), si);
                 if let Some(bn) = &sym.bind_name {
                     map.insert(bn.as_str(), si);
@@ -1019,6 +1023,7 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
                 }
             }
         }
+        live_data_filter = Some(live_data_syms);
     } else {
         // No GC: keep every non-losing function in module order
         for (m, p) in parsed.iter().enumerate() {
@@ -1299,15 +1304,24 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         }
     }
 
-    // Rebase data_symbols (keeping winning non-local + all local with disambiguated names)
+    // Rebase data_symbols (keeping live winning non-local + live local with disambiguated names)
     for (m, p) in parsed.iter().enumerate() {
+        let mut live_data_ranges: Vec<(u64, u64)> = Vec::new();
         for (si, sym) in p.meta.data_symbols.iter().enumerate() {
+            if let Some(ref live_set) = live_data_filter {
+                if !live_set.contains(&(m, si)) {
+                    continue;
+                }
+            }
             if !sym.is_local {
                 if let Some(&(wm, wsi, _)) = data_winners.get(&sym.name) {
                     if (wm, wsi) != (m, si) {
                         continue;
                     }
                 }
+            }
+            if !sym.is_bss && !sym.is_tls && sym.size > 0 {
+                live_data_ranges.push((sym.offset, sym.offset.saturating_add(sym.size)));
             }
             let base = match (sym.is_tls, sym.is_bss) {
                 (false, false) => data_bases[m],
@@ -1346,8 +1360,16 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             });
         }
 
-        // Rebase data_relocs
+        live_data_ranges.sort_unstable_by_key(|r| r.0);
+        // Rebase data_relocs (skip relocations belonging to GC-stripped data objects)
         for rel in &p.meta.data_relocs {
+            if live_data_filter.is_some() {
+                let idx = live_data_ranges.partition_point(|r| r.0 <= rel.offset);
+                let in_live = idx > 0 && rel.offset < live_data_ranges[idx - 1].1;
+                if !in_live {
+                    continue;
+                }
+            }
             let target = match &rel.target {
                 DataRelocTarget::DataOffset(off) => DataRelocTarget::DataOffset(off + data_bases[m]),
                 DataRelocTarget::BssOffset(off) => DataRelocTarget::BssOffset(off + bss_bases[m]),
@@ -1364,7 +1386,7 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
                         if nf != NONE_U32 {
                             DataRelocTarget::LocalFunc(nf)
                         } else {
-                            DataRelocTarget::ExternSymbol(name.clone())
+                            continue;
                         }
                     } else if let Some(renamed) = p.local_data_renames.get(name) {
                         DataRelocTarget::ExternSymbol(renamed.clone())

@@ -179,10 +179,11 @@ impl LoadedArtifact {
             }
         }
 
-        // 2. Partition sections into Text, Rodata, and Data/Bss and compute layouts.
+        // 2. Partition sections into Text, Rodata, Data/Bss, and TLS (TlsData/TlsBss).
         let mut text_sections = Vec::new();
         let mut ro_sections = Vec::new();
         let mut rw_sections = Vec::new();
+        let mut tls_sections = Vec::new();
         for s in &obj.sections {
             if !s.align.is_power_of_two() {
                 return Err(format!(
@@ -193,12 +194,19 @@ impl LoadedArtifact {
             match s.kind {
                 SectionKind::Text => text_sections.push(s),
                 SectionKind::Rodata => ro_sections.push(s),
-                SectionKind::Data | SectionKind::TlsData => rw_sections.push(s),
-                SectionKind::Bss | SectionKind::TlsBss => {
+                SectionKind::Data => rw_sections.push(s),
+                SectionKind::Bss => {
                     if !s.bytes.is_empty() {
                         return Err(format!("initialized BSS section: {}", s.name));
                     }
                     rw_sections.push(s);
+                }
+                SectionKind::TlsData => tls_sections.push(s),
+                SectionKind::TlsBss => {
+                    if !s.bytes.is_empty() {
+                        return Err(format!("initialized TBSS section: {}", s.name));
+                    }
+                    tls_sections.push(s);
                 }
             }
         }
@@ -363,6 +371,41 @@ impl LoadedArtifact {
             }
         }
 
+        // Allocate TlsData / TlsBss sections inside the static JIT_TLS_SLAB so their
+        // section address is a true signed TP-relative offset (tpoff).
+        for s in &tls_sections {
+            let len = if s.kind == SectionKind::TlsBss {
+                usize::try_from(s.bss_size).map_err(|_| "tbss size overflow")?
+            } else {
+                s.bytes.len()
+            };
+            let tpoff = crate::tls::alloc_tls_block(len.max(1), s.align as usize)?;
+            let dst = crate::tls::current_thread_slot_ptr(tpoff);
+            if s.kind == SectionKind::TlsData && !s.bytes.is_empty() {
+                unsafe {
+                    ptr::copy_nonoverlapping(s.bytes.as_ptr(), dst, s.bytes.len());
+                }
+            } else if len > 0 {
+                unsafe {
+                    ptr::write_bytes(dst, 0, len);
+                }
+            }
+            if sections
+                .insert(
+                    s.id.0,
+                    LoadedSectionInfo {
+                        id: s.id,
+                        kind: s.kind,
+                        address: tpoff as usize,
+                        size: len,
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!("duplicate section id: {}", s.id.0));
+            }
+        }
+
         let mut symbols_by_id: BTreeMap<u32, usize> = BTreeMap::new();
         let mut symbols_by_name: BTreeMap<String, usize> = BTreeMap::new();
         for sym in &obj.symbols {
@@ -373,10 +416,13 @@ impl LoadedArtifact {
                 )
             })?;
             let off = usize::try_from(sym.offset).map_err(|_| "symbol offset overflow")?;
-            let addr = sec
-                .address
-                .checked_add(off)
-                .ok_or("symbol address overflow")?;
+            let addr = if matches!(sec.kind, SectionKind::TlsData | SectionKind::TlsBss) {
+                sec.address.wrapping_add(off)
+            } else {
+                sec.address
+                    .checked_add(off)
+                    .ok_or("symbol address overflow")?
+            };
             if symbols_by_id.insert(sym.id.0, addr).is_some() {
                 return Err(format!("duplicate symbol id: {}", sym.id.0));
             }
@@ -401,9 +447,13 @@ impl LoadedArtifact {
                     })?;
                     let off =
                         usize::try_from(offset).map_err(|_| "relocation target offset overflow")?;
-                    sec.address
-                        .checked_add(off)
-                        .ok_or("relocation target address overflow")?
+                    if matches!(sec.kind, SectionKind::TlsData | SectionKind::TlsBss) {
+                        sec.address.wrapping_add(off)
+                    } else {
+                        sec.address
+                            .checked_add(off)
+                            .ok_or("relocation target address overflow")?
+                    }
                 }
             };
 
@@ -439,7 +489,7 @@ impl LoadedArtifact {
                         (ro.as_mut_ptr().add(dst) as *mut u64).write_unaligned(val);
                     }
                 }
-                SectionKind::Data | SectionKind::TlsData => {
+                SectionKind::Data => {
                     if reloc.kind != RelocKind::Abs64 {
                         return Err(format!(
                             "unsupported data relocation kind: {:?}",
@@ -458,6 +508,25 @@ impl LoadedArtifact {
                     let dst = (sec.address - rw_base) + off;
                     unsafe {
                         (rw.as_mut_ptr().add(dst) as *mut u64).write_unaligned(val);
+                    }
+                }
+                SectionKind::TlsData => {
+                    if reloc.kind != RelocKind::Abs64 {
+                        return Err(format!(
+                            "unsupported tls data relocation kind: {:?}",
+                            reloc.kind
+                        ));
+                    }
+                    let off =
+                        usize::try_from(reloc.offset).map_err(|_| "tls data reloc offset overflow")?;
+                    if off.checked_add(8).is_none_or(|end| end > sec.size) {
+                        return Err("tls data relocation out of bounds".into());
+                    }
+                    let val = u64::try_from(target_addr as i128 + reloc.addend as i128)
+                        .map_err(|_| "tls data relocation value overflow")?;
+                    let dst = crate::tls::current_thread_slot_ptr(sec.address as isize);
+                    unsafe {
+                        (dst.add(off) as *mut u64).write_unaligned(val);
                     }
                 }
                 SectionKind::Bss | SectionKind::TlsBss => {
