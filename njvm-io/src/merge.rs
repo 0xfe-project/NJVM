@@ -271,6 +271,13 @@ enum ExternFuncRemap {
     Internalized { new_func_idx: u32, default_sig: u32 },
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ExternGlobalRemap {
+    KeepGlobal(u32),
+    /// Resolved to a defined function's address (rewrites EXPR_EXTERN_GLOBAL_ADDR -> EXPR_FUNC_ADDR).
+    InternalizedFunc(u32),
+}
+
 struct FuncRemapCtx<'a> {
     func_map: &'a [u32],
     type_map: &'a [u32],
@@ -280,7 +287,7 @@ struct FuncRemapCtx<'a> {
     data_seg_offset: u32,
     sig_map: &'a [u32],
     ext_func_map: &'a [ExternFuncRemap],
-    ext_global_map: &'a [u32],
+    ext_global_map: &'a [ExternGlobalRemap],
 }
 
 /// Remap all index references in a raw function word slice without decoding to AST.
@@ -342,7 +349,17 @@ fn remap_function_words(
             }
             EXPR_EXTERN_GLOBAL_ADDR if p_len >= 1 => {
                 let old = out[p_start] as usize;
-                out[p_start] = ctx.ext_global_map[old];
+                match ctx.ext_global_map[old] {
+                    ExternGlobalRemap::KeepGlobal(new_gi) => {
+                        out[p_start] = new_gi;
+                    }
+                    ExternGlobalRemap::InternalizedFunc(new_fid) => {
+                        // Both EXPR_EXTERN_GLOBAL_ADDR and EXPR_FUNC_ADDR have 1-word u32 payload.
+                        let hdr = out[epos];
+                        out[epos] = (hdr & 0xFFFF_0000) | (EXPR_FUNC_ADDR as u32);
+                        out[p_start] = new_fid;
+                    }
+                }
             }
             EXPR_CALL_C if p_len >= 2 => {
                 let old_ef = out[p_start] as usize;
@@ -490,9 +507,10 @@ fn remap_expr_ast(e: &mut Expr, ctx: &FuncRemapCtx<'_>, internalized: &mut usize
         Expr::GlobalGet(idx) => {
             *idx = idx.wrapping_add(ctx.global_offset);
         }
-        Expr::ExternGlobalAddr(idx) => {
-            *idx = ctx.ext_global_map[*idx as usize];
-        }
+        Expr::ExternGlobalAddr(idx) => match ctx.ext_global_map[*idx as usize] {
+            ExternGlobalRemap::KeepGlobal(new_gi) => *idx = new_gi,
+            ExternGlobalRemap::InternalizedFunc(new_fid) => *e = Expr::FuncAddr(new_fid),
+        },
         Expr::CallCIndirect {
             sig_idx,
             callee,
@@ -911,6 +929,17 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
                 }
                 for eg in refs.extern_globals {
                     if let Some(eg_decl) = parsed[m].meta.extern_globals.get(eg as usize) {
+                        if let Some(&(wm, wf, _)) = func_winners.get(&eg_decl.name) {
+                            enqueue_fn(
+                                wm,
+                                wf,
+                                &func_redirect,
+                                &mut live_funcs,
+                                &mut live_order,
+                                &mut queue,
+                            );
+                            continue;
+                        }
                         if let Some(&si) = local_data_lookup[m].get(eg_decl.name.as_str()) {
                             let sym = &parsed[m].meta.data_symbols[si];
                             if sym.is_local {
@@ -1128,14 +1157,23 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         ext_func_maps.push(efm);
     }
 
-    // 3d. Extern globals (with per-module local data disambiguation & TLS tracking)
+    // 3d. Extern globals (internalize extern function pointers, disambiguate local data, track TLS)
     let mut ext_global_intern: HashMap<String, u32> = HashMap::new();
     let mut merged_ext_tls: HashSet<u32> = HashSet::new();
-    let mut ext_global_maps: Vec<Vec<u32>> = Vec::with_capacity(parsed.len());
+    let mut ext_global_maps: Vec<Vec<ExternGlobalRemap>> = Vec::with_capacity(parsed.len());
     for p in &parsed {
         let tls_set: HashSet<u32> = p.meta.extern_tls_globals.iter().copied().collect();
         let mut egm = Vec::with_capacity(p.meta.extern_globals.len());
         for (gi, eg) in p.meta.extern_globals.iter().enumerate() {
+            if !tls_set.contains(&(gi as u32)) && !p.local_data_renames.contains_key(&eg.name) {
+                if let Some(&(wm, wf, _)) = func_winners.get(&eg.name) {
+                    let new_fid = new_func_id[wm][wf as usize];
+                    if new_fid != NONE_U32 {
+                        egm.push(ExternGlobalRemap::InternalizedFunc(new_fid));
+                        continue;
+                    }
+                }
+            }
             let resolved_name = p
                 .local_data_renames
                 .get(&eg.name)
@@ -1158,7 +1196,7 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             if tls_set.contains(&(gi as u32)) {
                 merged_ext_tls.insert(new_gi);
             }
-            egm.push(new_gi);
+            egm.push(ExternGlobalRemap::KeepGlobal(new_gi));
         }
         ext_global_maps.push(egm);
     }
