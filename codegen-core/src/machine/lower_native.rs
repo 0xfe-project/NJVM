@@ -134,14 +134,14 @@ pub fn lower_native_ssa_module(
         crate::middle::ssa_passes::inline_small_ssa_functions(&mut programs);
     }
 
-    for (func, mut program) in native_ssa.functions.iter().zip(programs.into_iter()) {
+    let prep_one = |func: &crate::native::NativeSsaFunction,
+                    mut program: Program|
+     -> Result<(LowerFunctionInput, NativeMachineFunctionMeta), WasmError> {
         validate_program(&program)?;
         crate::middle::optimize_ssa_program_for_machine(&mut program, level);
         validate_program(&program)?;
 
-        // Only fall back to pre-lowering spilling if a gigantic function exceeds even
-        // the expanded virtual register bank (128 GP / 64 FP live simultaneously).
-        let (spilled_program, total_frame_bytes, param_spill_offsets) =
+        let (spilled_program, mut total_frame_bytes, param_spill_offsets) =
             legalize_native_ssa_for_reg_budget(program, func.frame_bytes, gp_budget, fp_budget)?;
         validate_program(&spilled_program)?;
 
@@ -153,7 +153,7 @@ pub fn lower_native_ssa_module(
             .map_or(0, |b| b.params.len()) as u16;
         let frame = crate::middle::frame::plan_frame_layout(param_count, 0, 0);
 
-        inputs.push(LowerFunctionInput {
+        let input = LowerFunctionInput {
             id: MachineFuncId(func.func_index),
             frame,
             result_count,
@@ -161,8 +161,7 @@ pub fn lower_native_ssa_module(
                 program: spilled_program,
                 stack: Default::default(),
             },
-        });
-        let mut total_frame_bytes = total_frame_bytes;
+        };
         let round16 = |n: u32| (n + 15) & !15;
         let mut c_abi_ret_buf_offset = None;
         let mut c_abi_sret_save_offset = None;
@@ -205,7 +204,7 @@ pub fn lower_native_ssa_module(
                 c_abi_param_buf_offsets.push(None);
             }
         }
-        metas.push(NativeMachineFunctionMeta {
+        let meta = NativeMachineFunctionMeta {
             id: MachineFuncId(func.func_index),
             name: func.name.clone(),
             exported: func.exported,
@@ -218,7 +217,60 @@ pub fn lower_native_ssa_module(
             c_abi_ret_buf_offset,
             c_abi_sret_save_offset,
             c_abi_param_buf_offsets,
-        });
+        };
+        Ok((input, meta))
+    };
+
+    #[cfg(feature = "parallel")]
+    {
+        let n = programs.len();
+        let threads = std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1)
+            .min(n);
+        if threads > 1 && n >= 16 {
+            let chunk = n.div_ceil(threads);
+            let mut opt_progs: Vec<Option<Program>> = programs.into_iter().map(Some).collect();
+            let mut chunk_results: Vec<Result<Vec<(LowerFunctionInput, NativeMachineFunctionMeta)>, WasmError>> = Vec::new();
+            std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                for (f_chunk, p_chunk) in native_ssa
+                    .functions
+                    .chunks(chunk)
+                    .zip(opt_progs.chunks_mut(chunk))
+                {
+                    handles.push(s.spawn(move || {
+                        let mut out = Vec::with_capacity(f_chunk.len());
+                        for (func, slot) in f_chunk.iter().zip(p_chunk.iter_mut()) {
+                            let prog = slot.take().unwrap();
+                            out.push(prep_one(func, prog)?);
+                        }
+                        Ok(out)
+                    }));
+                }
+                for h in handles {
+                    chunk_results.push(h.join().unwrap());
+                }
+            });
+            for r in chunk_results {
+                for (inp, meta) in r? {
+                    inputs.push(inp);
+                    metas.push(meta);
+                }
+            }
+        } else {
+            for (func, program) in native_ssa.functions.iter().zip(programs.into_iter()) {
+                let (inp, meta) = prep_one(func, program)?;
+                inputs.push(inp);
+                metas.push(meta);
+            }
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
+    for (func, program) in native_ssa.functions.iter().zip(programs.into_iter()) {
+        let (inp, meta) = prep_one(func, program)?;
+        inputs.push(inp);
+        metas.push(meta);
     }
 
     let local_plans: Vec<Plan> = metas.iter().map(|m| m.abi_plan.clone()).collect();

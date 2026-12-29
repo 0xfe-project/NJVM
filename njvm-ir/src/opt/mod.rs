@@ -73,6 +73,38 @@ pub fn optimize_module(m: &mut Module, level: Level) -> bool {
     if level.inline() {
         changed |= inline::module(m);
     }
+    #[cfg(feature = "parallel")]
+    {
+        let n = m.functions.len();
+        let threads = std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1)
+            .min(n);
+        if threads > 1 && n >= 16 {
+            let chunk = n.div_ceil(threads);
+            let any_changed = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|s| {
+                for f_chunk in m.functions.chunks_mut(chunk) {
+                    let flag = &any_changed;
+                    s.spawn(move || {
+                        let mut local_changed = false;
+                        for f in f_chunk.iter_mut() {
+                            local_changed |= optimize_function(f, level);
+                        }
+                        if local_changed {
+                            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+            changed |= any_changed.load(std::sync::atomic::Ordering::Relaxed);
+        } else {
+            for f in m.functions.iter_mut() {
+                changed |= optimize_function(f, level);
+            }
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
     for f in m.functions.iter_mut() {
         changed |= optimize_function(f, level);
     }

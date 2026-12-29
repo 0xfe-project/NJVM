@@ -196,6 +196,79 @@ pub fn lower_module_to_ssa(
     }
 
     let mut functions = Vec::with_capacity(module.functions.len());
+    #[cfg(feature = "parallel")]
+    {
+        let n = module.functions.len();
+        let threads = std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1)
+            .min(n);
+        if threads > 1 && n >= 16 {
+            let chunk = n.div_ceil(threads);
+            let mut chunk_results: Vec<Result<Vec<NativeSsaFunction>>> = Vec::new();
+            std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                for (ci, (f_chunk, e_chunk)) in module
+                    .functions
+                    .chunks(chunk)
+                    .zip(export_names.chunks(chunk))
+                    .enumerate()
+                {
+                    let base = ci * chunk;
+                    handles.push(s.spawn(move || {
+                        let mut out = Vec::with_capacity(f_chunk.len());
+                        for (off, (func, ename)) in f_chunk.iter().zip(e_chunk.iter()).enumerate() {
+                            if func.results.len() > 1 {
+                                return Err(bad("multiple native results"));
+                            }
+                            let idx = base + off;
+                            let (name, exported) = match ename {
+                                Some(name) => (name.as_str(), true),
+                                None => ("", false),
+                            };
+                            let owned_name;
+                            let eff_name = if exported {
+                                name
+                            } else {
+                                owned_name = format!(".Lnjvm_{idx}");
+                                owned_name.as_str()
+                            };
+                            out.push(lower_function_to_ssa(
+                                target,
+                                module,
+                                idx as u32,
+                                func,
+                                eff_name,
+                                exported,
+                                level,
+                            )?);
+                        }
+                        Ok(out)
+                    }));
+                }
+                for h in handles {
+                    chunk_results.push(h.join().unwrap());
+                }
+            });
+            for r in chunk_results {
+                functions.extend(r?);
+            }
+        } else {
+            for (i, func) in module.functions.iter().enumerate() {
+                if func.results.len() > 1 {
+                    return Err(bad("multiple native results"));
+                }
+                let (name, exported) = match export_names[i].take() {
+                    Some(name) => (name, true),
+                    None => (format!(".Lnjvm_{i}"), false),
+                };
+                let lowered =
+                    lower_function_to_ssa(target, module, i as u32, func, &name, exported, level)?;
+                functions.push(lowered);
+            }
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
     for (i, func) in module.functions.iter().enumerate() {
         if func.results.len() > 1 {
             return Err(bad("multiple native results"));

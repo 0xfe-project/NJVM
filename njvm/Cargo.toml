@@ -14,7 +14,7 @@ tracked_alloc = { package = "njvm-tracked-alloc", path = "../tools/tracked-alloc
 
 [features]
 jit = ["dep:jit-core", "dep:njvm-io"]
-parallel = ["codegen-core/parallel"]
+parallel = ["codegen-core/parallel", "njvm-ir/parallel"]
 
 [dependencies.jit-core]
 path = "../jit-core"

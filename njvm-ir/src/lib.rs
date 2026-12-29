@@ -5,6 +5,9 @@
 
 extern crate alloc;
 
+#[cfg(feature = "parallel")]
+extern crate std;
+
 pub(crate) mod collections {
     pub(crate) use tracked_alloc::{vec, Vec};
 }
