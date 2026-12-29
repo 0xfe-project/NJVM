@@ -32,7 +32,7 @@ jobs:
       - name: Read the version from the tag
         id: version
         run: |
-          if [[ "$GITHUB_REF_TYPE" != "tag" || ! "$TAG" =~ ^v[0-9]+.[0-9]+.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          if [[ "$GITHUB_REF_TYPE" != "tag" || ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::A release runs on a tag like v0.9.3, not on $GITHUB_REF."
             exit 1
           fi
@@ -138,9 +138,9 @@ jobs:
           fi
 
           cd "$try/$pkg"
-          "./njvm$EXE" 2>&1 | grep -q 'usage: njvm'
-          "./njvm-dump$EXE" 2>&1 | grep -q 'usage: njvm-dump'
-          "./njvm-jit$EXE" 2>&1 | grep -q 'usage: njvm-jit'
+          out=$("./njvm$EXE" 2>&1 || true); grep -q 'usage: njvm' <<<"$out"
+          out=$("./njvm-dump$EXE" 2>&1 || true); grep -q 'usage: njvm-dump' <<<"$out"
+          out=$("./njvm-jit$EXE" 2>&1 || true); grep -q 'usage: njvm-jit' <<<"$out"
       - name: Verify checkout remained clean
         run: |
           changed=$(git status --porcelain)

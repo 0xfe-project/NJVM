@@ -32,20 +32,10 @@ jobs:
       - name: Run clippy
         run: cargo clippy --workspace --all-targets --all-features
 
-  unit:
-    name: Unit (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+  unit-linux:
+    name: Unit (Linux)
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            name: Linux
-          - os: macos-latest
-            name: macOS
-          - os: windows-latest
-            name: Windows
     defaults:
       run:
         shell: bash
@@ -57,21 +47,41 @@ jobs:
       - name: Run workspace unit tests
         run: cargo test --workspace --lib
 
-  e2e:
-    name: E2E (${{ matrix.name }})
-    needs: unit
-    runs-on: ${{ matrix.os }}
+  unit-macos:
+    name: Unit (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace unit tests
+        run: cargo test --workspace --lib
+
+  unit-windows:
+    name: Unit (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace unit tests
+        run: cargo test --workspace --lib
+
+  e2e-linux:
+    name: E2E (Linux)
+    needs: unit-linux
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            name: Linux
-          - os: macos-latest
-            name: macOS
-          - os: windows-latest
-            name: Windows
     defaults:
       run:
         shell: bash
@@ -81,15 +91,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install Zig and QEMU user-mode for Linux cross-AOT E2E
-        if: matrix.os == 'ubuntu-24.04'
         uses: mlugg/setup-zig@v2
         with:
           version: 0.14.0
       - name: Install qemu-user on Linux
-        if: matrix.os == 'ubuntu-24.04'
         run: sudo apt-get update && sudo apt-get install -y qemu-user
       - name: Checkout WCC for Linux JIT/AOT E2E
-        if: matrix.os == 'ubuntu-24.04'
         uses: actions/checkout@v4
         with:
           repository: 0xfe-project/WCC
@@ -99,7 +106,59 @@ jobs:
         run: cargo test --workspace
       - name: Run NJVM JIT and AOT E2E tests
         env:
-          WCC_DIR: ${{ matrix.os == 'ubuntu-24.04' && format('{0}/_wcc', github.workspace) || '' }}
+          WCC_DIR: ${{ format('{0}/_wcc', github.workspace) }}
+        run: |
+          cargo test -p njvm --features jit \
+            --test native \
+            --test jit \
+            --test cross_aot \
+            --test stage7_regalloc \
+            --test stage8_unified_artifact \
+            --test stage10_passes_e2e \
+            --test tachyon_aot
+
+  e2e-macos:
+    name: E2E (macOS)
+    needs: unit-macos
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests
+        run: cargo test --workspace
+      - name: Run NJVM JIT and AOT E2E tests
+        run: |
+          cargo test -p njvm --features jit \
+            --test native \
+            --test jit \
+            --test cross_aot \
+            --test stage7_regalloc \
+            --test stage8_unified_artifact \
+            --test stage10_passes_e2e \
+            --test tachyon_aot
+
+  e2e-windows:
+    name: E2E (Windows)
+    needs: unit-windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests
+        run: cargo test --workspace
+      - name: Run NJVM JIT and AOT E2E tests
         run: |
           cargo test -p njvm --features jit \
             --test native \
