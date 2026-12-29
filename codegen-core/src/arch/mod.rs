@@ -417,9 +417,8 @@ pub fn compile_native_machine_module_to_object_with_options(
     let mut relocations: collections::Vec<Relocation> = collections::Vec::new();
 
     // 1. Compile every MachineFunction through the shared arch backend in native C-ABI mode.
-    let mut artifacts: collections::Vec<(usize, FunctionArtifact)> =
-        collections::Vec::with_capacity(lowered.module.functions.len());
-    for (idx, func) in lowered.module.functions.iter().enumerate() {
+    let compile_one = |idx: usize, func: &crate::machine::machine_ir::MachineFunction|
+     -> Result<(usize, FunctionArtifact), CodegenError> {
         let meta = lowered
             .functions
             .get(idx)
@@ -450,7 +449,50 @@ pub fn compile_native_machine_module_to_object_with_options(
                 ));
             }
         };
-        artifacts.push((idx, artifact));
+        Ok((idx, artifact))
+    };
+
+    let mut artifacts: collections::Vec<(usize, FunctionArtifact)> =
+        collections::Vec::with_capacity(lowered.module.functions.len());
+    #[cfg(feature = "parallel")]
+    {
+        let n = lowered.module.functions.len();
+        let threads = std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1)
+            .min(n);
+        if threads > 1 && n >= 16 {
+            let chunk = n.div_ceil(threads);
+            let mut chunk_results: collections::Vec<Result<collections::Vec<(usize, FunctionArtifact)>, CodegenError>> =
+                collections::Vec::new();
+            std::thread::scope(|s| {
+                let mut handles = collections::Vec::new();
+                for (ci, f_chunk) in lowered.module.functions.chunks(chunk).enumerate() {
+                    let base = ci * chunk;
+                    handles.push(s.spawn(move || {
+                        let mut out = collections::Vec::with_capacity(f_chunk.len());
+                        for (off, func) in f_chunk.iter().enumerate() {
+                            out.push(compile_one(base + off, func)?);
+                        }
+                        Ok(out)
+                    }));
+                }
+                for h in handles {
+                    chunk_results.push(h.join().unwrap());
+                }
+            });
+            for r in chunk_results {
+                artifacts.extend(r?);
+            }
+        } else {
+            for (idx, func) in lowered.module.functions.iter().enumerate() {
+                artifacts.push(compile_one(idx, func)?);
+            }
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
+    for (idx, func) in lowered.module.functions.iter().enumerate() {
+        artifacts.push(compile_one(idx, func)?);
     }
 
     // 2. Keep the first N SymbolIds identical to function indices (matching linker expectations).

@@ -235,7 +235,9 @@ pub fn lower_native_ssa_module(
     // Run shared MachineIR peepholes, unified regalloc2 (virtual -> real physical regs,
     // Fastalloc at O0/O1, Ion at O2/O3), and preserved-clobber collection.
     lowered.module.config = physical_backend;
-    for (func, meta) in lowered.module.functions.iter_mut().zip(metas.iter_mut()) {
+    let run_one_regalloc = |func: &mut crate::machine::machine_ir::MachineFunction,
+                            meta: &mut NativeMachineFunctionMeta|
+     -> Result<(), WasmError> {
         let spill_base = (meta.total_frame_bytes + 15) & !15;
         let outcome = crate::machine::optimize_function_with_regalloc(
             func,
@@ -272,6 +274,52 @@ pub fn lower_native_ssa_module(
             }
         }
         meta.regalloc_handled_call_clobbers = outcome.record.whole_function;
+        Ok(())
+    };
+
+    #[cfg(feature = "parallel")]
+    {
+        let n = lowered.module.functions.len();
+        let threads = std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1)
+            .min(n);
+        if threads > 1 && n >= 16 {
+            let chunk = n.div_ceil(threads);
+            let first_err: std::sync::Mutex<Option<WasmError>> = std::sync::Mutex::new(None);
+            std::thread::scope(|s| {
+                for (f_chunk, m_chunk) in lowered
+                    .module
+                    .functions
+                    .chunks_mut(chunk)
+                    .zip(metas.chunks_mut(chunk))
+                {
+                    let err_ref = &first_err;
+                    s.spawn(move || {
+                        for (func, meta) in f_chunk.iter_mut().zip(m_chunk.iter_mut()) {
+                            if let Err(e) = run_one_regalloc(func, meta) {
+                                let mut g = err_ref.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(e);
+                                }
+                                break;
+                            }
+                        }
+                    });
+                }
+            });
+            if let Some(e) = first_err.into_inner().unwrap() {
+                return Err(e);
+            }
+        } else {
+            for (func, meta) in lowered.module.functions.iter_mut().zip(metas.iter_mut()) {
+                run_one_regalloc(func, meta)?;
+            }
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
+    for (func, meta) in lowered.module.functions.iter_mut().zip(metas.iter_mut()) {
+        run_one_regalloc(func, meta)?;
     }
     lowered.module.functions.shrink_to_fit();
     lowered.module.consts.shrink_to_fit();
