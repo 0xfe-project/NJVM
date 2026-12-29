@@ -140,7 +140,7 @@ fn err(msg: impl Into<String>) -> Error {
     Error::Decode(DecodeError(msg.into()))
 }
 
-fn bytes_to_words(bytes: &[u8]) -> Result<Vec<u32>, Error> {
+pub(crate) fn bytes_to_words(bytes: &[u8]) -> Result<Vec<u32>, Error> {
     if bytes.len() < HEADER_WORDS * 4 {
         return Err(err(format!(
             "file too short: {} bytes (need at least {})",
@@ -161,7 +161,7 @@ fn bytes_to_words(bytes: &[u8]) -> Result<Vec<u32>, Error> {
     Ok(words)
 }
 
-fn parse_header_words(words: &[u32]) -> Result<ModuleHeader, Error> {
+pub(crate) fn parse_header_words(words: &[u32]) -> Result<ModuleHeader, Error> {
     if words.len() < HEADER_WORDS {
         return Err(err("truncated .nir header"));
     }
@@ -229,13 +229,13 @@ pub fn decode_module_header(bytes: &[u8]) -> Result<ModuleHeader, Error> {
     parse_header_words(&words)
 }
 
-fn section_slice<'a>(words: &'a [u32], entry: SectionEntry) -> &'a [u32] {
+pub(crate) fn section_slice<'a>(words: &'a [u32], entry: SectionEntry) -> &'a [u32] {
     let start = entry.word_offset as usize;
     let end = start + entry.word_len as usize;
     &words[start..end]
 }
 
-fn decode_strtab(words: &[u32]) -> Result<Vec<String>, Error> {
+pub(crate) fn decode_strtab(words: &[u32]) -> Result<Vec<String>, Error> {
     let mut r = WordReader::new(words);
     let count = r.read_u32()? as usize;
     let mut out = Vec::with_capacity(count);
@@ -353,7 +353,7 @@ fn read_abi_type(r: &mut WordReader<'_>) -> Result<AbiType, Error> {
     }
 }
 
-fn decode_module_meta(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
+pub(crate) fn decode_module_meta(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
     let mut r = WordReader::new(words);
     let tk_word = r.read_u32()?;
     let target =
@@ -492,7 +492,7 @@ fn decode_module_meta(words: &[u32], strtab: &[String], module: &mut Module) -> 
     Ok(())
 }
 
-fn decode_abi_info(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
+pub(crate) fn decode_abi_info(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
     let mut r = WordReader::new(words);
 
     // abi_structs
@@ -563,7 +563,7 @@ fn decode_abi_info(words: &[u32], strtab: &[String], module: &mut Module) -> Res
     Ok(())
 }
 
-fn decode_data(words: &[u32], module: &mut Module) -> Result<(), Error> {
+pub(crate) fn decode_data(words: &[u32], module: &mut Module) -> Result<(), Error> {
     let mut r = WordReader::new(words);
     let n = r.read_u32()? as usize;
     module.data = Vec::with_capacity(n);
@@ -576,7 +576,7 @@ fn decode_data(words: &[u32], module: &mut Module) -> Result<(), Error> {
     Ok(())
 }
 
-fn decode_data_meta(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
+pub(crate) fn decode_data_meta(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
     let mut r = WordReader::new(words);
 
     // data_label_fixups
@@ -1334,7 +1334,7 @@ fn decode_one_op(r: &mut WordReader<'_>, exprs: &mut [Option<Expr>]) -> Result<O
     Ok(op)
 }
 
-fn decode_function_words(words: &[u32]) -> Result<Function, Error> {
+pub(crate) fn decode_function_words(words: &[u32]) -> Result<Function, Error> {
     let mut r = WordReader::new(words);
     let pc = r.read_u32()? as usize;
     let mut params = Vec::with_capacity(pc);

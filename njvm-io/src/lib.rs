@@ -11,9 +11,11 @@ use njvm_ir::{verify_module, Module, VerifyError};
 pub mod decode;
 pub mod dump;
 pub mod encode;
+pub mod merge;
 pub mod wire;
 
 pub use decode::{decode_function, decode_module_header, ModuleHeader, SectionEntry};
+pub use merge::{merge_nir_bytes, MergeOptions, MergeOutput, MergeStats};
 pub use wire::{FORMAT_VERSION, NIR_MAGIC, NIR_VERSION_MAJOR, NIR_VERSION_MINOR};
 
 /// Low-level binary stream decoding error.

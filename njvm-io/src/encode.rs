@@ -11,13 +11,13 @@ use njvm_ir::{
 
 use crate::wire::*;
 
-struct StringTable {
+pub(crate) struct StringTable {
     strings: Vec<String>,
     index: HashMap<String, u32>,
 }
 
 impl StringTable {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             strings: Vec::new(),
             index: HashMap::new(),
@@ -34,7 +34,7 @@ impl StringTable {
         id
     }
 
-    fn encode(&self) -> Vec<u32> {
+    pub(crate) fn encode(&self) -> Vec<u32> {
         let mut out = Vec::new();
         out.push(self.strings.len() as u32);
         for s in &self.strings {
@@ -76,7 +76,7 @@ fn push_bytes_padded(out: &mut Vec<u32>, bytes: &[u8]) {
 }
 
 #[inline]
-fn push_record(out: &mut Vec<u32>, opcode: u16, payload: &[u32]) {
+pub(crate) fn push_record(out: &mut Vec<u32>, opcode: u16, payload: &[u32]) {
     let total_short = 1 + payload.len();
     if total_short < LONG_RECORD_MARKER as usize {
         out.push(((total_short as u32) << 16) | (opcode as u32));
@@ -178,7 +178,7 @@ fn encode_target_layout(out: &mut Vec<u32>, tl: TargetLayout) {
     out.push(packed);
 }
 
-fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
+pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
     let mut out = Vec::new();
     encode_target_layout(&mut out, module.target_layout);
     push_opt_u32(&mut out, module.start);
@@ -294,7 +294,7 @@ fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
     out
 }
 
-fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
+pub(crate) fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
     let mut out = Vec::new();
 
     // abi_structs
@@ -357,7 +357,7 @@ fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
     out
 }
 
-fn encode_data(module: &Module) -> Vec<u32> {
+pub(crate) fn encode_data(module: &Module) -> Vec<u32> {
     let mut out = Vec::new();
     out.push(module.data.len() as u32);
     for DataSegment { mode, bytes } in &module.data {
@@ -368,7 +368,7 @@ fn encode_data(module: &Module) -> Vec<u32> {
     out
 }
 
-fn encode_data_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
+pub(crate) fn encode_data_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
     let mut out = Vec::new();
 
     // data_label_fixups
@@ -1048,7 +1048,7 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
     push_record(out, opcode, &p);
 }
 
-fn encode_function(func: &Function) -> Vec<u32> {
+pub(crate) fn encode_function(func: &Function) -> Vec<u32> {
     let mut exprs = FuncExprStream::new();
     let mut ops_words = Vec::new();
     emit_ops(&func.body, &mut exprs, &mut ops_words);
