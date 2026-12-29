@@ -1,24 +1,20 @@
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            MachineArgSrc, MachineArgSrcPair, MachineBlockId, MachineBlockParam, MachineBranchCond,
-            MachineCallArgs, MachineCallLaneArg, MachineCallResults, MachineCallRuntime,
-            MachineCallTarget, MachineCompareKind, MachineConstId, MachineFrameRegion,
-            MachineFuncId, MachineInst, MachineInstKind, MachineIntBinaryOp, MachineLoadExtension,
-            MachineMemWidth, MachineParamLoc, MachineReg, MachineRegOwner, MachineResultDst,
-            MachineReturnAbi, MachineSign, MachineStorageType, MachineTerminator, MachineTrapKind,
-            MachineValue,
-        },
-        middle::{
-            frame::{FrameSlot, FrameSpan},
-            ssa_ir::ir::{SsaCallArgs, SsaCallOperandLoc, SsaValue},
-        },
-        runtime_abi::{
-            RuntimeCallFrameRegion, RuntimeCallMeta, RuntimeCallTargetKind,
-            RuntimeCallTypeCheckKind,
-        },
-    
+    machine::machine_ir::{
+        MachineArgSrc, MachineArgSrcPair, MachineBlockId, MachineBlockParam, MachineBranchCond,
+        MachineCallArgs, MachineCallLaneArg, MachineCallResults, MachineCallRuntime,
+        MachineCallTarget, MachineCompareKind, MachineConstId, MachineFrameRegion, MachineFuncId,
+        MachineInst, MachineInstKind, MachineIntBinaryOp, MachineLoadExtension, MachineMemWidth,
+        MachineParamLoc, MachineReg, MachineRegOwner, MachineResultDst, MachineReturnAbi,
+        MachineSign, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
+    },
+    middle::{
+        frame::{FrameSlot, FrameSpan},
+        ssa_ir::ir::{SsaCallArgs, SsaCallOperandLoc, SsaValue},
+    },
+    runtime_abi::{
+        RuntimeCallFrameRegion, RuntimeCallMeta, RuntimeCallTargetKind, RuntimeCallTypeCheckKind,
+    },
 };
 
 use crate::collections;
@@ -332,7 +328,8 @@ impl<'a> BlockLowerContext<'a> {
         let mut dead = collections::Vec::new();
         let mut call_args = collections::Vec::with_capacity(usize::from(args.total_params));
         for i in 0..usize::from(args.stack_prefix_count) {
-            let storage = crate::machine::lower_regalloc::value_type_storage_type(args.param_types[i]);
+            let storage =
+                crate::machine::lower_regalloc::value_type_storage_type(args.param_types[i]);
             let byte_off = (u32::from(args.frame_base.0) + i as u32) * 16;
             call_args.push((
                 crate::machine::machine_ir::NativeCallCArg::FrameOffset(byte_off),
@@ -419,7 +416,8 @@ impl<'a> BlockLowerContext<'a> {
 
         let mut call_args = collections::Vec::with_capacity(usize::from(args.total_params));
         for i in 0..usize::from(args.stack_prefix_count) {
-            let storage = crate::machine::lower_regalloc::value_type_storage_type(args.param_types[i]);
+            let storage =
+                crate::machine::lower_regalloc::value_type_storage_type(args.param_types[i]);
             let byte_off = (u32::from(args.frame_base.0) + i as u32) * 16;
             call_args.push((
                 crate::machine::machine_ir::NativeCallCArg::FrameOffset(byte_off),

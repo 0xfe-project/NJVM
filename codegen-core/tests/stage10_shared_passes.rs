@@ -19,9 +19,9 @@ fn total_ops(program: &codegen_core::middle::ssa_ir::SsaProgram) -> usize {
 
 fn has_primitive(program: &codegen_core::middle::ssa_ir::SsaProgram, target: &P) -> bool {
     program.blocks.iter().any(|b| {
-        b.ops.iter().any(|inst| {
-            matches!(inst.view(program, b), SsaInstView::Value { op, .. } if op == target)
-        })
+        b.ops.iter().any(
+            |inst| matches!(inst.view(program, b), SsaInstView::Value { op, .. } if op == target),
+        )
     })
 }
 
@@ -91,7 +91,10 @@ fn pass_constant_folding_before_after_and_counterexample() {
 
     let mut prog = b.finish().unwrap();
     assert_eq!(prog.blocks.len(), 3);
-    assert!(matches!(prog.blocks[0].terminator, SsaTerminator::Branch { .. }));
+    assert!(matches!(
+        prog.blocks[0].terminator,
+        SsaTerminator::Branch { .. }
+    ));
 
     optimize_ssa_program(&mut prog, OptimizationLevel::O1);
     validate_program(&prog).unwrap();
@@ -356,12 +359,8 @@ fn pass_licm_before_after_and_counterexample() {
         let (exit, _) = b.create_block(&[]);
 
         b.switch_to(entry).unwrap();
-        b.set_terminator(SsaTerminator::Goto(SsaBuilder::edge(
-            header,
-            &[ep[0]],
-            &hp,
-        )))
-        .unwrap();
+        b.set_terminator(SsaTerminator::Goto(SsaBuilder::edge(header, &[ep[0]], &hp)))
+            .unwrap();
 
         b.switch_to(header).unwrap();
         let inv = b.value(SsaType::I32);

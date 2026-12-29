@@ -6,14 +6,12 @@
 //! backend code must come through the accessors below.
 
 use crate::{
+    backend::BackendConfig,
     error::WasmError,
-    
-        backend::BackendConfig,
-        machine::machine_ir::{
-            gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
-            MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
-        },
-    
+    machine::machine_ir::{
+        gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
+        MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
+    },
 };
 
 use super::callconv;
@@ -261,7 +259,10 @@ pub(super) fn mem0_size_addr() -> (X86Reg, i32) {
 }
 
 #[inline]
-pub(super) fn map_reg_with_config(reg: MachineReg, config: BackendConfig) -> Result<X86Reg, WasmError> {
+pub(super) fn map_reg_with_config(
+    reg: MachineReg,
+    config: BackendConfig,
+) -> Result<X86Reg, WasmError> {
     if reg == MACHINE_MEM0_SIZE_REG {
         return Err(WasmError::internal(
             "x86_64 keeps memory 0's size in the runtime context, not a register",

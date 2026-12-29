@@ -4,10 +4,9 @@ use crate::collections;
 
 use crate::backend::BackendConfig;
 use crate::machine::machine_ir::{
-    MachineBlock,
-    is_fp_reg, is_gp_reg, MachineAddr, MachineArgSrc, MachineBranchCond, MachineCallArgs,
-    MachineCallLaneArg, MachineCallResults, MachineCallTarget, MachineEdge, MachineInst,
-    MachineInstKind, MachineIntUnaryOp, MachineMemWidth, MachineReg, MachineResultDst,
+    is_fp_reg, is_gp_reg, MachineAddr, MachineArgSrc, MachineBlock, MachineBranchCond,
+    MachineCallArgs, MachineCallLaneArg, MachineCallResults, MachineCallTarget, MachineEdge,
+    MachineInst, MachineInstKind, MachineIntUnaryOp, MachineMemWidth, MachineReg, MachineResultDst,
     MachineResultSrc, MachineReturnValue, MachineStorageType, MachineTerminator, MachineValue,
     MACHINE_CTX_REG, MACHINE_FP_REG,
 };
@@ -428,7 +427,9 @@ pub fn visit_source_values(kind: &MachineInstKind, mut f: impl FnMut(&MachineVal
         | MachineInstKind::NativeFrameAddr { .. }
         | MachineInstKind::NativeExternGlobalAddr { .. }
         | MachineInstKind::NativeLocalFuncAddr { .. } => {}
-        MachineInstKind::NativeMemcpy { dst_ptr, src_ptr, .. } => {
+        MachineInstKind::NativeMemcpy {
+            dst_ptr, src_ptr, ..
+        } => {
             f(dst_ptr);
             f(src_ptr);
         }

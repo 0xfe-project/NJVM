@@ -74,7 +74,7 @@ pub enum VerifyErrorKind {
         idx: u32,
         count: u32,
     },
-    /// A type index is not below `Module::types.len()`. 
+    /// A type index is not below `Module::types.len()`.
     TypeOutOfRange {
         idx: u32,
         count: u32,
@@ -144,7 +144,7 @@ pub enum VerifyErrorKind {
     // ─────────────────────────────────────────────────────────────────────────
     // NJVM v2 verification errors
     // ─────────────────────────────────────────────────────────────────────────
-    /// `Module::target_layout` has inconsistent `ptr_bytes` / `ptr_align` / `long_bytes`. 
+    /// `Module::target_layout` has inconsistent `ptr_bytes` / `ptr_align` / `long_bytes`.
     InvalidTargetLayout {
         reason: &'static str,
     },
@@ -572,14 +572,12 @@ impl<'m> Env<'m> {
         func_idx: u32,
         sig_override: Option<u32>,
     ) -> Result<&'m CallCSig, VerifyErrorKind> {
-        let ef = self
-            .module
-            .extern_funcs
-            .get(func_idx as usize)
-            .ok_or(VerifyErrorKind::ExternFuncOutOfRange {
+        let ef = self.module.extern_funcs.get(func_idx as usize).ok_or(
+            VerifyErrorKind::ExternFuncOutOfRange {
                 idx: func_idx,
                 count: self.module.extern_funcs.len() as u32,
-            })?;
+            },
+        )?;
         let sig_idx = sig_override.unwrap_or(ef.sig);
         self.call_c_sig(sig_idx)
     }
@@ -721,14 +719,8 @@ fn simd_unary_result(op: SimdUnaryOp) -> Option<Type> {
     use SimdLaneShape::*;
     use SimdUnaryOp::*;
     match op {
-        V128Not
-        | PopcntI8x16
-        | TruncSatF32x4S
-        | TruncSatF32x4U
-        | ConvertI32x4S
-        | ConvertI32x4U
-        | DemoteF64x2Zero
-        | PromoteLowF32x4 => Some(Type::V128),
+        V128Not | PopcntI8x16 | TruncSatF32x4S | TruncSatF32x4U | ConvertI32x4S | ConvertI32x4U
+        | DemoteF64x2Zero | PromoteLowF32x4 => Some(Type::V128),
         V128AnyTrue => Some(Type::I32),
         AllTrue(s) | Bitmask(s) => s.is_int().then_some(Type::I32),
         Abs(_) | Neg(_) => Some(Type::V128),
@@ -743,19 +735,8 @@ fn simd_binary_ok(op: SimdBinaryOp) -> bool {
     use SimdBinaryOp::*;
     use SimdLaneShape::*;
     match op {
-        V128And
-        | V128AndNot
-        | V128Or
-        | V128Xor
-        | Add(_)
-        | Sub(_)
-        | Eq(_)
-        | Ne(_)
-        | SwizzleI8x16
-        | NarrowI8x16S
-        | NarrowI8x16U
-        | NarrowI16x8S
-        | NarrowI16x8U
+        V128And | V128AndNot | V128Or | V128Xor | Add(_) | Sub(_) | Eq(_) | Ne(_)
+        | SwizzleI8x16 | NarrowI8x16S | NarrowI8x16U | NarrowI16x8S | NarrowI16x8U
         | DotI32x4I16x8S => true,
         Mul(s) => !matches!(s, I8x16),
         Div(s) | MinF(s) | MaxF(s) | PMin(s) | PMax(s) | LtF(s) | LeF(s) | GtF(s) | GeF(s) => {
@@ -1002,15 +983,12 @@ impl FnCx<'_, '_> {
 
     fn check_extern_global_writable(&self, ptr: &Expr) -> Result<(), VerifyErrorKind> {
         if let Expr::ExternGlobalAddr(idx) = ptr {
-            let eg = self
-                .env
-                .module
-                .extern_globals
-                .get(*idx as usize)
-                .ok_or(VerifyErrorKind::ExternGlobalOutOfRange {
+            let eg = self.env.module.extern_globals.get(*idx as usize).ok_or(
+                VerifyErrorKind::ExternGlobalOutOfRange {
                     idx: *idx,
                     count: self.env.module.extern_globals.len() as u32,
-                })?;
+                },
+            )?;
             if !eg.mutable {
                 return Err(VerifyErrorKind::ImmutableGlobal { idx: *idx });
             }

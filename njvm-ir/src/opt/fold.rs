@@ -224,7 +224,7 @@ fn float_binary(op: BinaryOp, ty: Type, lhs: ConstVal, rhs: ConstVal) -> Option<
         Mul => l * r,
         Div => l / r,
         Min => {
-            if l != l || r != r {
+            if l.is_nan() || r.is_nan() {
                 return float_const(ty, f64::NAN);
             }
             if l == r && l.is_sign_negative() {
@@ -236,7 +236,7 @@ fn float_binary(op: BinaryOp, ty: Type, lhs: ConstVal, rhs: ConstVal) -> Option<
             }
         }
         Max => {
-            if l != l || r != r {
+            if l.is_nan() || r.is_nan() {
                 return float_const(ty, f64::NAN);
             }
             if l == r && !l.is_sign_negative() {

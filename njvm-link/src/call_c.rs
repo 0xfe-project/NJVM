@@ -125,11 +125,11 @@ fn op_has_call_c(op: &Op) -> bool {
         Op::Setjmp { buf, .. } => expr_has_call_c(buf),
         Op::Longjmp { buf, val } => expr_has_call_c(buf) || expr_has_call_c(val),
         Op::Await { channel, fallback } => expr_has_call_c(channel) || ops_have_call_c(fallback),
-        Op::Yield { val } | Op::LocalSet { val, .. } | Op::GlobalSet { val, .. } | Op::Drop { val } => {
-            expr_has_call_c(val)
-        }
-        Op::MemoryCopy { dest, src, len }
-        | Op::MemoryInit { dest, src, len, .. } => {
+        Op::Yield { val }
+        | Op::LocalSet { val, .. }
+        | Op::GlobalSet { val, .. }
+        | Op::Drop { val } => expr_has_call_c(val),
+        Op::MemoryCopy { dest, src, len } | Op::MemoryInit { dest, src, len, .. } => {
             expr_has_call_c(dest) || expr_has_call_c(src) || expr_has_call_c(len)
         }
         Op::MemoryFill { dest, val, len } => {
@@ -295,13 +295,14 @@ pub fn lower_module(module: &Module) -> Result<Module, CallCLowerError> {
     // Map each Module::extern_funcs[i] to its Wasm function index.
     let mut extern_func_wasm_idx: Vec<u32> = Vec::with_capacity(module.extern_funcs.len());
     for ef in &module.extern_funcs {
-        let sig = module
-            .call_c_sigs
-            .get(ef.sig as usize)
-            .ok_or(CallCLowerError::CallCSigOutOfRange {
-                idx: ef.sig,
-                count: module.call_c_sigs.len() as u32,
-            })?;
+        let sig =
+            module
+                .call_c_sigs
+                .get(ef.sig as usize)
+                .ok_or(CallCLowerError::CallCSigOutOfRange {
+                    idx: ef.sig,
+                    count: module.call_c_sigs.len() as u32,
+                })?;
         let wasm_ft = call_c_sig_to_wasm_fn_type(sig)?;
 
         // Reuse an existing "env".<name> function import if it has the exact same signature.
@@ -429,21 +430,20 @@ impl<'a> FnLowerer<'a> {
         func_idx: u32,
         sig_override: Option<u32>,
     ) -> Result<(u32, &'a CallCSig), CallCLowerError> {
-        let ef = self
-            .extern_funcs
-            .get(func_idx as usize)
-            .ok_or(CallCLowerError::ExternFuncOutOfRange {
+        let ef = self.extern_funcs.get(func_idx as usize).ok_or(
+            CallCLowerError::ExternFuncOutOfRange {
                 idx: func_idx,
                 count: self.extern_funcs.len() as u32,
-            })?;
+            },
+        )?;
         let sig_idx = sig_override.unwrap_or(ef.sig);
-        let sig = self
-            .call_c_sigs
-            .get(sig_idx as usize)
-            .ok_or(CallCLowerError::CallCSigOutOfRange {
-                idx: sig_idx,
-                count: self.call_c_sigs.len() as u32,
-            })?;
+        let sig =
+            self.call_c_sigs
+                .get(sig_idx as usize)
+                .ok_or(CallCLowerError::CallCSigOutOfRange {
+                    idx: sig_idx,
+                    count: self.call_c_sigs.len() as u32,
+                })?;
         Ok((self.extern_func_wasm_idx[func_idx as usize], sig))
     }
 

@@ -12,8 +12,8 @@
 //! These are structural cleanups only. They must preserve the prepared SSA
 //! semantics exactly; they are not heuristic optimizations.
 
-use crate::middle::wasm_adapter::{EntryCacheRequirement};
 use crate::collections;
+use crate::middle::wasm_adapter::EntryCacheRequirement;
 use crate::middle::wasm_adapter::WasmSsaProgram;
 #[cfg(test)]
 use crate::middle::wasm_adapter::WasmStackState;
@@ -181,7 +181,8 @@ fn fold_block_params_sourced_from_cached_cells(program: &mut WasmSsaProgram) -> 
             };
             if program.stack.cell_types.get(cell.0 as usize).copied() != Some(param_ty)
                 || !program
-                    .stack.block_entry_cached_cells
+                    .stack
+                    .block_entry_cached_cells
                     .get(block_index)
                     .is_some_and(|cells| cells.contains(&cell))
             {
@@ -423,7 +424,8 @@ fn thread_empty_goto_blocks(program: &mut WasmSsaProgram) -> bool {
                 continue;
             }
             if program
-                .stack.block_entry_cached_cells
+                .stack
+                .block_entry_cached_cells
                 .get(target.as_usize())
                 .map(|slots| !slots.is_empty())
                 .unwrap_or(false)
@@ -1067,7 +1069,10 @@ fn remove_one_block(program: &mut WasmSsaProgram, removed_index: usize) {
     program.blocks.remove(removed_index);
     program.stack.block_entry_cached_cells.remove(removed_index);
     if !program.stack.block_entry_cache_requirements.is_empty() {
-        program.stack.block_entry_cache_requirements.remove(removed_index);
+        program
+            .stack
+            .block_entry_cache_requirements
+            .remove(removed_index);
     }
 
     if program.entry.as_usize() > removed_index {
@@ -1271,13 +1276,7 @@ fn edge_at_mut(program: &mut WasmSsaProgram, location: EdgeLocation) -> &mut Ssa
 mod tests {
     use super::*;
     use crate::middle::ssa_ir::core::Type;
-    use crate::middle::{
-        cell::CellId,
-        ssa_ir::{
-            ir::{SsaBlock},
-
-        },
-    };
+    use crate::middle::{cell::CellId, ssa_ir::ir::SsaBlock};
     use crate::sir::primitive_op::PrimitiveOpKind;
 
     fn value_inst(program: &mut WasmSsaProgram, result: u32) -> SsaInst {
@@ -1324,10 +1323,12 @@ mod tests {
                     SsaBlock {
                         id: SsaTarget(0),
                         params: collections::Vec::new(),
-                        ops: collections::vec![crate::middle::wasm_adapter::stack_op::cell_get_cache(
-                            CellId(0),
-                            SsaValue(0)
-                        )],
+                        ops: collections::vec![
+                            crate::middle::wasm_adapter::stack_op::cell_get_cache(
+                                CellId(0),
+                                SsaValue(0)
+                            )
+                        ],
                         extra_args: collections::Vec::new(),
                         terminator: SsaTerminator::Goto(SsaEdge {
                             target: SsaTarget(1),
@@ -1340,10 +1341,12 @@ mod tests {
                     SsaBlock {
                         id: SsaTarget(1),
                         params: collections::vec![param],
-                        ops: collections::vec![crate::middle::wasm_adapter::stack_op::cell_get_cache(
-                            CellId(0),
-                            SsaValue(1)
-                        )],
+                        ops: collections::vec![
+                            crate::middle::wasm_adapter::stack_op::cell_get_cache(
+                                CellId(0),
+                                SsaValue(1)
+                            )
+                        ],
                         extra_args: collections::Vec::new(),
                         terminator: SsaTerminator::Branch {
                             cond: param,
@@ -1429,10 +1432,12 @@ mod tests {
                     SsaBlock {
                         id: SsaTarget(0),
                         params: collections::Vec::new(),
-                        ops: collections::vec![crate::middle::wasm_adapter::stack_op::cell_get_cache(
-                            CellId(0),
-                            SsaValue(0)
-                        )],
+                        ops: collections::vec![
+                            crate::middle::wasm_adapter::stack_op::cell_get_cache(
+                                CellId(0),
+                                SsaValue(0)
+                            )
+                        ],
                         extra_args: collections::Vec::new(),
                         terminator: SsaTerminator::Goto(SsaEdge {
                             target: SsaTarget(1),

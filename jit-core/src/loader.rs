@@ -185,7 +185,10 @@ impl LoadedArtifact {
         let mut rw_sections = Vec::new();
         for s in &obj.sections {
             if !s.align.is_power_of_two() {
-                return Err(format!("invalid section alignment {} for {}", s.align, s.name));
+                return Err(format!(
+                    "invalid section alignment {} for {}",
+                    s.align, s.name
+                ));
             }
             match s.kind {
                 SectionKind::Text => text_sections.push(s),
@@ -249,11 +252,15 @@ impl LoadedArtifact {
                 .ok_or("rodata size overflow")?;
         }
         let mut rodata = if ro_cursor > 0 {
-            let mut region = MappedRegion::alloc_page_aligned(ro_cursor)
-                .map_err(|e| format!("{e:?}"))?;
+            let mut region =
+                MappedRegion::alloc_page_aligned(ro_cursor).map_err(|e| format!("{e:?}"))?;
             for &(_, start, bytes) in &ro_layout {
                 unsafe {
-                    ptr::copy_nonoverlapping(bytes.as_ptr(), region.as_mut_ptr().add(start), bytes.len());
+                    ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        region.as_mut_ptr().add(start),
+                        bytes.len(),
+                    );
                 }
             }
             Some(region)
@@ -276,8 +283,8 @@ impl LoadedArtifact {
             rw_cursor = rw_cursor.checked_add(len).ok_or("data/bss size overflow")?;
         }
         let mut rwdata = if rw_cursor > 0 {
-            let mut region = MappedRegion::alloc_page_aligned(rw_cursor)
-                .map_err(|e| format!("{e:?}"))?;
+            let mut region =
+                MappedRegion::alloc_page_aligned(rw_cursor).map_err(|e| format!("{e:?}"))?;
             for &(_, kind, start, len, bytes) in &rw_layout {
                 if kind == SectionKind::Data && !bytes.is_empty() {
                     unsafe {
@@ -359,9 +366,12 @@ impl LoadedArtifact {
         let mut symbols_by_id: BTreeMap<u32, usize> = BTreeMap::new();
         let mut symbols_by_name: BTreeMap<String, usize> = BTreeMap::new();
         for sym in &obj.symbols {
-            let sec = sections
-                .get(&sym.section.0)
-                .ok_or_else(|| format!("symbol {} references unknown section {}", sym.name, sym.section.0))?;
+            let sec = sections.get(&sym.section.0).ok_or_else(|| {
+                format!(
+                    "symbol {} references unknown section {}",
+                    sym.name, sym.section.0
+                )
+            })?;
             let off = usize::try_from(sym.offset).map_err(|_| "symbol offset overflow")?;
             let addr = sec
                 .address
@@ -386,10 +396,11 @@ impl LoadedArtifact {
                     .get(&id.0)
                     .ok_or_else(|| format!("unknown local symbol id {} in relocation", id.0))?,
                 RelocTarget::SectionOffset { section, offset } => {
-                    let sec = sections
-                        .get(&section.0)
-                        .ok_or_else(|| format!("unknown section {} in relocation target", section.0))?;
-                    let off = usize::try_from(offset).map_err(|_| "relocation target offset overflow")?;
+                    let sec = sections.get(&section.0).ok_or_else(|| {
+                        format!("unknown section {} in relocation target", section.0)
+                    })?;
+                    let off =
+                        usize::try_from(offset).map_err(|_| "relocation target offset overflow")?;
                     sec.address
                         .checked_add(off)
                         .ok_or("relocation target address overflow")?
@@ -409,11 +420,15 @@ impl LoadedArtifact {
                 }
                 SectionKind::Rodata => {
                     if reloc.kind != RelocKind::Abs64 {
-                        return Err(format!("unsupported rodata relocation kind: {:?}", reloc.kind));
+                        return Err(format!(
+                            "unsupported rodata relocation kind: {:?}",
+                            reloc.kind
+                        ));
                     }
                     let ro = rodata.as_mut().ok_or("missing rodata mapping")?;
                     let ro_base = ro.as_ptr() as usize;
-                    let off = usize::try_from(reloc.offset).map_err(|_| "rodata reloc offset overflow")?;
+                    let off = usize::try_from(reloc.offset)
+                        .map_err(|_| "rodata reloc offset overflow")?;
                     if off.checked_add(8).is_none_or(|end| end > sec.size) {
                         return Err("rodata relocation out of bounds".into());
                     }
@@ -426,11 +441,15 @@ impl LoadedArtifact {
                 }
                 SectionKind::Data | SectionKind::TlsData => {
                     if reloc.kind != RelocKind::Abs64 {
-                        return Err(format!("unsupported data relocation kind: {:?}", reloc.kind));
+                        return Err(format!(
+                            "unsupported data relocation kind: {:?}",
+                            reloc.kind
+                        ));
                     }
                     let rw = rwdata.as_mut().ok_or("missing data mapping")?;
                     let rw_base = rw.as_ptr() as usize;
-                    let off = usize::try_from(reloc.offset).map_err(|_| "data reloc offset overflow")?;
+                    let off =
+                        usize::try_from(reloc.offset).map_err(|_| "data reloc offset overflow")?;
                     if off.checked_add(8).is_none_or(|end| end > sec.size) {
                         return Err("data relocation out of bounds".into());
                     }

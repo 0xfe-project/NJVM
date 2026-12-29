@@ -7,6 +7,8 @@
 //! Guarded memory is a `PROT_NONE` reservation plus per-page `mprotect` to
 //! `PROT_READ|PROT_WRITE` on `commit_guarded`.
 
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use core::ptr;
 
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]

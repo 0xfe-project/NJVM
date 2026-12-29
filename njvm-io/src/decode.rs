@@ -241,17 +241,20 @@ fn decode_strtab(words: &[u32]) -> Result<Vec<String>, Error> {
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let bytes = r.read_bytes_padded()?;
-        let s = String::from_utf8(bytes).map_err(|e| err(format!("invalid utf8 in STRTAB: {e}")))?;
+        let s =
+            String::from_utf8(bytes).map_err(|e| err(format!("invalid utf8 in STRTAB: {e}")))?;
         out.push(s);
     }
     Ok(out)
 }
 
 fn get_str<'a>(strtab: &'a [String], id: u32) -> Result<&'a str, Error> {
-    strtab
-        .get(id as usize)
-        .map(String::as_str)
-        .ok_or_else(|| err(format!("string id {id} out of bounds (len {})", strtab.len())))
+    strtab.get(id as usize).map(String::as_str).ok_or_else(|| {
+        err(format!(
+            "string id {id} out of bounds (len {})",
+            strtab.len()
+        ))
+    })
 }
 
 fn read_type(r: &mut WordReader<'_>) -> Result<Type, Error> {
@@ -353,8 +356,8 @@ fn read_abi_type(r: &mut WordReader<'_>) -> Result<AbiType, Error> {
 fn decode_module_meta(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
     let mut r = WordReader::new(words);
     let tk_word = r.read_u32()?;
-    let target = decode_target_kind(tk_word)
-        .ok_or_else(|| err(format!("invalid TargetKind: {tk_word}")))?;
+    let target =
+        decode_target_kind(tk_word).ok_or_else(|| err(format!("invalid TargetKind: {tk_word}")))?;
     let packed = r.read_u32()?;
     let ptr_bytes = (packed & 0xFF) as u8;
     let ptr_align = ((packed >> 8) & 0xFF) as u8;
@@ -448,8 +451,8 @@ fn decode_module_meta(words: &[u32], strtab: &[String], module: &mut Module) -> 
     for _ in 0..n {
         let name = get_str(strtab, r.read_u32()?)?.to_owned();
         let kw = r.read_u32()?;
-        let kind = decode_export_kind(kw)
-            .ok_or_else(|| err(format!("invalid ExportKind: {kw}")))?;
+        let kind =
+            decode_export_kind(kw).ok_or_else(|| err(format!("invalid ExportKind: {kw}")))?;
         let index = r.read_u32()?;
         module.exports.push(Export { name, kind, index });
     }
@@ -648,8 +651,11 @@ fn take_expr(table: &mut [Option<Expr>], id: u32) -> Result<Expr, Error> {
     let slot = table
         .get_mut(id as usize)
         .ok_or_else(|| err(format!("expr id {id} out of bounds (bound {bound})")))?;
-    slot.take()
-        .ok_or_else(|| err(format!("expr id {id} referenced more than once or before definition")))
+    slot.take().ok_or_else(|| {
+        err(format!(
+            "expr id {id} referenced more than once or before definition"
+        ))
+    })
 }
 
 fn decode_expr_record(
@@ -666,8 +672,8 @@ fn decode_expr_record(
         }
         EXPR_BINARY => {
             let op_w = r.read_u32()?;
-            let op = decode_binary_op(op_w)
-                .ok_or_else(|| err(format!("invalid BinaryOp: {op_w}")))?;
+            let op =
+                decode_binary_op(op_w).ok_or_else(|| err(format!("invalid BinaryOp: {op_w}")))?;
             let ty = read_type(&mut r)?;
             let l = r.read_u32()?;
             let rhs_id = r.read_u32()?;
@@ -677,8 +683,8 @@ fn decode_expr_record(
         }
         EXPR_UNARY => {
             let op_w = r.read_u32()?;
-            let op = decode_unary_op(op_w)
-                .ok_or_else(|| err(format!("invalid UnaryOp: {op_w}")))?;
+            let op =
+                decode_unary_op(op_w).ok_or_else(|| err(format!("invalid UnaryOp: {op_w}")))?;
             let ty = read_type(&mut r)?;
             let v = r.read_u32()?;
             let val = Box::new(take_expr(table, v)?);
@@ -1286,8 +1292,7 @@ fn decode_one_op(r: &mut WordReader<'_>, exprs: &mut [Option<Expr>]) -> Result<O
         }
         OP_ATOMIC => {
             let ow = pr.read_u32()?;
-            let op = decode_atomic_op(ow)
-                .ok_or_else(|| err(format!("invalid AtomicOp: {ow}")))?;
+            let op = decode_atomic_op(ow).ok_or_else(|| err(format!("invalid AtomicOp: {ow}")))?;
             let width = pr.read_u32()? as u8;
             let offset = pr.read_u32()?;
             let ptr = match pr.read_opt_u32()? {

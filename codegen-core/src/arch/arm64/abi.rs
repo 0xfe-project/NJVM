@@ -6,15 +6,13 @@
 //! backend code must come through the accessors below.
 
 use crate::{
+    backend::BackendConfig,
     error::WasmError,
-    
-        backend::BackendConfig,
-        machine::machine_ir::{
-            gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
-            MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
-        },
-        runtime_abi::preserved::io as preserved_io,
-    
+    machine::machine_ir::{
+        gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
+        MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
+    },
+    runtime_abi::preserved::io as preserved_io,
 };
 
 use super::reg::{Arm64FpReg, Arm64Reg};
@@ -69,7 +67,6 @@ const FP_DYNAMIC_CALLER_SAVED: &[Arm64FpReg] = &[
     fp(30),
     fp(31),
 ];
-
 
 struct RegPlan {
     // Fixed MachineIR roles
@@ -474,16 +471,28 @@ mod tests {
 const _: () = {
     assert!(REG_PLAN.ctx.index() != 18, "x18 must never appear as ctx");
     assert!(REG_PLAN.fp.index() != 18, "x18 must never appear as fp");
-    assert!(REG_PLAN.mem0_base.index() != 18, "x18 must never appear as mem0_base");
-    assert!(REG_PLAN.mem0_size.index() != 18, "x18 must never appear as mem0_size");
+    assert!(
+        REG_PLAN.mem0_base.index() != 18,
+        "x18 must never appear as mem0_base"
+    );
+    assert!(
+        REG_PLAN.mem0_size.index() != 18,
+        "x18 must never appear as mem0_size"
+    );
     let mut i = 0;
     while i < REG_PLAN.gp_dynamic.len() {
-        assert!(REG_PLAN.gp_dynamic[i].index() != 18, "x18 must never appear in gp_dynamic");
+        assert!(
+            REG_PLAN.gp_dynamic[i].index() != 18,
+            "x18 must never appear in gp_dynamic"
+        );
         i += 1;
     }
     let mut j = 0;
     while j < REG_PLAN.gp_scratch.len() {
-        assert!(REG_PLAN.gp_scratch[j].index() != 18, "x18 must never appear in gp_scratch");
+        assert!(
+            REG_PLAN.gp_scratch[j].index() != 18,
+            "x18 must never appear in gp_scratch"
+        );
         j += 1;
     }
 };

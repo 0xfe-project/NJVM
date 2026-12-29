@@ -9,16 +9,14 @@ use crate::collections;
 use crate::machine::machine_ir::MachineAddr;
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            MachineBlock, MachineBlockId, MachineBlockParam, MachineFloatWidth, MachineFuncId,
-            MachineIndexExtend, MachineInst, MachineInstKind, MachineLoadExtension,
-            MachineMemWidth, MachineReg, MachineReturnAbi, MachineStorageType, MachineTerminator,
-            MachineTrapKind, MachineValue, MACHINE_CTX_REG, MACHINE_FP_REG, MACHINE_MEM0_BASE_REG,
-            MACHINE_MEM0_SIZE_REG,
-        },
-        runtime_abi::ctx_offset,
-    
+    machine::machine_ir::{
+        MachineBlock, MachineBlockId, MachineBlockParam, MachineFloatWidth, MachineFuncId,
+        MachineIndexExtend, MachineInst, MachineInstKind, MachineLoadExtension, MachineMemWidth,
+        MachineReg, MachineReturnAbi, MachineStorageType, MachineTerminator, MachineTrapKind,
+        MachineValue, MACHINE_CTX_REG, MACHINE_FP_REG, MACHINE_MEM0_BASE_REG,
+        MACHINE_MEM0_SIZE_REG,
+    },
+    runtime_abi::ctx_offset,
 };
 
 use super::abi::{max_fp_machine_regs, max_total_machine_regs};
@@ -35,7 +33,6 @@ use crate::arch::common::{
     scratch_pool::ScratchPool,
     types::ParallelSource,
 };
-
 
 // ── Frame layout constants ───────────────────────────────────────────────────
 
@@ -77,8 +74,6 @@ pub(super) struct BranchFixup {
     pub label: usize,
     pub kind: BranchFixupKind,
 }
-
-
 
 // ── Arm64Backend ─────────────────────────────────────────────────────────────
 
@@ -272,16 +267,13 @@ impl<'a> Arm64Backend<'a> {
                         has_body_host_frame |= reg == abi::host_lr_reg();
                     }
                 });
-                crate::machine::peephole::helpers::visit_source_values(
-                    &inst.kind,
-                    |value| {
-                        if let MachineValue::Reg(machine) = *value {
-                            if let Ok(reg) = abi::map_reg(machine) {
-                                used_phys[reg.index() as usize] = true;
-                            }
+                crate::machine::peephole::helpers::visit_source_values(&inst.kind, |value| {
+                    if let MachineValue::Reg(machine) = *value {
+                        if let Ok(reg) = abi::map_reg(machine) {
+                            used_phys[reg.index() as usize] = true;
                         }
-                    },
-                );
+                    }
+                });
             }
             crate::machine::peephole::helpers::visit_terminator_source_regs(
                 &block.terminator,
@@ -314,8 +306,7 @@ impl<'a> Arm64Backend<'a> {
             }
             let reg = MachineReg(index as u16);
             if core.is_fp_reg(reg) {
-                let Some(fp_index) = crate::machine::machine_ir::fp_reg_index(reg, config)
-                else {
+                let Some(fp_index) = crate::machine::machine_ir::fp_reg_index(reg, config) else {
                     continue;
                 };
                 let Some(mapped) = abi::fp_machine_reg(fp_index) else {
@@ -1297,9 +1288,6 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     }
 }
 
-
-
-
 impl<'a> Arm64Backend<'a> {
     pub(super) fn materialize_const_ptr(
         &mut self,
@@ -1310,13 +1298,13 @@ impl<'a> Arm64Backend<'a> {
         let start = self.core.text.len();
         self.core.text.emit_u32(enc::adrp_zero(dst));
         self.core.text.emit_u32(enc::add_imm_64(dst, dst, 0));
-        self.core.const_pool_patches.push(
-            crate::arch::common::types::ConstPoolPatch {
+        self.core
+            .const_pool_patches
+            .push(crate::arch::common::types::ConstPoolPatch {
                 literal_offset: start,
                 const_id,
                 old_address,
-            },
-        );
+            });
     }
 
     pub(super) fn materialize_host_symbol(
@@ -1327,12 +1315,12 @@ impl<'a> Arm64Backend<'a> {
         let start = self.core.text.len();
         self.core.text.emit_u32(enc::adrp_zero(dst));
         self.core.text.emit_u32(enc::ldr_64_zero_offset(dst, dst));
-        self.core.host_symbol_patches.push(
-            crate::arch::common::types::HostSymbolPatch {
+        self.core
+            .host_symbol_patches
+            .push(crate::arch::common::types::HostSymbolPatch {
                 literal_offset: start,
                 symbol,
-            },
-        );
+            });
     }
 }
 
@@ -1382,10 +1370,7 @@ mod tests {
             None
         }
 
-        fn const_ptr(
-            &self,
-            _id: crate::machine::machine_ir::MachineConstId,
-        ) -> Option<*const u8> {
+        fn const_ptr(&self, _id: crate::machine::machine_ir::MachineConstId) -> Option<*const u8> {
             None
         }
     }

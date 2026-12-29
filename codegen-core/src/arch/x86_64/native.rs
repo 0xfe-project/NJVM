@@ -26,12 +26,7 @@ const SYSV_GP_ARGS: [X86Reg; 6] = [
     X86Reg::R8,
     X86Reg::R9,
 ];
-const WIN64_GP_ARGS: [X86Reg; 4] = [
-    X86Reg::RCX,
-    X86Reg::RDX,
-    X86Reg::R8,
-    X86Reg::R9,
-];
+const WIN64_GP_ARGS: [X86Reg; 4] = [X86Reg::RCX, X86Reg::RDX, X86Reg::R8, X86Reg::R9];
 const WIN64_CALLEE_SAVED_GP: [X86Reg; 8] = [
     X86Reg::RBX,
     X86Reg::RBP,
@@ -118,11 +113,8 @@ fn emit_parallel_gp_moves(
     pairs: &[(X86Reg, X86Reg)],
     scratch: X86Reg,
 ) {
-    let mut pending: Vec<(X86Reg, X86Reg)> = pairs
-        .iter()
-        .copied()
-        .filter(|(d, s)| d != s)
-        .collect();
+    let mut pending: Vec<(X86Reg, X86Reg)> =
+        pairs.iter().copied().filter(|(d, s)| d != s).collect();
     while !pending.is_empty() {
         // Find a move whose dst is not read as a src by any other pending move.
         if let Some(pos) = pending
@@ -145,7 +137,12 @@ fn emit_parallel_gp_moves(
     }
 }
 
-fn emit_movdqu_load(e: &mut crate::arch::common::text_emitter::TextEmitter, xmm: u8, base: X86Reg, disp: i32) {
+fn emit_movdqu_load(
+    e: &mut crate::arch::common::text_emitter::TextEmitter,
+    xmm: u8,
+    base: X86Reg,
+    disp: i32,
+) {
     e.emit_u8(0xF3);
     let r = (xmm >> 3) & 1;
     let b = if base.needs_rex_ext() { 1 } else { 0 };
@@ -161,7 +158,12 @@ fn emit_movdqu_load(e: &mut crate::arch::common::text_emitter::TextEmitter, xmm:
     e.emit_bytes(&disp.to_le_bytes());
 }
 
-fn emit_movdqu_store(e: &mut crate::arch::common::text_emitter::TextEmitter, base: X86Reg, disp: i32, xmm: u8) {
+fn emit_movdqu_store(
+    e: &mut crate::arch::common::text_emitter::TextEmitter,
+    base: X86Reg,
+    disp: i32,
+    xmm: u8,
+) {
     e.emit_u8(0xF3);
     let r = (xmm >> 3) & 1;
     let b = if base.needs_rex_ext() { 1 } else { 0 };
@@ -278,7 +280,8 @@ impl<'a> X86_64Backend<'a> {
                 mark_reg(p.reg, &mut used_mask);
             }
             for inst in &block.ops {
-                inst.kind.for_each_defined_reg(|r| mark_reg(r, &mut used_mask));
+                inst.kind
+                    .for_each_defined_reg(|r| mark_reg(r, &mut used_mask));
                 crate::machine::peephole::helpers::visit_source_values(&inst.kind, |v| {
                     if let MachineValue::Reg(r) = *v {
                         mark_reg(r, &mut used_mask);
@@ -331,8 +334,8 @@ impl<'a> X86_64Backend<'a> {
 
         let pushed_plus_ret = (saved_gp.len() as u32) * 8 + 8;
         let caller_stack_base = (alloc + pushed_plus_ret) as i32;
-        let has_agg_ret = ctx.meta.c_abi_ret_buf_offset.is_some()
-            || ctx.meta.c_abi_sret_save_offset.is_some();
+        let has_agg_ret =
+            ctx.meta.c_abi_ret_buf_offset.is_some() || ctx.meta.c_abi_sret_save_offset.is_some();
         let has_agg_param = ctx.meta.c_abi_param_buf_offsets.iter().any(|o| o.is_some());
         let has_c_abi_agg = has_agg_ret || has_agg_param;
         let ir_param_count = usize::from(has_agg_ret) + ctx.meta.abi_plan.args.len();
@@ -349,7 +352,14 @@ impl<'a> X86_64Backend<'a> {
                     ok = false;
                     break;
                 }
-                if ctx.meta.param_spill_offsets.get(i).copied().flatten().is_none() {
+                if ctx
+                    .meta
+                    .param_spill_offsets
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .is_none()
+                {
                     let Some(mp) = ctx.entry_params.get(cursor) else {
                         ok = false;
                         break;
@@ -357,7 +367,10 @@ impl<'a> X86_64Backend<'a> {
                     cursor += 1;
                     let ty_ok = match place {
                         Place::Gp(_) => {
-                            matches!(mp.ty, MachineStorageType::GpWord | MachineStorageType::GpI64)
+                            matches!(
+                                mp.ty,
+                                MachineStorageType::GpWord | MachineStorageType::GpI64
+                            )
                         }
                         Place::Fp(_) => matches!(
                             mp.ty,
@@ -481,7 +494,12 @@ impl<'a> X86_64Backend<'a> {
                                 );
                             }
                             Place::Sret => {
-                                enc::store_64(&mut self.core.text, fp, dst_off, native_sret_reg(target_abi));
+                                enc::store_64(
+                                    &mut self.core.text,
+                                    fp,
+                                    dst_off,
+                                    native_sret_reg(target_abi),
+                                );
                             }
                         }
                     }
@@ -497,16 +515,42 @@ impl<'a> X86_64Backend<'a> {
                             Place::Gp(idx) => {
                                 let src = native_gp_arg_reg(target_abi, idx);
                                 match piece.bytes {
-                                    1 => enc::store_8(&mut self.core.text, X86Reg::RSP, dst_off, src),
-                                    2 => enc::store_16(&mut self.core.text, X86Reg::RSP, dst_off, src),
-                                    4 => enc::store_32(&mut self.core.text, X86Reg::RSP, dst_off, src),
-                                    _ => enc::store_64(&mut self.core.text, X86Reg::RSP, dst_off, src),
+                                    1 => {
+                                        enc::store_8(&mut self.core.text, X86Reg::RSP, dst_off, src)
+                                    }
+                                    2 => enc::store_16(
+                                        &mut self.core.text,
+                                        X86Reg::RSP,
+                                        dst_off,
+                                        src,
+                                    ),
+                                    4 => enc::store_32(
+                                        &mut self.core.text,
+                                        X86Reg::RSP,
+                                        dst_off,
+                                        src,
+                                    ),
+                                    _ => enc::store_64(
+                                        &mut self.core.text,
+                                        X86Reg::RSP,
+                                        dst_off,
+                                        src,
+                                    ),
                                 }
                             }
                             Place::Fp(idx) => match piece.bytes {
-                                4 => enc::movss_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
-                                8 => enc::movsd_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
-                                _ => emit_movdqu_store(&mut self.core.text, X86Reg::RSP, dst_off, idx),
+                                4 => {
+                                    enc::movss_store(&mut self.core.text, X86Reg::RSP, dst_off, idx)
+                                }
+                                8 => {
+                                    enc::movsd_store(&mut self.core.text, X86Reg::RSP, dst_off, idx)
+                                }
+                                _ => emit_movdqu_store(
+                                    &mut self.core.text,
+                                    X86Reg::RSP,
+                                    dst_off,
+                                    idx,
+                                ),
                             },
                             Place::Stack(off) => {
                                 emit_mem_copy(
@@ -520,7 +564,12 @@ impl<'a> X86_64Backend<'a> {
                                 );
                             }
                             Place::Sret => {
-                                enc::store_64(&mut self.core.text, X86Reg::RSP, dst_off, native_sret_reg(target_abi));
+                                enc::store_64(
+                                    &mut self.core.text,
+                                    X86Reg::RSP,
+                                    dst_off,
+                                    native_sret_reg(target_abi),
+                                );
                             }
                         }
                     }
@@ -550,12 +599,14 @@ impl<'a> X86_64Backend<'a> {
                         MachineStorageType::Fp32 => {
                             let dst = self.map_fp_reg(mparam.reg)? as u8;
                             enc::movss_load(&mut self.core.text, dst, X86Reg::RSP, stage_off);
-                            self.core.set_fp_reg_width(mparam.reg, MachineFloatWidth::F32)?;
+                            self.core
+                                .set_fp_reg_width(mparam.reg, MachineFloatWidth::F32)?;
                         }
                         MachineStorageType::Fp64 => {
                             let dst = self.map_fp_reg(mparam.reg)? as u8;
                             enc::movsd_load(&mut self.core.text, dst, X86Reg::RSP, stage_off);
-                            self.core.set_fp_reg_width(mparam.reg, MachineFloatWidth::F64)?;
+                            self.core
+                                .set_fp_reg_width(mparam.reg, MachineFloatWidth::F64)?;
                         }
                         MachineStorageType::V128 => {
                             let dst = self.map_fp_reg(mparam.reg)? as u8;
@@ -643,7 +694,9 @@ impl<'a> X86_64Backend<'a> {
                     }
                 }
                 MachineReturnValue::ScalarGpPair { .. } => {
-                    return Err(WasmError::internal("x86_64 native return does not use GP pair"));
+                    return Err(WasmError::internal(
+                        "x86_64 native return does not use GP pair",
+                    ));
                 }
             }
         } else if ctx.meta.signature.ret == AbiType::V128 {
@@ -775,7 +828,9 @@ impl<'a> X86_64Backend<'a> {
         self.core.native_relocs.push(NativeRelocPatch {
             offset: reloc_off,
             kind: RelocKind::X64PcRel32,
-            target: NativeRelocTarget::LocalFunc(crate::machine::machine_ir::MachineFuncId(func_idx)),
+            target: NativeRelocTarget::LocalFunc(crate::machine::machine_ir::MachineFuncId(
+                func_idx,
+            )),
             addend: -4,
         });
         Ok(())
@@ -817,10 +872,9 @@ impl<'a> X86_64Backend<'a> {
         let (param_abi_types, ret_abi_type): (Vec<AbiType>, AbiType) = match target {
             NativeCallCTarget::LocalFunc(_) => (Vec::new(), AbiType::Void),
             NativeCallCTarget::ExternFunc(_) | NativeCallCTarget::Indirect(_) => {
-                let sig = ctx
-                    .call_c_sigs
-                    .get(sig_idx as usize)
-                    .ok_or_else(|| WasmError::internal("unknown CallC sig_idx in x86_64 backend"))?;
+                let sig = ctx.call_c_sigs.get(sig_idx as usize).ok_or_else(|| {
+                    WasmError::internal("unknown CallC sig_idx in x86_64 backend")
+                })?;
                 (sig.params.clone(), sig.ret)
             }
         };
@@ -848,27 +902,33 @@ impl<'a> X86_64Backend<'a> {
                 NativeCallCTarget::Indirect(_) => false,
             }
             && args.len() == plan.args.len()
-            && args.iter().zip(plan.args.iter()).enumerate().all(|(i, ((src, st), a))| {
-                !param_abi_types
-                    .get(i)
-                    .is_some_and(|t| matches!(t, AbiType::Struct(_)))
-                    && a.pieces.len() == 1
-                    && match (src, st, a.pieces[0].place) {
-                        (
-                            NativeCallCArg::Value(MachineValue::Reg(_) | MachineValue::Imm64(_)),
-                            MachineStorageType::GpWord | MachineStorageType::GpI64,
-                            Place::Gp(_),
-                        ) => true,
-                        (
-                            NativeCallCArg::Value(MachineValue::Reg(_)),
-                            MachineStorageType::Fp32
-                            | MachineStorageType::Fp64
-                            | MachineStorageType::V128,
-                            Place::Fp(_),
-                        ) => true,
-                        _ => false,
-                    }
-            })
+            && args
+                .iter()
+                .zip(plan.args.iter())
+                .enumerate()
+                .all(|(i, ((src, st), a))| {
+                    !param_abi_types
+                        .get(i)
+                        .is_some_and(|t| matches!(t, AbiType::Struct(_)))
+                        && a.pieces.len() == 1
+                        && match (src, st, a.pieces[0].place) {
+                            (
+                                NativeCallCArg::Value(
+                                    MachineValue::Reg(_) | MachineValue::Imm64(_),
+                                ),
+                                MachineStorageType::GpWord | MachineStorageType::GpI64,
+                                Place::Gp(_),
+                            ) => true,
+                            (
+                                NativeCallCArg::Value(MachineValue::Reg(_)),
+                                MachineStorageType::Fp32
+                                | MachineStorageType::Fp64
+                                | MachineStorageType::V128,
+                                Place::Fp(_),
+                            ) => true,
+                            _ => false,
+                        }
+                })
             && match result {
                 None => true,
                 Some((_, MachineStorageType::GpWord | MachineStorageType::GpI64)) => {
@@ -876,9 +936,7 @@ impl<'a> X86_64Backend<'a> {
                 }
                 Some((
                     _,
-                    MachineStorageType::Fp32
-                    | MachineStorageType::Fp64
-                    | MachineStorageType::V128,
+                    MachineStorageType::Fp32 | MachineStorageType::Fp64 | MachineStorageType::V128,
                 )) => plan.result.len() == 1 && matches!(plan.result[0].place, Place::Fp(0)),
             };
 
@@ -954,10 +1012,18 @@ impl<'a> X86_64Backend<'a> {
                     MachineStorageType::GpWord | MachineStorageType::GpI64 => {
                         let dst_reg = self.map_gp_reg(dst_mreg)?;
                         match ret_abi_type {
-                            AbiType::I8 => enc::movsx_r64_r8(&mut self.core.text, dst_reg, X86Reg::RAX),
-                            AbiType::U8 => enc::movzx_r32_r8(&mut self.core.text, dst_reg, X86Reg::RAX),
-                            AbiType::I16 => enc::movsx_r64_r16(&mut self.core.text, dst_reg, X86Reg::RAX),
-                            AbiType::U16 => enc::movzx_r32_r16(&mut self.core.text, dst_reg, X86Reg::RAX),
+                            AbiType::I8 => {
+                                enc::movsx_r64_r8(&mut self.core.text, dst_reg, X86Reg::RAX)
+                            }
+                            AbiType::U8 => {
+                                enc::movzx_r32_r8(&mut self.core.text, dst_reg, X86Reg::RAX)
+                            }
+                            AbiType::I16 => {
+                                enc::movsx_r64_r16(&mut self.core.text, dst_reg, X86Reg::RAX)
+                            }
+                            AbiType::U16 => {
+                                enc::movzx_r32_r16(&mut self.core.text, dst_reg, X86Reg::RAX)
+                            }
                             AbiType::I32 | AbiType::U32 => {
                                 enc::mov_rr_32(&mut self.core.text, dst_reg, X86Reg::RAX);
                             }
@@ -973,14 +1039,16 @@ impl<'a> X86_64Backend<'a> {
                         if dst_xmm != 0 {
                             enc::movaps_rr(&mut self.core.text, dst_xmm, 0);
                         }
-                        self.core.set_fp_reg_width(dst_mreg, MachineFloatWidth::F32)?;
+                        self.core
+                            .set_fp_reg_width(dst_mreg, MachineFloatWidth::F32)?;
                     }
                     MachineStorageType::Fp64 => {
                         let dst_xmm = self.map_fp_reg(dst_mreg)? as u8;
                         if dst_xmm != 0 {
                             enc::movaps_rr(&mut self.core.text, dst_xmm, 0);
                         }
-                        self.core.set_fp_reg_width(dst_mreg, MachineFloatWidth::F64)?;
+                        self.core
+                            .set_fp_reg_width(dst_mreg, MachineFloatWidth::F64)?;
                     }
                     MachineStorageType::V128 => {
                         let dst_xmm = self.map_fp_reg(dst_mreg)? as u8;
@@ -1008,7 +1076,11 @@ impl<'a> X86_64Backend<'a> {
         for a in &plan.args {
             arg_slots.push(frame);
             frame = frame
-                .checked_add(if a.copy.is_some() { 16 } else { round16(a.size.max(16)) })
+                .checked_add(if a.copy.is_some() {
+                    16
+                } else {
+                    round16(a.size.max(16))
+                })
                 .ok_or_else(|| WasmError::internal("x86_64 NativeCallC frame overflow"))?;
         }
         frame = round16(frame);
@@ -1017,7 +1089,12 @@ impl<'a> X86_64Backend<'a> {
 
         if save_volatiles {
             for (i, &g) in VOLATILE_GP.iter().enumerate() {
-                enc::store_64(&mut self.core.text, X86Reg::RSP, (save_gp_off + (i as u32) * 8) as i32, g);
+                enc::store_64(
+                    &mut self.core.text,
+                    X86Reg::RSP,
+                    (save_gp_off + (i as u32) * 8) as i32,
+                    g,
+                );
             }
             for i in 0..14u8 {
                 emit_movdqu_store(
@@ -1065,7 +1142,13 @@ impl<'a> X86_64Backend<'a> {
                             X86Reg::RAX,
                         );
                         if let Some(c) = a.copy {
-                            enc::lea_offset(&mut self.core.text, true, X86Reg::RAX, X86Reg::RSP, c as i32);
+                            enc::lea_offset(
+                                &mut self.core.text,
+                                true,
+                                X86Reg::RAX,
+                                X86Reg::RSP,
+                                c as i32,
+                            );
                             enc::store_64(&mut self.core.text, X86Reg::RSP, slot_off, X86Reg::RAX);
                         }
                     } else {
@@ -1084,7 +1167,11 @@ impl<'a> X86_64Backend<'a> {
                     if is_struct {
                         let src_ptr = match val {
                             MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                            _ => return Err(WasmError::internal("CallC struct arg must be pointer reg")),
+                            _ => {
+                                return Err(WasmError::internal(
+                                    "CallC struct arg must be pointer reg",
+                                ))
+                            }
                         };
                         let copy_dst = a.copy.map_or(slot_off, |c| c as i32);
                         emit_mem_copy(
@@ -1097,7 +1184,13 @@ impl<'a> X86_64Backend<'a> {
                             X86Reg::RAX,
                         );
                         if let Some(c) = a.copy {
-                            enc::lea_offset(&mut self.core.text, true, X86Reg::RAX, X86Reg::RSP, c as i32);
+                            enc::lea_offset(
+                                &mut self.core.text,
+                                true,
+                                X86Reg::RAX,
+                                X86Reg::RSP,
+                                c as i32,
+                            );
                             enc::store_64(&mut self.core.text, X86Reg::RSP, slot_off, X86Reg::RAX);
                         }
                     } else {
@@ -1117,12 +1210,22 @@ impl<'a> X86_64Backend<'a> {
                                 }
                                 MachineStorageType::V128 => {
                                     let f = self.map_fp_reg(r)? as u8;
-                                    emit_movdqu_store(&mut self.core.text, X86Reg::RSP, slot_off, f);
+                                    emit_movdqu_store(
+                                        &mut self.core.text,
+                                        X86Reg::RSP,
+                                        slot_off,
+                                        f,
+                                    );
                                 }
                             },
                             MachineValue::Imm64(imm) => {
                                 enc::mov_ri_64(&mut self.core.text, X86Reg::RAX, imm);
-                                enc::store_64(&mut self.core.text, X86Reg::RSP, slot_off, X86Reg::RAX);
+                                enc::store_64(
+                                    &mut self.core.text,
+                                    X86Reg::RSP,
+                                    slot_off,
+                                    X86Reg::RAX,
+                                );
                             }
                             MachineValue::ReservedReg(_) => {
                                 return Err(WasmError::internal("CallC arg cannot be ReservedReg"));
@@ -1135,7 +1238,12 @@ impl<'a> X86_64Backend<'a> {
 
         let hidden_sret = plan.result.first().is_some_and(|p| p.place == Place::Sret);
         if hidden_sret {
-            enc::load_64(&mut self.core.text, native_sret_reg(target_abi), X86Reg::RSP, sret_off as i32);
+            enc::load_64(
+                &mut self.core.text,
+                native_sret_reg(target_abi),
+                X86Reg::RSP,
+                sret_off as i32,
+            );
         }
         for (a, &slot) in plan.args.iter().zip(arg_slots.iter()) {
             for &p in &a.pieces {
@@ -1167,7 +1275,12 @@ impl<'a> X86_64Backend<'a> {
                         );
                     }
                     Place::Sret => {
-                        enc::load_64(&mut self.core.text, native_sret_reg(target_abi), X86Reg::RSP, src_off);
+                        enc::load_64(
+                            &mut self.core.text,
+                            native_sret_reg(target_abi),
+                            X86Reg::RSP,
+                            src_off,
+                        );
                     }
                 }
             }
@@ -1197,7 +1310,12 @@ impl<'a> X86_64Backend<'a> {
                 });
             }
             NativeCallCTarget::Indirect(_) => {
-                enc::load_64(&mut self.core.text, X86Reg::R10, X86Reg::RSP, target_off as i32);
+                enc::load_64(
+                    &mut self.core.text,
+                    X86Reg::R10,
+                    X86Reg::RSP,
+                    target_off as i32,
+                );
                 enc::call_reg(&mut self.core.text, X86Reg::R10);
             }
         }
@@ -1225,7 +1343,12 @@ impl<'a> X86_64Backend<'a> {
             }
             if let AbiType::Struct(sid) = ret_abi_type {
                 let sz = ctx.abi_structs[sid.0 as usize].size;
-                enc::load_64(&mut self.core.text, X86Reg::R10, X86Reg::RSP, sret_off as i32);
+                enc::load_64(
+                    &mut self.core.text,
+                    X86Reg::R10,
+                    X86Reg::RSP,
+                    sret_off as i32,
+                );
                 emit_mem_copy(
                     &mut self.core.text,
                     X86Reg::RSP,
@@ -1240,7 +1363,12 @@ impl<'a> X86_64Backend<'a> {
 
         if save_volatiles {
             for (i, &g) in VOLATILE_GP.iter().enumerate() {
-                enc::load_64(&mut self.core.text, g, X86Reg::RSP, (save_gp_off + (i as u32) * 8) as i32);
+                enc::load_64(
+                    &mut self.core.text,
+                    g,
+                    X86Reg::RSP,
+                    (save_gp_off + (i as u32) * 8) as i32,
+                );
             }
             for i in 0..14u8 {
                 emit_movdqu_load(
@@ -1257,23 +1385,35 @@ impl<'a> X86_64Backend<'a> {
                 MachineStorageType::GpWord | MachineStorageType::GpI64 => {
                     let g = self.map_gp_reg(dst_reg)?;
                     match ret_abi_type {
-                        AbiType::I8 => enc::load_s8_64(&mut self.core.text, g, X86Reg::RSP, result_off as i32),
-                        AbiType::U8 => enc::load_u8(&mut self.core.text, g, X86Reg::RSP, result_off as i32),
-                        AbiType::I16 => enc::load_s16_64(&mut self.core.text, g, X86Reg::RSP, result_off as i32),
-                        AbiType::U16 => enc::load_u16(&mut self.core.text, g, X86Reg::RSP, result_off as i32),
-                        AbiType::I32 | AbiType::U32 => enc::load_32(&mut self.core.text, g, X86Reg::RSP, result_off as i32),
+                        AbiType::I8 => {
+                            enc::load_s8_64(&mut self.core.text, g, X86Reg::RSP, result_off as i32)
+                        }
+                        AbiType::U8 => {
+                            enc::load_u8(&mut self.core.text, g, X86Reg::RSP, result_off as i32)
+                        }
+                        AbiType::I16 => {
+                            enc::load_s16_64(&mut self.core.text, g, X86Reg::RSP, result_off as i32)
+                        }
+                        AbiType::U16 => {
+                            enc::load_u16(&mut self.core.text, g, X86Reg::RSP, result_off as i32)
+                        }
+                        AbiType::I32 | AbiType::U32 => {
+                            enc::load_32(&mut self.core.text, g, X86Reg::RSP, result_off as i32)
+                        }
                         _ => enc::load_64(&mut self.core.text, g, X86Reg::RSP, result_off as i32),
                     }
                 }
                 MachineStorageType::Fp32 => {
                     let f = self.map_fp_reg(dst_reg)? as u8;
                     enc::movss_load(&mut self.core.text, f, X86Reg::RSP, result_off as i32);
-                    self.core.set_fp_reg_width(dst_reg, MachineFloatWidth::F32)?;
+                    self.core
+                        .set_fp_reg_width(dst_reg, MachineFloatWidth::F32)?;
                 }
                 MachineStorageType::Fp64 => {
                     let f = self.map_fp_reg(dst_reg)? as u8;
                     enc::movsd_load(&mut self.core.text, f, X86Reg::RSP, result_off as i32);
-                    self.core.set_fp_reg_width(dst_reg, MachineFloatWidth::F64)?;
+                    self.core
+                        .set_fp_reg_width(dst_reg, MachineFloatWidth::F64)?;
                 }
                 MachineStorageType::V128 => {
                     let f = self.map_fp_reg(dst_reg)? as u8;

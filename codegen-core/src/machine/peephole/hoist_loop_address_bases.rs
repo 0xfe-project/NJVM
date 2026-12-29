@@ -615,9 +615,7 @@ pub(super) fn visit_edges_mut(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::machine_ir::{
-        MachineBranchCond, MachineEdge, MachineLoadExtension,
-    };
+    use crate::machine::machine_ir::{MachineBranchCond, MachineEdge, MachineLoadExtension};
 
     #[test]
     fn natural_loop_members_are_sorted_unique_and_stop_at_the_header() {

@@ -6,18 +6,16 @@ use crate::simd_op::OpcodeFD;
 use crate::middle::ssa_ir::ir::DecodedOperand;
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            machine_ptr_width, MachineAddr, MachineBlockId, MachineBranchCond, MachineCompareKind,
-            MachineConvertOp, MachineEdge, MachineInst, MachineInstKind, MachineIntBinaryOp,
-            MachineIntWidth, MachineLoadExtension, MachineMemWidth, MachineReg, MachineRegOwner,
-            MachineSign, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
-            MACHINE_MEM0_BASE_REG,
-        },
-        middle::ssa_ir::ir::{SsaOperand, SsaValue},
-        runtime_abi::native_runtime_abi_layout,
-        sir::primitive_op::PrimitiveOpKind,
-    
+    machine::machine_ir::{
+        machine_ptr_width, MachineAddr, MachineBlockId, MachineBranchCond, MachineCompareKind,
+        MachineConvertOp, MachineEdge, MachineInst, MachineInstKind, MachineIntBinaryOp,
+        MachineIntWidth, MachineLoadExtension, MachineMemWidth, MachineReg, MachineRegOwner,
+        MachineSign, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
+        MACHINE_MEM0_BASE_REG,
+    },
+    middle::ssa_ir::ir::{SsaOperand, SsaValue},
+    runtime_abi::native_runtime_abi_layout,
+    sir::primitive_op::PrimitiveOpKind,
 };
 
 use super::{

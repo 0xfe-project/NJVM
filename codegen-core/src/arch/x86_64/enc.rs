@@ -328,8 +328,6 @@ pub(crate) fn bextr_rrr(e: &mut TextEmitter, w64: bool, dst: X86Reg, src: X86Reg
     emit_modrm_rr(e, dst, src);
 }
 
-
-
 #[cfg(test)]
 mod lea_tests {
     use super::*;
@@ -2549,8 +2547,6 @@ pub(crate) fn add_rsp_imm32(e: &mut TextEmitter, imm32: u32) {
     e.emit_bytes(&[0x48, 0x81, 0xC4]);
     e.emit_bytes(&imm32.to_le_bytes());
 }
-
-
 
 #[cfg(test)]
 mod cmp_mem_encoding_tests {

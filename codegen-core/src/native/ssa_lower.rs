@@ -142,12 +142,8 @@ fn check_native_target(target: TargetSpec, module: &Module) -> Result<()> {
         (TargetOs::Darwin, TargetArch::AArch64, TargetAbi::Aapcs64Darwin) => {
             TargetLayout::darwin_arm64()
         }
-        (TargetOs::Ios, TargetArch::AArch64, TargetAbi::Aapcs64Darwin) => {
-            TargetLayout::ios_arm64()
-        }
-        (TargetOs::Windows, TargetArch::X86_64, TargetAbi::Win64) => {
-            TargetLayout::windows_x86_64()
-        }
+        (TargetOs::Ios, TargetArch::AArch64, TargetAbi::Aapcs64Darwin) => TargetLayout::ios_arm64(),
+        (TargetOs::Windows, TargetArch::X86_64, TargetAbi::Win64) => TargetLayout::windows_x86_64(),
         (TargetOs::Windows, TargetArch::AArch64, TargetAbi::Aapcs64Windows) => {
             TargetLayout::windows_arm64()
         }
@@ -208,7 +204,8 @@ pub fn lower_module_to_ssa(
             Some(name) => (name, true),
             None => (format!(".Lnjvm_{i}"), false),
         };
-        let lowered = lower_function_to_ssa(target, module, i as u32, func, &name, exported, level)?;
+        let lowered =
+            lower_function_to_ssa(target, module, i as u32, func, &name, exported, level)?;
         functions.push(lowered);
     }
 
@@ -294,7 +291,9 @@ pub fn lower_function_to_ssa(
             return Err(bad("func_c_abi_sig parameter count mismatch"));
         }
         if has_agg_ret && !func.results.is_empty() {
-            return Err(bad("func_c_abi_sig aggregate return function must have void IR results"));
+            return Err(bad(
+                "func_c_abi_sig aggregate return function must have void IR results",
+            ));
         }
     }
     let frame_bytes = frame_storage.map_or(0, |(_, size)| size);
@@ -477,8 +476,7 @@ impl<'a> FunctionLowerer<'a> {
             *slot = ptr;
         }
 
-        let block0_has_separate_header =
-            !ranges.is_empty() && ranges[0].label.is_some();
+        let block0_has_separate_header = !ranges.is_empty() && ranges[0].label.is_some();
         if block0_has_separate_header {
             let edge = self.edge_to_block(0);
             self.builder
@@ -605,7 +603,12 @@ impl<'a> FunctionLowerer<'a> {
         let mut args = Vec::with_capacity(live_locals.len());
         for &loc in live_locals {
             let v = self.env[loc];
-            debug_assert!(v.is_some(), "live-in local {} has no SSA definition on edge to block {}", loc, block_idx);
+            debug_assert!(
+                v.is_some(),
+                "live-in local {} has no SSA definition on edge to block {}",
+                loc,
+                block_idx
+            );
             args.push(v);
         }
         SsaBuilder::edge(
@@ -668,14 +671,26 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Expr::Binary { lhs, rhs, .. }
                 | Expr::SimdBinary { lhs, rhs, .. }
-                | Expr::SimdShift { vec: lhs, shift: rhs, .. }
-                | Expr::SimdReplaceLane { vec: lhs, val: rhs, .. }
+                | Expr::SimdShift {
+                    vec: lhs,
+                    shift: rhs,
+                    ..
+                }
+                | Expr::SimdReplaceLane {
+                    vec: lhs, val: rhs, ..
+                }
                 | Expr::SimdShuffle { lhs, rhs, .. }
-                | Expr::SimdLoadLane { ptr: lhs, vec: rhs, .. } => {
+                | Expr::SimdLoadLane {
+                    ptr: lhs, vec: rhs, ..
+                } => {
                     scan_expr(lhs, use_b, def_b, n_locals);
                     scan_expr(rhs, use_b, def_b, n_locals);
                 }
-                Expr::Select { cond, then_val, else_val } => {
+                Expr::Select {
+                    cond,
+                    then_val,
+                    else_val,
+                } => {
                     scan_expr(cond, use_b, def_b, n_locals);
                     scan_expr(then_val, use_b, def_b, n_locals);
                     scan_expr(else_val, use_b, def_b, n_locals);
@@ -690,7 +705,8 @@ impl<'a> FunctionLowerer<'a> {
                         scan_expr(a, use_b, def_b, n_locals);
                     }
                 }
-                Expr::CallIndirect { callee, args, .. } | Expr::CallCIndirect { callee, args, .. } => {
+                Expr::CallIndirect { callee, args, .. }
+                | Expr::CallCIndirect { callee, args, .. } => {
                     scan_expr(callee, use_b, def_b, n_locals);
                     for a in args {
                         scan_expr(a, use_b, def_b, n_locals);
@@ -735,7 +751,12 @@ impl<'a> FunctionLowerer<'a> {
                             scan_expr(a, ub, db, n_locals);
                         }
                     }
-                    Op::CallC { args, sret_dst, ret_local, .. } => {
+                    Op::CallC {
+                        args,
+                        sret_dst,
+                        ret_local,
+                        ..
+                    } => {
                         for a in args {
                             scan_expr(a, ub, db, n_locals);
                         }
@@ -746,7 +767,13 @@ impl<'a> FunctionLowerer<'a> {
                             mark_def(db, *idx, n_locals);
                         }
                     }
-                    Op::CallCIndirect { callee, args, sret_dst, ret_local, .. } => {
+                    Op::CallCIndirect {
+                        callee,
+                        args,
+                        sret_dst,
+                        ret_local,
+                        ..
+                    } => {
                         scan_expr(callee, ub, db, n_locals);
                         for a in args {
                             scan_expr(a, ub, db, n_locals);
@@ -759,13 +786,23 @@ impl<'a> FunctionLowerer<'a> {
                         }
                     }
                     Op::MemoryCopy { dest, src, len }
-                    | Op::MemoryFill { dest, val: src, len }
+                    | Op::MemoryFill {
+                        dest,
+                        val: src,
+                        len,
+                    }
                     | Op::MemoryInit { dest, src, len, .. } => {
                         scan_expr(dest, ub, db, n_locals);
                         scan_expr(src, ub, db, n_locals);
                         scan_expr(len, ub, db, n_locals);
                     }
-                    Op::Atomic { ptr, val, replacement, dest, .. } => {
+                    Op::Atomic {
+                        ptr,
+                        val,
+                        replacement,
+                        dest,
+                        ..
+                    } => {
                         if let Some(e) = ptr {
                             scan_expr(e, ub, db, n_locals);
                         }
@@ -805,7 +842,11 @@ impl<'a> FunctionLowerer<'a> {
                         terminated = true;
                         break;
                     }
-                    Op::BrTable { index, targets, default } => {
+                    Op::BrTable {
+                        index,
+                        targets,
+                        default,
+                    } => {
                         scan_expr(index, ub, db, n_locals);
                         for t_lbl in targets {
                             if let Some(&t) = self.label_to_block.get(t_lbl) {
@@ -902,12 +943,7 @@ impl<'a> FunctionLowerer<'a> {
         Ok(self.edge_to_block(block_idx))
     }
 
-    fn emit_prim(
-        &mut self,
-        kind: P,
-        args: &[SsaValue],
-        result_ty: SsaType,
-    ) -> Result<SsaValue> {
+    fn emit_prim(&mut self, kind: P, args: &[SsaValue], result_ty: SsaType) -> Result<SsaValue> {
         let pool_idx = self
             .builder
             .add_primitive(kind)
@@ -927,7 +963,12 @@ impl<'a> FunctionLowerer<'a> {
             .map_err(|_| bad("SSA primitive pool overflow"))?;
         let (inline, extra_idx) = self.pack_operands(args)?;
         self.builder
-            .append_inst(SsaInst::primitive(pool_idx, SsaValue::NONE, inline, extra_idx))
+            .append_inst(SsaInst::primitive(
+                pool_idx,
+                SsaValue::NONE,
+                inline,
+                extra_idx,
+            ))
             .map_err(|_| bad("failed to append SSA instruction"))?;
         Ok(())
     }
@@ -953,11 +994,23 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn emit_i32_const(&mut self, value: i32) -> Result<SsaValue> {
-        self.emit_prim(P::I32Const { value: value as u32 }, &[], SsaType::I32)
+        self.emit_prim(
+            P::I32Const {
+                value: value as u32,
+            },
+            &[],
+            SsaType::I32,
+        )
     }
 
     fn emit_i64_const(&mut self, value: i64) -> Result<SsaValue> {
-        self.emit_prim(P::I64Const { value: value as u64 }, &[], SsaType::I64)
+        self.emit_prim(
+            P::I64Const {
+                value: value as u64,
+            },
+            &[],
+            SsaType::I64,
+        )
     }
 
     fn emit_zero(&mut self, ty: SsaType) -> Result<SsaValue> {
@@ -1100,7 +1153,8 @@ impl<'a> FunctionLowerer<'a> {
                 let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr, *offset);
                 let (p, _) = self.lower_expr(base_ptr)?;
                 let (v, _) = self.lower_expr(val)?;
-                let off = i32::try_from(folded_off).map_err(|_| bad("native store offset overflow"))?;
+                let off =
+                    i32::try_from(folded_off).map_err(|_| bad("native store offset overflow"))?;
                 let prim = match ty {
                     MemType::I8 | MemType::U8 => P::NativeStoreI8 { offset: off },
                     MemType::I16 | MemType::U16 => P::NativeStoreI16 { offset: off },
@@ -1125,7 +1179,8 @@ impl<'a> FunctionLowerer<'a> {
                 let _ = super::lane_size(*width_bits, *lane)?;
                 let (p, _) = self.lower_expr(ptr)?;
                 let (v, _) = self.lower_expr(vec)?;
-                let off = i32::try_from(*offset).map_err(|_| bad("native store offset overflow"))?;
+                let off =
+                    i32::try_from(*offset).map_err(|_| bad("native store offset overflow"))?;
                 self.emit_prim_void(
                     P::NativeStoreLaneV128 {
                         width_bits: *width_bits,
@@ -1314,19 +1369,40 @@ impl<'a> FunctionLowerer<'a> {
                 let ptr_expr = ptr.as_ref().ok_or(bad("native atomic missing ptr"))?;
                 let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr_expr, *offset);
                 let (p, _) = self.lower_expr(base_ptr)?;
-                let off = i32::try_from(folded_off).map_err(|_| bad("native atomic offset overflow"))?;
-                let res_ty = if *width == 8 { SsaType::I64 } else { SsaType::I32 };
+                let off =
+                    i32::try_from(folded_off).map_err(|_| bad("native atomic offset overflow"))?;
+                let res_ty = if *width == 8 {
+                    SsaType::I64
+                } else {
+                    SsaType::I32
+                };
                 let result_val = match op {
-                    AtomicOp::Load => {
-                        Some(self.emit_prim(P::NativeAtomicLoad { width: *width, offset: off }, &[p], res_ty)?)
-                    }
+                    AtomicOp::Load => Some(self.emit_prim(
+                        P::NativeAtomicLoad {
+                            width: *width,
+                            offset: off,
+                        },
+                        &[p],
+                        res_ty,
+                    )?),
                     AtomicOp::Store => {
                         let v_expr = val.as_ref().ok_or(bad("native atomic store missing val"))?;
                         let (v, _) = self.lower_expr(v_expr)?;
-                        self.emit_prim_void(P::NativeAtomicStore { width: *width, offset: off }, &[p, v])?;
+                        self.emit_prim_void(
+                            P::NativeAtomicStore {
+                                width: *width,
+                                offset: off,
+                            },
+                            &[p, v],
+                        )?;
                         None
                     }
-                    AtomicOp::Add | AtomicOp::Sub | AtomicOp::And | AtomicOp::Or | AtomicOp::Xor | AtomicOp::Xchg => {
+                    AtomicOp::Add
+                    | AtomicOp::Sub
+                    | AtomicOp::And
+                    | AtomicOp::Or
+                    | AtomicOp::Xor
+                    | AtomicOp::Xchg => {
                         let rmw_code: u8 = match op {
                             AtomicOp::Add => 0,
                             AtomicOp::Sub => 1,
@@ -1339,18 +1415,29 @@ impl<'a> FunctionLowerer<'a> {
                         let v_expr = val.as_ref().ok_or(bad("native atomic rmw missing val"))?;
                         let (v, _) = self.lower_expr(v_expr)?;
                         Some(self.emit_prim(
-                            P::NativeAtomicRmw { op: rmw_code, width: *width, offset: off },
+                            P::NativeAtomicRmw {
+                                op: rmw_code,
+                                width: *width,
+                                offset: off,
+                            },
                             &[p, v],
                             res_ty,
                         )?)
                     }
                     AtomicOp::Cmpxchg => {
-                        let exp_expr = val.as_ref().ok_or(bad("native atomic cmpxchg missing expected"))?;
-                        let rep_expr = replacement.as_ref().ok_or(bad("native atomic cmpxchg missing replacement"))?;
+                        let exp_expr = val
+                            .as_ref()
+                            .ok_or(bad("native atomic cmpxchg missing expected"))?;
+                        let rep_expr = replacement
+                            .as_ref()
+                            .ok_or(bad("native atomic cmpxchg missing replacement"))?;
                         let (exp_v, _) = self.lower_expr(exp_expr)?;
                         let (rep_v, _) = self.lower_expr(rep_expr)?;
                         Some(self.emit_prim(
-                            P::NativeAtomicCmpxchg { width: *width, offset: off },
+                            P::NativeAtomicCmpxchg {
+                                width: *width,
+                                offset: off,
+                            },
                             &[p, exp_v, rep_v],
                             res_ty,
                         )?)
@@ -1368,7 +1455,10 @@ impl<'a> FunctionLowerer<'a> {
                     } else {
                         v
                     };
-                    let slot = self.env.get_mut(idx as usize).ok_or(bad("atomic dest out of range"))?;
+                    let slot = self
+                        .env
+                        .get_mut(idx as usize)
+                        .ok_or(bad("atomic dest out of range"))?;
                     *slot = coerced;
                 }
                 Ok(false)
@@ -1446,7 +1536,8 @@ impl<'a> FunctionLowerer<'a> {
             } => {
                 let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr, *offset);
                 let (p, _) = self.lower_expr(base_ptr)?;
-                let off = i32::try_from(folded_off).map_err(|_| bad("native load offset overflow"))?;
+                let off =
+                    i32::try_from(folded_off).map_err(|_| bad("native load offset overflow"))?;
                 let (prim, res_ty) = match ty {
                     MemType::I8 => (P::NativeLoadI8S { offset: off }, SsaType::I32),
                     MemType::U8 => (P::NativeLoadI8U { offset: off }, SsaType::I32),
@@ -1591,7 +1682,8 @@ impl<'a> FunctionLowerer<'a> {
             Expr::SimdShuffle { lanes, lhs, rhs } => {
                 let (l, _) = self.lower_expr(lhs)?;
                 let (r, _) = self.lower_expr(rhs)?;
-                let res = self.emit_prim(P::I8x16Shuffle { lanes: *lanes }, &[l, r], SsaType::V128)?;
+                let res =
+                    self.emit_prim(P::I8x16Shuffle { lanes: *lanes }, &[l, r], SsaType::V128)?;
                 Ok((res, SsaType::V128))
             }
             Expr::SimdUnary { op, val } => self.lower_simd_unary(*op, val),
@@ -1665,7 +1757,10 @@ impl<'a> FunctionLowerer<'a> {
 
     fn lower_const(&mut self, ty: Type, val: ConstVal) -> Result<(SsaValue, SsaType)> {
         match (ty, val) {
-            (Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32, ConstVal::I32(x)) => {
+            (
+                Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32,
+                ConstVal::I32(x),
+            ) => {
                 let v = self.emit_i32_const(x)?;
                 Ok((v, SsaType::I32))
             }
@@ -1712,12 +1807,30 @@ impl<'a> FunctionLowerer<'a> {
         if matches!(ty, Type::F32 | Type::F64) {
             let wide = ty == Type::F64;
             let (prim, res_ty) = match op {
-                BinaryOp::Add => (if wide { P::F64Add } else { P::F32Add }, njvm_type_to_ssa(ty)),
-                BinaryOp::Sub => (if wide { P::F64Sub } else { P::F32Sub }, njvm_type_to_ssa(ty)),
-                BinaryOp::Mul => (if wide { P::F64Mul } else { P::F32Mul }, njvm_type_to_ssa(ty)),
-                BinaryOp::Div => (if wide { P::F64Div } else { P::F32Div }, njvm_type_to_ssa(ty)),
-                BinaryOp::Min => (if wide { P::F64Min } else { P::F32Min }, njvm_type_to_ssa(ty)),
-                BinaryOp::Max => (if wide { P::F64Max } else { P::F32Max }, njvm_type_to_ssa(ty)),
+                BinaryOp::Add => (
+                    if wide { P::F64Add } else { P::F32Add },
+                    njvm_type_to_ssa(ty),
+                ),
+                BinaryOp::Sub => (
+                    if wide { P::F64Sub } else { P::F32Sub },
+                    njvm_type_to_ssa(ty),
+                ),
+                BinaryOp::Mul => (
+                    if wide { P::F64Mul } else { P::F32Mul },
+                    njvm_type_to_ssa(ty),
+                ),
+                BinaryOp::Div => (
+                    if wide { P::F64Div } else { P::F32Div },
+                    njvm_type_to_ssa(ty),
+                ),
+                BinaryOp::Min => (
+                    if wide { P::F64Min } else { P::F32Min },
+                    njvm_type_to_ssa(ty),
+                ),
+                BinaryOp::Max => (
+                    if wide { P::F64Max } else { P::F32Max },
+                    njvm_type_to_ssa(ty),
+                ),
                 BinaryOp::Copysign => (
                     if wide { P::F64Copysign } else { P::F32Copysign },
                     njvm_type_to_ssa(ty),
@@ -1749,7 +1862,12 @@ impl<'a> FunctionLowerer<'a> {
             };
             let is_cmp = matches!(
                 op,
-                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
             );
             if is_cmp {
                 let prim = match op {
@@ -1884,13 +2002,55 @@ impl<'a> FunctionLowerer<'a> {
             let wide = ty == Type::F64;
             let res_ty = njvm_type_to_ssa(ty);
             let prim = match op {
-                UnaryOp::Neg => if wide { P::F64Neg } else { P::F32Neg },
-                UnaryOp::Abs => if wide { P::F64Abs } else { P::F32Abs },
-                UnaryOp::Sqrt => if wide { P::F64Sqrt } else { P::F32Sqrt },
-                UnaryOp::Ceil => if wide { P::F64Ceil } else { P::F32Ceil },
-                UnaryOp::Floor => if wide { P::F64Floor } else { P::F32Floor },
-                UnaryOp::Trunc => if wide { P::F64Trunc } else { P::F32Trunc },
-                UnaryOp::Nearest => if wide { P::F64Nearest } else { P::F32Nearest },
+                UnaryOp::Neg => {
+                    if wide {
+                        P::F64Neg
+                    } else {
+                        P::F32Neg
+                    }
+                }
+                UnaryOp::Abs => {
+                    if wide {
+                        P::F64Abs
+                    } else {
+                        P::F32Abs
+                    }
+                }
+                UnaryOp::Sqrt => {
+                    if wide {
+                        P::F64Sqrt
+                    } else {
+                        P::F32Sqrt
+                    }
+                }
+                UnaryOp::Ceil => {
+                    if wide {
+                        P::F64Ceil
+                    } else {
+                        P::F32Ceil
+                    }
+                }
+                UnaryOp::Floor => {
+                    if wide {
+                        P::F64Floor
+                    } else {
+                        P::F32Floor
+                    }
+                }
+                UnaryOp::Trunc => {
+                    if wide {
+                        P::F64Trunc
+                    } else {
+                        P::F32Trunc
+                    }
+                }
+                UnaryOp::Nearest => {
+                    if wide {
+                        P::F64Nearest
+                    } else {
+                        P::F32Nearest
+                    }
+                }
                 _ => return Err(bad("unsupported float unary op")),
             };
             let res = self.emit_prim(prim, &[v], res_ty)?;
@@ -1918,8 +2078,12 @@ impl<'a> FunctionLowerer<'a> {
                     self.emit_prim(P::I32Xor, &[v, ones], SsaType::I32)?
                 }
             }
-            UnaryOp::Clz => self.emit_prim(if wide { P::I64Clz } else { P::I32Clz }, &[v], res_ty)?,
-            UnaryOp::Ctz => self.emit_prim(if wide { P::I64Ctz } else { P::I32Ctz }, &[v], res_ty)?,
+            UnaryOp::Clz => {
+                self.emit_prim(if wide { P::I64Clz } else { P::I32Clz }, &[v], res_ty)?
+            }
+            UnaryOp::Ctz => {
+                self.emit_prim(if wide { P::I64Ctz } else { P::I32Ctz }, &[v], res_ty)?
+            }
             UnaryOp::Popcnt => {
                 self.emit_prim(if wide { P::I64Popcnt } else { P::I32Popcnt }, &[v], res_ty)?
             }
@@ -1954,8 +2118,19 @@ impl<'a> FunctionLowerer<'a> {
         // redundant `& 0xff` / `& 0xffff` mask.
         let already_zero_ext = matches!(
             (from, val),
-            (Type::U8, Expr::Load { ty: MemType::U8, .. })
-                | (Type::U16, Expr::Load { ty: MemType::U16, .. })
+            (
+                Type::U8,
+                Expr::Load {
+                    ty: MemType::U8,
+                    ..
+                }
+            ) | (
+                Type::U16,
+                Expr::Load {
+                    ty: MemType::U16,
+                    ..
+                }
+            )
         );
         if already_zero_ext && matches!(to, Type::U32 | Type::I32) {
             return Ok((v, to_ssa));
@@ -2391,7 +2566,8 @@ impl<'a> FunctionLowerer<'a> {
                 )?;
                 ty = SsaType::I32;
             } else if matches!(abi_ty, AbiType::U8 | AbiType::U16) {
-                let mask = self.emit_i32_const(if abi_ty == AbiType::U8 { 0xff } else { 0xffff })?;
+                let mask =
+                    self.emit_i32_const(if abi_ty == AbiType::U8 { 0xff } else { 0xffff })?;
                 v = self.emit_prim(P::I32And, &[v, mask], SsaType::I32)?;
                 ty = SsaType::I32;
             }

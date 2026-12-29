@@ -333,8 +333,8 @@ pub fn emit_elf(obj: &CompiledObject) -> Result<Vec<u8>> {
                 SymbolLinkage::Weak => 2,
             };
             let ty = match s.kind {
-                SymbolKind::Function => 2, // STT_FUNC
-                SymbolKind::TlsData => 6,  // STT_TLS
+                SymbolKind::Function => 2,                     // STT_FUNC
+                SymbolKind::TlsData => 6,                      // STT_TLS
                 SymbolKind::Data | SymbolKind::ConstPool => 1, // STT_OBJECT
             };
             let sym = elf.symbol(&s.name, bind << 4 | ty, idx, s.offset, s.size)?;
@@ -511,8 +511,14 @@ mod tests {
         };
         let elf = emit_elf(&obj).expect("emit_elf");
         assert_eq!(&elf[..4], b"\x7fELF");
-        assert!(elf.windows(b".text.live_fn".len()).any(|w| w == b".text.live_fn"));
-        assert!(elf.windows(b".text.dead_fn".len()).any(|w| w == b".text.dead_fn"));
-        assert!(elf.windows(b".data.dead_obj".len()).any(|w| w == b".data.dead_obj"));
+        assert!(elf
+            .windows(b".text.live_fn".len())
+            .any(|w| w == b".text.live_fn"));
+        assert!(elf
+            .windows(b".text.dead_fn".len())
+            .any(|w| w == b".text.dead_fn"));
+        assert!(elf
+            .windows(b".data.dead_obj".len())
+            .any(|w| w == b".data.dead_obj"));
     }
 }

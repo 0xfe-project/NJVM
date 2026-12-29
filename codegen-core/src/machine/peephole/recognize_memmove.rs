@@ -6,8 +6,8 @@
 //! A widened bounds guard retains the original loop for ranges where bulk
 //! validation would change zero-length, address-wrap or partial-trap behaviour.
 
-use crate::collections;
 use crate::backend::BackendConfig;
+use crate::collections;
 use crate::machine::machine_ir::{
     MachineAddr, MachineBlock, MachineBlockId, MachineBlockParam, MachineBranchCond,
     MachineCompareKind, MachineConvertOp, MachineEdge, MachineIndexExtend, MachineInst,
@@ -485,10 +485,7 @@ fn params_are(block: &MachineBlock, regs: &[MachineReg]) -> bool {
             .all(|(param, reg)| param.reg == *reg)
 }
 
-fn edge_args_are(
-    edge: &crate::machine::machine_ir::MachineEdge,
-    regs: &[MachineReg],
-) -> bool {
+fn edge_args_are(edge: &crate::machine::machine_ir::MachineEdge, regs: &[MachineReg]) -> bool {
     edge_values_are(
         edge,
         &regs

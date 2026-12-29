@@ -4,15 +4,13 @@
 //! wrappers choose XLEN-sized frame math and MachineIR GP unit width.
 
 use crate::{
+    backend::BackendConfig,
     error::WasmError,
-    
-        backend::BackendConfig,
-        machine::machine_ir::{
-            fp_reg_index, gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT,
-            MACHINE_FP_REG, MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
-        },
-        runtime_abi::preserved::io as preserved_io,
-    
+    machine::machine_ir::{
+        fp_reg_index, gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT,
+        MACHINE_FP_REG, MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
+    },
+    runtime_abi::preserved::io as preserved_io,
 };
 
 use super::reg::{RiscvFpReg, RiscvReg};

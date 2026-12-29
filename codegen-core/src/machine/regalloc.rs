@@ -161,7 +161,9 @@ fn machine_reg_to_preg(reg: MachineReg, class: RegClass, config: BackendConfig) 
 fn preg_to_machine_reg(preg: PReg, config: BackendConfig) -> MachineReg {
     match preg.class() {
         RegClass::Int => MachineReg(MACHINE_FIXED_REG_COUNT + preg.hw_enc() as u16),
-        RegClass::Float | RegClass::Vector => MachineReg(config.first_fp_reg() + preg.hw_enc() as u16),
+        RegClass::Float | RegClass::Vector => {
+            MachineReg(config.first_fp_reg() + preg.hw_enc() as u16)
+        }
     }
 }
 
@@ -481,7 +483,11 @@ fn split_critical_edges_in_place(program: &mut MachineProgram) {
                     *c += 1;
                 }
             }
-            MachineTerminator::Branch { then_edge, else_edge, .. } => {
+            MachineTerminator::Branch {
+                then_edge,
+                else_edge,
+                ..
+            } => {
                 if let Some(c) = pred_count.get_mut(then_edge.target.as_usize()) {
                     *c += 1;
                 }
@@ -507,49 +513,62 @@ fn split_critical_edges_in_place(program: &mut MachineProgram) {
         .map(|b| b.params.iter().map(|p| (p.ty, p.owner)).collect())
         .collect();
 
-    let make_trampoline = |edge: &mut MachineEdge,
-                           next_id: &mut u32,
-                           trampolines: &mut Vec<MachineBlock>| {
-        let tramp_id = MachineBlockId(*next_id);
-        *next_id += 1;
-        let orig_target = edge.target.as_usize();
-        let target_tys = target_param_types.get(orig_target);
-        let mut tramp_params: Vec<MachineBlockParam> = Vec::new();
-        let mut incoming_args: Vec<MachineValue> = Vec::new();
-        for (ai, arg) in edge.args.iter().enumerate() {
-            if let MachineValue::Reg(r) = *arg {
-                if !tramp_params.iter().any(|p| p.reg == r) {
-                    let (ty, owner) = target_tys
-                        .and_then(|tys| tys.get(ai).copied())
-                        .unwrap_or((MachineStorageType::GpI64, MachineRegOwner::LinearValue));
-                    tramp_params.push(MachineBlockParam { reg: r, ty, owner });
-                    incoming_args.push(MachineValue::Reg(r));
+    let make_trampoline =
+        |edge: &mut MachineEdge, next_id: &mut u32, trampolines: &mut Vec<MachineBlock>| {
+            let tramp_id = MachineBlockId(*next_id);
+            *next_id += 1;
+            let orig_target = edge.target.as_usize();
+            let target_tys = target_param_types.get(orig_target);
+            let mut tramp_params: Vec<MachineBlockParam> = Vec::new();
+            let mut incoming_args: Vec<MachineValue> = Vec::new();
+            for (ai, arg) in edge.args.iter().enumerate() {
+                if let MachineValue::Reg(r) = *arg {
+                    if !tramp_params.iter().any(|p| p.reg == r) {
+                        let (ty, owner) = target_tys
+                            .and_then(|tys| tys.get(ai).copied())
+                            .unwrap_or((MachineStorageType::GpI64, MachineRegOwner::LinearValue));
+                        tramp_params.push(MachineBlockParam { reg: r, ty, owner });
+                        incoming_args.push(MachineValue::Reg(r));
+                    }
                 }
             }
-        }
-        let fwd = core::mem::replace(
-            edge,
-            MachineEdge {
-                target: tramp_id,
-                args: incoming_args,
-            },
-        );
-        trampolines.push(MachineBlock {
-            id: tramp_id,
-            params: tramp_params,
-            ops: Vec::new(),
-            terminator: MachineTerminator::Jump(fwd),
-        });
-    };
+            let fwd = core::mem::replace(
+                edge,
+                MachineEdge {
+                    target: tramp_id,
+                    args: incoming_args,
+                },
+            );
+            trampolines.push(MachineBlock {
+                id: tramp_id,
+                params: tramp_params,
+                ops: Vec::new(),
+                terminator: MachineTerminator::Jump(fwd),
+            });
+        };
 
     let mut new_trampolines: Vec<MachineBlock> = Vec::new();
     for bi in 0..orig_n {
         let mut next_id = (orig_n + new_trampolines.len()) as u32;
         match &mut program.blocks[bi].terminator {
-            MachineTerminator::Branch { then_edge, else_edge, .. } => {
+            MachineTerminator::Branch {
+                then_edge,
+                else_edge,
+                ..
+            } => {
                 let same_target = then_edge.target == else_edge.target;
-                let split_then = same_target || pred_count.get(then_edge.target.as_usize()).copied().unwrap_or(0) > 1;
-                let split_else = same_target || pred_count.get(else_edge.target.as_usize()).copied().unwrap_or(0) > 1;
+                let split_then = same_target
+                    || pred_count
+                        .get(then_edge.target.as_usize())
+                        .copied()
+                        .unwrap_or(0)
+                        > 1;
+                let split_else = same_target
+                    || pred_count
+                        .get(else_edge.target.as_usize())
+                        .copied()
+                        .unwrap_or(0)
+                        > 1;
                 if split_then {
                     make_trampoline(then_edge, &mut next_id, &mut new_trampolines);
                 }
@@ -590,8 +609,9 @@ fn try_allocate_whole_function(
             | MachineTerminator::Return
             | MachineTerminator::ReturnScalar { .. }
             | MachineTerminator::Trap { .. } => {}
-            MachineTerminator::Call { .. }
-            | MachineTerminator::TailCall { .. } => return Err("wasm_call_term"),
+            MachineTerminator::Call { .. } | MachineTerminator::TailCall { .. } => {
+                return Err("wasm_call_term")
+            }
         }
         // Check that all instructions are rewritable by our generic operand visitor.
         for inst in &block.ops {
@@ -611,10 +631,10 @@ fn try_allocate_whole_function(
                 then_edge,
                 else_edge,
                 ..
-            } if has_reserved(then_edge) || has_reserved(else_edge) => return Err("reserved_branch"),
-            MachineTerminator::JumpTable { entries, .. }
-                if entries.iter().any(has_reserved) =>
-            {
+            } if has_reserved(then_edge) || has_reserved(else_edge) => {
+                return Err("reserved_branch")
+            }
+            MachineTerminator::JumpTable { entries, .. } if entries.iter().any(has_reserved) => {
                 return Err("reserved_jumptable");
             }
             _ => {}
@@ -688,8 +708,14 @@ fn try_allocate_whole_function(
             }
             blk.id = MachineBlockId(remap[bi] as u32);
             match &mut blk.terminator {
-                MachineTerminator::Jump(e) => e.target = MachineBlockId(remap[e.target.as_usize()] as u32),
-                MachineTerminator::Branch { then_edge, else_edge, .. } => {
+                MachineTerminator::Jump(e) => {
+                    e.target = MachineBlockId(remap[e.target.as_usize()] as u32)
+                }
+                MachineTerminator::Branch {
+                    then_edge,
+                    else_edge,
+                    ..
+                } => {
                     then_edge.target = MachineBlockId(remap[then_edge.target.as_usize()] as u32);
                     else_edge.target = MachineBlockId(remap[else_edge.target.as_usize()] as u32);
                 }
@@ -853,7 +879,12 @@ fn try_allocate_whole_function(
     enum InstOrigin {
         EntryDef,
         RealOp(usize),
-        ImmEdgeArg { edge_idx: usize, arg_idx: usize, imm: u64, kind: RegValKind },
+        ImmEdgeArg {
+            edge_idx: usize,
+            arg_idx: usize,
+            imm: u64,
+            kind: RegValKind,
+        },
         Term,
     }
     let mut inst_origins: Vec<InstOrigin> = Vec::new();
@@ -876,8 +907,10 @@ fn try_allocate_whole_function(
                     // moves staged args directly into whatever PReg or SpillSlot regalloc2 chose.
                     ops.push(Operand::any_def(v));
                 } else if let Some(preg) = machine_reg_to_preg(mreg, kind.reg_class(), config) {
-                    let in_env = env.preferred_regs_by_class[kind.reg_class() as usize].contains(preg)
-                        || env.non_preferred_regs_by_class[kind.reg_class() as usize].contains(preg);
+                    let in_env = env.preferred_regs_by_class[kind.reg_class() as usize]
+                        .contains(preg)
+                        || env.non_preferred_regs_by_class[kind.reg_class() as usize]
+                            .contains(preg);
                     if in_env {
                         ops.push(Operand::reg_fixed_def(v, preg));
                     } else {
@@ -1176,13 +1209,21 @@ fn try_allocate_whole_function(
             verbose_log: false,
         },
     )
-    .map_err(|e| match e { regalloc2::RegAllocError::SSA(_, _) => "regalloc2_ssa_err", regalloc2::RegAllocError::BB(_) => "regalloc2_bb_err", regalloc2::RegAllocError::TooManyLiveRegs => "regalloc2_too_many_live", regalloc2::RegAllocError::DisallowedBranchArg(_) => "regalloc2_branch_arg", _ => "regalloc2_other_err" })?;
+    .map_err(|e| match e {
+        regalloc2::RegAllocError::SSA(_, _) => "regalloc2_ssa_err",
+        regalloc2::RegAllocError::BB(_) => "regalloc2_bb_err",
+        regalloc2::RegAllocError::TooManyLiveRegs => "regalloc2_too_many_live",
+        regalloc2::RegAllocError::DisallowedBranchArg(_) => "regalloc2_branch_arg",
+        _ => "regalloc2_other_err",
+    })?;
 
     #[cfg(debug_assertions)]
     {
         let mut checker = regalloc2::checker::Checker::new(&adapter, &env);
         checker.prepare(&out);
-        checker.run().expect("invalid whole-function regalloc2 output");
+        checker
+            .run()
+            .expect("invalid whole-function regalloc2 output");
     }
 
     // Check if spill edits can be materialized.
@@ -1329,7 +1370,10 @@ fn try_allocate_whole_function(
                                 ..
                             } = &mut op.kind
                             {
-                                if let crate::machine::machine_ir::NativeCallCTarget::Indirect(ptr) = target {
+                                if let crate::machine::machine_ir::NativeCallCTarget::Indirect(
+                                    ptr,
+                                ) = target
+                                {
                                     rewrite_val_dyn(ptr, in_cfg, &mut |r| {
                                         if let Some(p) = allocs[cursor].as_reg() {
                                             *r = preg_to_machine_reg(p, config);
@@ -1346,15 +1390,20 @@ fn try_allocate_whole_function(
                                     });
                                 }
                                 for (arg, _) in args.iter_mut() {
-                                    if let crate::machine::machine_ir::NativeCallCArg::Value(v) = arg {
+                                    if let crate::machine::machine_ir::NativeCallCArg::Value(v) =
+                                        arg
+                                    {
                                         if let MachineValue::Reg(r) = *v {
                                             if is_dyn(r, in_cfg) {
                                                 let alloc = allocs[cursor];
                                                 cursor += 1;
                                                 if let Some(p) = alloc.as_reg() {
-                                                    *v = MachineValue::Reg(preg_to_machine_reg(p, config));
+                                                    *v = MachineValue::Reg(preg_to_machine_reg(
+                                                        p, config,
+                                                    ));
                                                 } else if let Some(slot) = alloc.as_stack() {
-                                                    let off = spill_base + (slot.index() as u32) * 16;
+                                                    let off =
+                                                        spill_base + (slot.index() as u32) * 16;
                                                     *arg = crate::machine::machine_ir::NativeCallCArg::FrameOffset(off);
                                                 } else {
                                                     return Err("callc_arg_alloc_none");
@@ -1396,7 +1445,8 @@ fn try_allocate_whole_function(
                                 RegValKind::F32 => {
                                     new_ops.push(MachineInst {
                                         kind: MachineInstKind::FloatConst {
-                                            width: crate::machine::machine_ir::MachineFloatWidth::F32,
+                                            width:
+                                                crate::machine::machine_ir::MachineFloatWidth::F32,
                                             dst,
                                             bits: imm,
                                         },
@@ -1405,7 +1455,8 @@ fn try_allocate_whole_function(
                                 RegValKind::F64 => {
                                     new_ops.push(MachineInst {
                                         kind: MachineInstKind::FloatConst {
-                                            width: crate::machine::machine_ir::MachineFloatWidth::F64,
+                                            width:
+                                                crate::machine::machine_ir::MachineFloatWidth::F64,
                                             dst,
                                             bits: imm,
                                         },
@@ -1512,7 +1563,7 @@ fn try_allocate_whole_function(
             allocator: Some(config.optimization_level.requested_allocator()),
             used_regalloc2: true,
             whole_function: true,
-        whole_function_reject: None,
+            whole_function_reject: None,
             num_blocks: nblocks,
             num_insts: adapter.inst_operands.len(),
             num_vregs: adapter.vreg_kinds.len(),
@@ -1627,9 +1678,12 @@ fn allocate_per_block_regions(
                     .take_while(|op| is_region_eligible(op, config))
                     .count();
             if end - start >= 2 {
-                if let Some((new_ops, sub_rec)) =
-                    allocate_straight_line_region(&block.ops[start..end], config, run_cfg, algorithm)
-                {
+                if let Some((new_ops, sub_rec)) = allocate_straight_line_region(
+                    &block.ops[start..end],
+                    config,
+                    run_cfg,
+                    algorithm,
+                ) {
                     record.used_regalloc2 = true;
                     record.num_insts += sub_rec.num_insts;
                     record.num_vregs += sub_rec.num_vregs;
@@ -1931,7 +1985,11 @@ fn is_rewritable_inst(kind: &MachineInstKind) -> bool {
     )
 }
 
-fn visit_dynamic_uses(kind: &MachineInstKind, config: BackendConfig, mut f: impl FnMut(MachineReg)) {
+fn visit_dynamic_uses(
+    kind: &MachineInstKind,
+    config: BackendConfig,
+    mut f: impl FnMut(MachineReg),
+) {
     helpers::visit_source_values(kind, |v| {
         if let MachineValue::Reg(r) = *v {
             if is_dyn(r, config) {
@@ -1941,7 +1999,11 @@ fn visit_dynamic_uses(kind: &MachineInstKind, config: BackendConfig, mut f: impl
     });
 }
 
-fn rewrite_val_dyn(v: &mut MachineValue, config: BackendConfig, f: &mut impl FnMut(&mut MachineReg)) {
+fn rewrite_val_dyn(
+    v: &mut MachineValue,
+    config: BackendConfig,
+    f: &mut impl FnMut(&mut MachineReg),
+) {
     if let MachineValue::Reg(r) = v {
         if is_dyn(*r, config) {
             f(r);
@@ -1977,8 +2039,7 @@ fn rewrite_dynamic_uses(
         MachineInstKind::Load { addr, .. } | MachineInstKind::SimdLoad { addr, .. } => {
             rewrite_reg_dyn(&mut addr.base, config, &mut f);
         }
-        MachineInstKind::Store { addr, src, .. }
-        | MachineInstKind::SimdStore { addr, src, .. } => {
+        MachineInstKind::Store { addr, src, .. } | MachineInstKind::SimdStore { addr, src, .. } => {
             rewrite_reg_dyn(&mut addr.base, config, &mut f);
             rewrite_val_dyn(src, config, &mut f);
         }

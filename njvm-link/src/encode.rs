@@ -81,7 +81,10 @@ impl core::fmt::Display for EncodeError {
                 write!(f, "function {index}: {error}")
             }
             EncodeError::Wasm32TargetRequired => {
-                write!(f, "Wasm32 encoder requires target Wasm32 with ptr_bytes == 4")
+                write!(
+                    f,
+                    "Wasm32 encoder requires target Wasm32 with ptr_bytes == 4"
+                )
             }
             EncodeError::CallC(e) => {
                 write!(f, "call_c lowering: {e}")
@@ -344,11 +347,7 @@ pub fn encode(module: &Module) -> Result<Vec<u8>, EncodeError> {
         }
         if synthesized_memory_export {
             // Defined memories follow the imported ones in the index space.
-            exports.export(
-                "memory",
-                WasmExportKind::Memory,
-                module.imported_memories(),
-            );
+            exports.export("memory", WasmExportKind::Memory, module.imported_memories());
         }
         wasm.section(&exports);
     }
@@ -527,7 +526,9 @@ mod tests {
         let module = mb.build();
         let bytes = encode(&module).expect("encode");
         // The bytes must parse and validate.
-        Validator::new().validate_all(&bytes).expect("parse and validate");
+        Validator::new()
+            .validate_all(&bytes)
+            .expect("parse and validate");
         assert_eq!(defined_functions(&bytes), 1);
     }
 
@@ -547,7 +548,9 @@ mod tests {
         assert!(module.exports.is_empty(), "producer exported nothing");
 
         let bytes = encode(&module).expect("encode");
-        Validator::new().validate_all(&bytes).expect("parse and validate");
+        Validator::new()
+            .validate_all(&bytes)
+            .expect("parse and validate");
 
         // (name is "memory", kind is memory, index) per export, in order.
         let mut found: Option<(bool, bool, u32)> = None;
@@ -629,7 +632,9 @@ mod tests {
         let bytes = encode(&module).expect("encode");
 
         // Parse and validate with wasmparser.
-        Validator::new().validate_all(&bytes).expect("parse and validate");
+        Validator::new()
+            .validate_all(&bytes)
+            .expect("parse and validate");
 
         // Parse with wasmparser and assert section counts.
         let mut validator = Validator::new();

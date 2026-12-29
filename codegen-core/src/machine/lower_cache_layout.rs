@@ -1,6 +1,6 @@
-use crate::middle::wasm_adapter::{EntryCacheRequirement};
-use crate::middle::wasm_adapter::WasmSsaProgram;
 use crate::collections;
+use crate::middle::wasm_adapter::EntryCacheRequirement;
+use crate::middle::wasm_adapter::WasmSsaProgram;
 
 use core::cmp::Reverse;
 
@@ -250,12 +250,14 @@ pub(super) fn compute_block_entry_cache_params(
     let mut layouts = collections::vec![collections::Vec::new(); program.blocks.len()];
     for block_index in 0..program.blocks.len() {
         let entry_slots = program
-            .stack.block_entry_cached_cells
+            .stack
+            .block_entry_cached_cells
             .get(block_index)
             .map(|s| s.as_slice())
             .unwrap_or(&[]);
         let entry_requirements = program
-            .stack.block_entry_cache_requirements
+            .stack
+            .block_entry_cache_requirements
             .get(block_index)
             .map(|r| r.as_slice())
             .unwrap_or(&[]);
@@ -374,9 +376,7 @@ pub(super) fn is_local_jit_call(
             Some(TableDispatchMode::FixedLocalOnly { .. })
         ),
         Some(
-            SsaCallOp::CallRef { .. }
-            | SsaCallOp::CallC { .. }
-            | SsaCallOp::CallCIndirect { .. },
+            SsaCallOp::CallRef { .. } | SsaCallOp::CallC { .. } | SsaCallOp::CallCIndirect { .. },
         )
         | None => false,
     }
@@ -519,7 +519,8 @@ fn compute_block_bank_slots(
     let mut fp = collections::Vec::new();
     for block_index in 0..program.blocks.len() {
         let cells = program
-            .stack.block_entry_cached_cells
+            .stack
+            .block_entry_cached_cells
             .get(block_index)
             .map(|cells| cells.as_slice())
             .unwrap_or(&[]);
@@ -781,7 +782,8 @@ fn entry_cache_needs_value(
         return needs;
     };
     let entry_requirements = program
-        .stack.block_entry_cache_requirements
+        .stack
+        .block_entry_cache_requirements
         .get(block_index)
         .map(|r| r.as_slice())
         .unwrap_or(&[]);
@@ -1681,7 +1683,11 @@ mod tests {
             .collect();
 
         WasmSsaProgram {
-            program: SsaProgram { entry: SsaTarget(0), blocks, ..Default::default() },
+            program: SsaProgram {
+                entry: SsaTarget(0),
+                blocks,
+                ..Default::default()
+            },
             stack: Default::default(),
         }
     }

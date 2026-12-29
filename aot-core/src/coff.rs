@@ -330,9 +330,7 @@ pub fn emit_coff(obj: &CompiledObject) -> Result<Vec<u8>> {
 
         let (sym_idx, extra_offset) = match r.target {
             RelocTarget::LocalSymbol(id) => (*def_map.get(&id.0).ok_or("unknown symbol")?, 0u64),
-            RelocTarget::ExternSymbol(id) => {
-                (*ext_map.get(&id.0).ok_or("unknown external")?, 0u64)
-            }
+            RelocTarget::ExternSymbol(id) => (*ext_map.get(&id.0).ok_or("unknown external")?, 0u64),
             RelocTarget::SectionOffset {
                 section: id,
                 offset,
@@ -354,8 +352,8 @@ pub fn emit_coff(obj: &CompiledObject) -> Result<Vec<u8>> {
                 TargetArch::X86_64,
                 RelocKind::X64CallRel32 | RelocKind::X64PcRel32 | RelocKind::X64GotPcRel32,
             ) => {
-                let disp = i32::try_from(total_addend + 4)
-                    .map_err(|_| "COFF REL32 addend overflow")?;
+                let disp =
+                    i32::try_from(total_addend + 4).map_err(|_| "COFF REL32 addend overflow")?;
                 sections[sec_i].data[start..start + 4].copy_from_slice(&disp.to_le_bytes());
                 IMAGE_REL_AMD64_REL32
             }

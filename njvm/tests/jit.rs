@@ -7,7 +7,19 @@ use std::{fs, path::Path, process::Command};
 
 #[test]
 fn native_cli() {
-    let cc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../njvm-cc");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let cc = std::env::var_os("WCC_DIR")
+        .map(|d| std::path::PathBuf::from(d).join("wcc"))
+        .filter(|p| p.join("Makefile").exists())
+        .or_else(|| {
+            [root.join("../WCC/wcc"), root.join("njvm-cc")]
+                .into_iter()
+                .find(|p| p.join("Makefile").exists())
+        });
+    let Some(cc) = cc else {
+        eprintln!("skipping native_cli: WCC_DIR / ../WCC/wcc not found");
+        return;
+    };
     assert!(Command::new("make")
         .current_dir(&cc)
         .arg("wcc")

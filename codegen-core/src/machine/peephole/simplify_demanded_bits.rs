@@ -3,8 +3,8 @@
 //! Proofs are local to a block. Every escaping register starts fully demanded;
 //! opaque operations reset the proof. No memory operation is moved or removed.
 
-use crate::collections;
 use crate::backend::BackendConfig;
+use crate::collections;
 use crate::machine::machine_ir::{
     MachineBlock, MachineInstKind, MachineIntBinaryOp, MachineIntWidth, MachineReg, MachineShiftOp,
     MachineStorageType, MachineValue, MACHINE_FP_REG,

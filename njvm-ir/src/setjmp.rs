@@ -693,4 +693,3 @@ impl Cfg {
         hs.into_iter().map(|(_, h)| h).collect()
     }
 }
-

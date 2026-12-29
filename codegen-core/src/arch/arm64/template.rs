@@ -1,9 +1,7 @@
 use crate::{
+    arch::common::template::{TemplateBackend, TemplateBranchSense},
     error::WasmError,
-    
-        arch::common::template::{TemplateBackend, TemplateBranchSense},
-        machine::machine_ir::MachineBranchCond,
-    
+    machine::machine_ir::MachineBranchCond,
 };
 
 use super::backend::Arm64Backend;

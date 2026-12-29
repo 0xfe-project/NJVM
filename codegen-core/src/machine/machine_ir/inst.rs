@@ -7,8 +7,8 @@ use super::types::{
     MachineValue,
 };
 use crate::collections;
-use crate::value_type::RefType;
 use crate::middle::frame::{FrameSlot, FrameSpan};
+use crate::value_type::RefType;
 
 /// Inline runtime-dispatch call that falls through in the same function.
 ///
@@ -914,9 +914,7 @@ impl MachineInstKind {
             | Self::ArrayInitElem { .. }
             | Self::AtomicStore { .. }
             | Self::AtomicFence => None,
-            Self::SimdStore { .. }
-            | Self::SimdStoreLane { .. }
-            | Self::NativeMemcpy { .. } => None,
+            Self::SimdStore { .. } | Self::SimdStoreLane { .. } | Self::NativeMemcpy { .. } => None,
         }
     }
 
@@ -1035,9 +1033,7 @@ impl MachineInstKind {
             | Self::ArrayInitElem { .. }
             | Self::AtomicStore { .. }
             | Self::AtomicFence => {}
-            Self::SimdStore { .. }
-            | Self::SimdStoreLane { .. }
-            | Self::NativeMemcpy { .. } => {}
+            Self::SimdStore { .. } | Self::SimdStoreLane { .. } | Self::NativeMemcpy { .. } => {}
         }
     }
 }

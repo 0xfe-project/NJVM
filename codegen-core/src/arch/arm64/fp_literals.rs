@@ -7,9 +7,8 @@
 //! veneers. Zero is `MOVI Dd, #0`.
 
 use crate::{
-    collections,
-    error::WasmError,
-    arch::common::text_emitter::TextEmitter, machine::machine_ir::MachineFloatWidth,
+    arch::common::text_emitter::TextEmitter, collections, error::WasmError,
+    machine::machine_ir::MachineFloatWidth,
 };
 
 use super::{enc, reg::Arm64FpReg};

@@ -52,7 +52,8 @@ fn eliminate_dead_params_with_entry(
     if let Some(entry_id) = preserve_entry {
         for (block_index, block) in blocks.iter().enumerate() {
             if block.id == entry_id {
-                for slot in &mut useful[param_offsets[block_index]..param_offsets[block_index + 1]] {
+                for slot in &mut useful[param_offsets[block_index]..param_offsets[block_index + 1]]
+                {
                     *slot = true;
                 }
             }
@@ -427,7 +428,12 @@ mod tests {
                 }],
                 MachineTerminator::Jump(edge(20, &[p1])),
             ),
-            block(20, &[p1], collections::Vec::new(), MachineTerminator::Return),
+            block(
+                20,
+                &[p1],
+                collections::Vec::new(),
+                MachineTerminator::Return
+            ),
         ];
 
         eliminate_dead_params_preserving_entry(&mut blocks, MachineBlockId(10));

@@ -76,11 +76,7 @@ mod imp {
         fn GetProcAddress(module: *mut c_void, name: *const i8) -> *mut c_void;
     }
 
-    const DEFAULT_DLLS: &[&[u8]] = &[
-        b"msvcrt.dll\0",
-        b"ucrtbase.dll\0",
-        b"kernel32.dll\0",
-    ];
+    const DEFAULT_DLLS: &[&[u8]] = &[b"msvcrt.dll\0", b"ucrtbase.dll\0", b"kernel32.dll\0"];
 
     fn lookup_in(module: *mut c_void, cname: *const i8) -> Option<usize> {
         if module.is_null() {

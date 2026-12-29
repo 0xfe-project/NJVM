@@ -113,7 +113,10 @@ struct FusedResult {
 
 /// Pattern D: `NativeFrameAddr { dst, offset: off0 } + Load/Store [dst + off1]`
 /// -> `Load/Store [MACHINE_FP_REG + off0 + off1]` when `dst` is dead after.
-fn try_fuse_native_frame_addr(ops: &[MachineInst], term: &MachineTerminator) -> Option<FusedResult> {
+fn try_fuse_native_frame_addr(
+    ops: &[MachineInst],
+    term: &MachineTerminator,
+) -> Option<FusedResult> {
     let (ptr_dst, off0) = match ops.get(0)?.kind {
         MachineInstKind::NativeFrameAddr { dst, offset } => (dst, offset),
         _ => return None,

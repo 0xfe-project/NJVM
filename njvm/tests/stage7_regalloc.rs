@@ -4,9 +4,9 @@
 
 use codegen_core::arch::compile_native_machine_module_to_object;
 use codegen_core::machine::{
-    lower_module_with_table_dispatch_modes, lower_native_ssa_module, optimize_function_with_regalloc,
-    optimize_module, FunctionRegallocRecord, LowerFunctionInput, LowerModuleInput,
-    RegallocRunConfig, SpillArea,
+    lower_module_with_table_dispatch_modes, lower_native_ssa_module,
+    optimize_function_with_regalloc, optimize_module, FunctionRegallocRecord, LowerFunctionInput,
+    LowerModuleInput, RegallocRunConfig, SpillArea,
 };
 use codegen_core::middle::{prepare_function, ModuleFacts, PrepareInput};
 use codegen_core::object::{CompiledObject, RelocKind, RelocTarget};
@@ -81,12 +81,21 @@ fn build_stress_native_module(target: TargetSpec) -> Module {
         locals: vec![Type::I64; 3], // locals 4..7
         results: vec![Type::I64],
         body: vec![
-            Op::LocalSet { idx: 4, val: add_i64(Expr::LocalGet(0), Expr::LocalGet(1)) },
-            Op::LocalSet { idx: 5, val: add_i64(Expr::LocalGet(1), Expr::LocalGet(2)) },
-            Op::LocalSet { idx: 6, val: add_i64(Expr::LocalGet(2), Expr::LocalGet(3)) },
+            Op::LocalSet {
+                idx: 4,
+                val: add_i64(Expr::LocalGet(0), Expr::LocalGet(1)),
+            },
+            Op::LocalSet {
+                idx: 5,
+                val: add_i64(Expr::LocalGet(1), Expr::LocalGet(2)),
+            },
+            Op::LocalSet {
+                idx: 6,
+                val: add_i64(Expr::LocalGet(2), Expr::LocalGet(3)),
+            },
             Op::Return {
                 vals: vec![
-                    (1..7u32).fold(Expr::LocalGet(0), |acc, i| add_i64(acc, Expr::LocalGet(i))),
+                    (1..7u32).fold(Expr::LocalGet(0), |acc, i| add_i64(acc, Expr::LocalGet(i)))
                 ],
             },
         ],
@@ -104,18 +113,50 @@ fn build_stress_native_module(target: TargetSpec) -> Module {
         locals: vec![Type::I64; 2], // 5:i, 6:tmp
         results: vec![Type::I64],
         body: vec![
-            Op::LocalSet { idx: 5, val: i64_const(0) },
+            Op::LocalSet {
+                idx: 5,
+                val: i64_const(0),
+            },
             Op::Jmp { target: 2 },
-            Op::Label { id: 1, params: vec![] },
-            Op::LocalSet { idx: 6, val: Expr::LocalGet(1) },
-            Op::LocalSet { idx: 1, val: Expr::LocalGet(2) },
-            Op::LocalSet { idx: 2, val: Expr::LocalGet(3) },
-            Op::LocalSet { idx: 3, val: Expr::LocalGet(4) },
-            Op::LocalSet { idx: 4, val: Expr::LocalGet(6) },
-            Op::LocalSet { idx: 5, val: add_i64(Expr::LocalGet(5), i64_const(1)) },
-            Op::Label { id: 2, params: vec![] },
+            Op::Label {
+                id: 1,
+                params: vec![],
+            },
+            Op::LocalSet {
+                idx: 6,
+                val: Expr::LocalGet(1),
+            },
+            Op::LocalSet {
+                idx: 1,
+                val: Expr::LocalGet(2),
+            },
+            Op::LocalSet {
+                idx: 2,
+                val: Expr::LocalGet(3),
+            },
+            Op::LocalSet {
+                idx: 3,
+                val: Expr::LocalGet(4),
+            },
+            Op::LocalSet {
+                idx: 4,
+                val: Expr::LocalGet(6),
+            },
+            Op::LocalSet {
+                idx: 5,
+                val: add_i64(Expr::LocalGet(5), i64_const(1)),
+            },
+            Op::Label {
+                id: 2,
+                params: vec![],
+            },
             Op::JmpIf {
-                cond: Expr::binary(BinaryOp::Lt, Expr::LocalGet(5), Expr::LocalGet(0), Type::I64),
+                cond: Expr::binary(
+                    BinaryOp::Lt,
+                    Expr::LocalGet(5),
+                    Expr::LocalGet(0),
+                    Type::I64,
+                ),
                 target: 1,
             },
             Op::Return {
@@ -209,7 +250,9 @@ fn build_stress_native_module(target: TargetSpec) -> Module {
         params: vec![Type::V128; 10],
         locals: vec![],
         results: vec![Type::V128],
-        body: vec![Op::Return { vals: vec![v128_sum] }],
+        body: vec![Op::Return {
+            vals: vec![v128_sum],
+        }],
     });
 
     // 5. sum_loop(n: i64) -> i64
@@ -220,22 +263,47 @@ fn build_stress_native_module(target: TargetSpec) -> Module {
         kind: ExportKind::Function,
     });
     m.functions.push(Function {
-        params: vec![Type::I64],       // 0: n
-        locals: vec![Type::I64; 2],    // 1: i, 2: acc
+        params: vec![Type::I64],    // 0: n
+        locals: vec![Type::I64; 2], // 1: i, 2: acc
         results: vec![Type::I64],
         body: vec![
-            Op::LocalSet { idx: 1, val: i64_const(0) },
-            Op::LocalSet { idx: 2, val: i64_const(0) },
+            Op::LocalSet {
+                idx: 1,
+                val: i64_const(0),
+            },
+            Op::LocalSet {
+                idx: 2,
+                val: i64_const(0),
+            },
             Op::Jmp { target: 2 },
-            Op::Label { id: 1, params: vec![] },
-            Op::LocalSet { idx: 2, val: add_i64(Expr::LocalGet(2), Expr::LocalGet(1)) },
-            Op::LocalSet { idx: 1, val: add_i64(Expr::LocalGet(1), i64_const(1)) },
-            Op::Label { id: 2, params: vec![] },
+            Op::Label {
+                id: 1,
+                params: vec![],
+            },
+            Op::LocalSet {
+                idx: 2,
+                val: add_i64(Expr::LocalGet(2), Expr::LocalGet(1)),
+            },
+            Op::LocalSet {
+                idx: 1,
+                val: add_i64(Expr::LocalGet(1), i64_const(1)),
+            },
+            Op::Label {
+                id: 2,
+                params: vec![],
+            },
             Op::JmpIf {
-                cond: Expr::binary(BinaryOp::Lt, Expr::LocalGet(1), Expr::LocalGet(0), Type::I64),
+                cond: Expr::binary(
+                    BinaryOp::Lt,
+                    Expr::LocalGet(1),
+                    Expr::LocalGet(0),
+                    Type::I64,
+                ),
                 target: 1,
             },
-            Op::Return { vals: vec![Expr::LocalGet(2)] },
+            Op::Return {
+                vals: vec![Expr::LocalGet(2)],
+            },
         ],
     });
 
@@ -254,26 +322,79 @@ fn build_wasm_sum_loop_sir() -> SemanticProgram {
         op_result_types: std::collections::BTreeMap::new(),
         try_scopes: Default::default(),
         ops: vec![
-            SemanticOp { kind: SemanticOpKind::Block { params: 0, results: 0 } },
-            SemanticOp { kind: SemanticOpKind::Loop { params: 0, results: 0 } },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 1 } },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 0 } },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I64LtS) },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I32Eqz) },
-            SemanticOp { kind: SemanticOpKind::BrIf { target: SemanticTarget::new(16), stack_drop: 0, arity: 0 } },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 2 } },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 1 } },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I64Add) },
-            SemanticOp { kind: SemanticOpKind::LocalSet { idx: 2 } },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 1 } },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I64Const { value: 1 }) },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I64Add) },
-            SemanticOp { kind: SemanticOpKind::LocalSet { idx: 1 } },
-            SemanticOp { kind: SemanticOpKind::Br { target: SemanticTarget::new(1), stack_drop: 0, arity: 0 } },
-            SemanticOp { kind: SemanticOpKind::End },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 2 } },
-            SemanticOp { kind: SemanticOpKind::ReturnOne },
-        ].into(),
+            SemanticOp {
+                kind: SemanticOpKind::Block {
+                    params: 0,
+                    results: 0,
+                },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Loop {
+                    params: 0,
+                    results: 0,
+                },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 1 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 0 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I64LtS),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I32Eqz),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::BrIf {
+                    target: SemanticTarget::new(16),
+                    stack_drop: 0,
+                    arity: 0,
+                },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 2 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 1 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I64Add),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalSet { idx: 2 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 1 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I64Const { value: 1 }),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I64Add),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalSet { idx: 1 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Br {
+                    target: SemanticTarget::new(1),
+                    stack_drop: 0,
+                    arity: 0,
+                },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::End,
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 2 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::ReturnOne,
+            },
+        ]
+        .into(),
     }
 }
 
@@ -329,7 +450,10 @@ fn link_and_run_x64(obj: &CompiledObject, c_source: &str, tag: &str) {
 fn link_and_run_arm64_qemu(obj: &CompiledObject, c_source: &str, tag: &str) {
     let mut asm = String::from(".text\n.balign 4\n");
     for s in &obj.symbols {
-        asm += &format!(".globl {0}\n.type {0}, %function\n.set {0}, .+{1}\n", s.name, s.offset);
+        asm += &format!(
+            ".globl {0}\n.type {0}, %function\n.set {0}, .+{1}\n",
+            s.name, s.offset
+        );
     }
     let bytes = &obj.sections[0].bytes;
     let mut relocs = obj.relocations.clone();
@@ -355,7 +479,10 @@ fn link_and_run_arm64_qemu(obj: &CompiledObject, c_source: &str, tag: &str) {
         };
         let word = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
         if r.addend != 0 {
-            asm += &format!(".reloc ., {kind}, {name}+{}\n.4byte 0x{word:08x}\n", r.addend);
+            asm += &format!(
+                ".reloc ., {kind}, {name}+{}\n.4byte 0x{word:08x}\n",
+                r.addend
+            );
         } else {
             asm += &format!(".reloc ., {kind}, {name}\n.4byte 0x{word:08x}\n");
         }
@@ -411,10 +538,18 @@ fn stage7_native_stress_all_opt_levels_x64_and_arm64() {
                 O1 => RegisterAllocator::Fastalloc,
                 O2 | O3 => RegisterAllocator::Ion,
             };
-            for (mf, meta) in lowered.module.functions.iter().zip(lowered.functions.iter()) {
+            for (mf, meta) in lowered
+                .module
+                .functions
+                .iter()
+                .zip(lowered.functions.iter())
+            {
                 assert_eq!(mf.regalloc_record.allocator, Some(expected_alloc));
                 if level == O0 {
-                    assert!(!mf.regalloc_record.used_regalloc2, "O0 must stay lightweight");
+                    assert!(
+                        !mf.regalloc_record.used_regalloc2,
+                        "O0 must stay lightweight"
+                    );
                 } else {
                     assert!(
                         mf.regalloc_record.used_regalloc2,
@@ -438,16 +573,28 @@ fn stage7_native_stress_all_opt_levels_x64_and_arm64() {
             let obj = compile_native_machine_module_to_object(&lowered).unwrap();
             assert_eq!(obj.symbols.len(), 5);
             for s in &obj.symbols {
-                assert!(s.size > 0, "empty symbol {} at {target:?} {level:?}", s.name);
+                assert!(
+                    s.size > 0,
+                    "empty symbol {} at {target:?} {level:?}",
+                    s.name
+                );
             }
 
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             if target == X64 {
-                link_and_run_x64(&obj, "tests/stage7_regalloc_stress.c", &format!("x64-{level:?}"));
+                link_and_run_x64(
+                    &obj,
+                    "tests/stage7_regalloc_stress.c",
+                    &format!("x64-{level:?}"),
+                );
             }
             #[cfg(target_os = "linux")]
             if target == ARM64 {
-                link_and_run_arm64_qemu(&obj, "tests/stage7_regalloc_stress.c", &format!("arm64-{level:?}"));
+                link_and_run_arm64_qemu(
+                    &obj,
+                    "tests/stage7_regalloc_stress.c",
+                    &format!("arm64-{level:?}"),
+                );
             }
         }
     }
@@ -494,8 +641,7 @@ fn stage7_forced_spill_reload_with_tight_reg_budget_executes_on_x64_and_arm64() 
                 );
                 println!(
                     "STAGE7_FORCED_SPILL target={target:?} level={level:?} fn={} rec={:?}",
-                    lowered.functions[idx].name,
-                    outcome.record
+                    lowered.functions[idx].name, outcome.record
                 );
                 lowered.functions[idx].total_frame_bytes =
                     spill_base.saturating_add(outcome.spill_frame_bytes);
@@ -510,17 +656,26 @@ fn stage7_forced_spill_reload_with_tight_reg_budget_executes_on_x64_and_arm64() 
                         }
                     }
                 }
-                lowered.functions[idx].regalloc_handled_call_clobbers = outcome.record.whole_function;
+                lowered.functions[idx].regalloc_handled_call_clobbers =
+                    outcome.record.whole_function;
             }
 
             let obj = compile_native_machine_module_to_object(&lowered).unwrap();
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             if target == X64 {
-                link_and_run_x64(&obj, "tests/stage7_regalloc_stress.c", &format!("tight-x64-{level:?}"));
+                link_and_run_x64(
+                    &obj,
+                    "tests/stage7_regalloc_stress.c",
+                    &format!("tight-x64-{level:?}"),
+                );
             }
             #[cfg(target_os = "linux")]
             if target == ARM64 {
-                link_and_run_arm64_qemu(&obj, "tests/stage7_regalloc_stress.c", &format!("tight-arm64-{level:?}"));
+                link_and_run_arm64_qemu(
+                    &obj,
+                    "tests/stage7_regalloc_stress.c",
+                    &format!("tight-arm64-{level:?}"),
+                );
             }
         }
     }
@@ -536,7 +691,8 @@ fn stage7_dual_frontend_allocation_records_and_sum_loop_report() {
     for level in [O0, O1, O2, O3] {
         // 1. Native frontend sum_loop
         let native_lowered = njvm::lower_to_machine(X64, &native_mod, level).unwrap();
-        let native_rec: &FunctionRegallocRecord = &native_lowered.module.functions[4].regalloc_record;
+        let native_rec: &FunctionRegallocRecord =
+            &native_lowered.module.functions[4].regalloc_record;
         let native_obj = compile_native_machine_module_to_object(&native_lowered).unwrap();
         let native_sum_sym = &native_obj.symbols[4];
 
@@ -588,7 +744,10 @@ fn stage7_dual_frontend_allocation_records_and_sum_loop_report() {
             assert!(!native_rec.used_regalloc2);
             assert!(!wasm_rec.used_regalloc2);
         } else {
-            assert!(native_rec.used_regalloc2, "Native {level:?} must use regalloc2");
+            assert!(
+                native_rec.used_regalloc2,
+                "Native {level:?} must use regalloc2"
+            );
             assert!(wasm_rec.used_regalloc2, "Wasm {level:?} must use regalloc2");
         }
         assert!(native_sum_sym.size > 0);
@@ -633,7 +792,11 @@ fn stage7_sum_loop_disassembly_and_instruction_stack_counts() {
             let trimmed = line.trim_start();
             if trimmed.contains(":\t") {
                 insns += 1;
-                if line.contains("[rsp") || line.contains("[rbp") || line.contains("push") || line.contains("pop") {
+                if line.contains("[rsp")
+                    || line.contains("[rbp")
+                    || line.contains("push")
+                    || line.contains("pop")
+                {
                     stack_mem += 1;
                 }
                 body_lines.push(line.to_string());
@@ -647,7 +810,8 @@ fn stage7_sum_loop_disassembly_and_instruction_stack_counts() {
         let native_lowered = njvm::lower_to_machine(X64, &native_mod, level).unwrap();
         let native_obj = compile_native_machine_module_to_object(&native_lowered).unwrap();
         let sym = &native_obj.symbols[4];
-        let slice = &native_obj.sections[0].bytes[sym.offset as usize..(sym.offset + sym.size) as usize];
+        let slice =
+            &native_obj.sections[0].bytes[sym.offset as usize..(sym.offset + sym.size) as usize];
         let (n_insns, n_stack, n_asm) = disasm_and_count(slice, &format!("native_sum_{level:?}"));
 
         // Wasm sum_loop
@@ -686,7 +850,8 @@ fn stage7_sum_loop_disassembly_and_instruction_stack_counts() {
         )
         .unwrap();
         let wsym = &wasm_obj.symbols[0];
-        let wslice = &wasm_obj.sections[0].bytes[wsym.offset as usize..(wsym.offset + wsym.size) as usize];
+        let wslice =
+            &wasm_obj.sections[0].bytes[wsym.offset as usize..(wsym.offset + wsym.size) as usize];
         let (w_insns, w_stack, w_asm) = disasm_and_count(wslice, &format!("wasm_sum_{level:?}"));
 
         assert!(n_insns > 0 && w_insns > 0);

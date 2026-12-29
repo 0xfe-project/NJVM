@@ -10,9 +10,8 @@ use codegen_core::machine::machine_ir::{
     MachineBlock, MachineBlockId, MachineCallArgs, MachineCallResults, MachineCallRuntime,
     MachineCallTarget, MachineConstData, MachineConstId, MachineEdge, MachineFuncId,
     MachineFunction, MachineFunctionAbi, MachineInst, MachineInstKind, MachineIntBinaryOp,
-    MachineIntWidth, MachineModule, MachineModuleAbi, MachineProgram, MachineReg,
-    MachineReturnAbi, MachineTerminator, MachineTrapKind, MachineValue,
-    MACHINE_FIXED_REG_COUNT,
+    MachineIntWidth, MachineModule, MachineModuleAbi, MachineProgram, MachineReg, MachineReturnAbi,
+    MachineTerminator, MachineTrapKind, MachineValue, MACHINE_FIXED_REG_COUNT,
 };
 use codegen_core::object::{
     ExternSymbolKind, RelocKind, RelocTarget, RuntimeHelperKind, SectionKind, SymbolKind,
@@ -134,20 +133,56 @@ fn cross_compile_x86_64_emits_sections_and_abstract_relocations() {
     let obj = compile_module_to_object(spec, &module, &abi).expect("x86_64 compile");
 
     assert_eq!(obj.target.arch, TargetArch::X86_64);
-    assert!(obj.trap_sites.is_empty(), "AOT must not emit guard-page trap sites");
+    assert!(
+        obj.trap_sites.is_empty(),
+        "AOT must not emit guard-page trap sites"
+    );
 
-    let text = obj.sections.iter().find(|s| s.kind == SectionKind::Text).expect(".text");
-    let rodata = obj.sections.iter().find(|s| s.kind == SectionKind::Rodata).expect(".rodata");
+    let text = obj
+        .sections
+        .iter()
+        .find(|s| s.kind == SectionKind::Text)
+        .expect(".text");
+    let rodata = obj
+        .sections
+        .iter()
+        .find(|s| s.kind == SectionKind::Rodata)
+        .expect(".rodata");
     assert!(!text.bytes.is_empty());
     assert_eq!(rodata.bytes.len(), 16);
 
-    assert_eq!(obj.symbols.iter().filter(|s| s.kind == SymbolKind::Function).count(), 2);
-    assert_eq!(obj.symbols.iter().filter(|s| s.kind == SymbolKind::ConstPool).count(), 1);
+    assert_eq!(
+        obj.symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Function)
+            .count(),
+        2
+    );
+    assert_eq!(
+        obj.symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::ConstPool)
+            .count(),
+        1
+    );
 
-    assert!(obj.relocations.iter().any(|r| r.kind == RelocKind::X64CallRel32 && matches!(r.target, RelocTarget::LocalSymbol(_))));
-    assert!(obj.relocations.iter().any(|r| r.kind == RelocKind::Abs64 && matches!(r.target, RelocTarget::ExternSymbol(_))));
-    assert!(obj.extern_symbols.iter().any(|e| e.kind == ExternSymbolKind::RuntimeHelper(RuntimeHelperKind::RaiseTrap)));
-    assert!(obj.extern_symbols.iter().any(|e| e.kind == ExternSymbolKind::RuntimeHelper(RuntimeHelperKind::RuntimeCallEntry)));
+    assert!(obj
+        .relocations
+        .iter()
+        .any(|r| r.kind == RelocKind::X64CallRel32
+            && matches!(r.target, RelocTarget::LocalSymbol(_))));
+    assert!(obj
+        .relocations
+        .iter()
+        .any(|r| r.kind == RelocKind::Abs64 && matches!(r.target, RelocTarget::ExternSymbol(_))));
+    assert!(obj
+        .extern_symbols
+        .iter()
+        .any(|e| e.kind == ExternSymbolKind::RuntimeHelper(RuntimeHelperKind::RaiseTrap)));
+    assert!(obj
+        .extern_symbols
+        .iter()
+        .any(|e| e.kind == ExternSymbolKind::RuntimeHelper(RuntimeHelperKind::RuntimeCallEntry)));
 }
 
 #[test]
@@ -161,15 +196,37 @@ fn cross_compile_linux_arm64_emits_arm64_relocations() {
     assert_eq!(obj.target.symbol_prefix, SymbolPrefix::None);
     assert!(obj.trap_sites.is_empty());
 
-    let text = obj.sections.iter().find(|s| s.kind == SectionKind::Text).expect(".text");
+    let text = obj
+        .sections
+        .iter()
+        .find(|s| s.kind == SectionKind::Text)
+        .expect(".text");
     assert!(!text.bytes.is_empty());
-    assert_eq!(text.bytes.len() % 4, 0, "AArch64 text must be 4-byte instruction aligned");
+    assert_eq!(
+        text.bytes.len() % 4,
+        0,
+        "AArch64 text must be 4-byte instruction aligned"
+    );
 
-    assert!(obj.relocations.iter().any(|r| r.kind == RelocKind::Arm64Call26 && matches!(r.target, RelocTarget::LocalSymbol(_))));
-    assert!(obj.relocations.iter().any(|r| r.kind == RelocKind::Arm64AdrpPage21));
-    assert!(obj.relocations.iter().any(|r| r.kind == RelocKind::Arm64AddPageOff12));
-    assert!(obj.relocations.iter().any(|r| r.kind == RelocKind::Arm64GotAdrpPage21));
-    assert!(obj.relocations.iter().any(|r| r.kind == RelocKind::Arm64GotLdPageOff12));
+    assert!(obj.relocations.iter().any(
+        |r| r.kind == RelocKind::Arm64Call26 && matches!(r.target, RelocTarget::LocalSymbol(_))
+    ));
+    assert!(obj
+        .relocations
+        .iter()
+        .any(|r| r.kind == RelocKind::Arm64AdrpPage21));
+    assert!(obj
+        .relocations
+        .iter()
+        .any(|r| r.kind == RelocKind::Arm64AddPageOff12));
+    assert!(obj
+        .relocations
+        .iter()
+        .any(|r| r.kind == RelocKind::Arm64GotAdrpPage21));
+    assert!(obj
+        .relocations
+        .iter()
+        .any(|r| r.kind == RelocKind::Arm64GotLdPageOff12));
 }
 
 #[test]
@@ -183,7 +240,11 @@ fn cross_compile_darwin_arm64_preserves_apple_invariants_and_never_uses_x18() {
     let (module, abi) = sample_two_func_module(spec);
     let obj = compile_module_to_object(spec, &module, &abi).expect("darwin arm64 compile");
 
-    let text = obj.sections.iter().find(|s| s.kind == SectionKind::Text).expect(".text");
+    let text = obj
+        .sections
+        .iter()
+        .find(|s| s.kind == SectionKind::Text)
+        .expect(".text");
     assert!(!text.bytes.is_empty());
     assert_eq!(text.bytes.len() % 4, 0);
 
@@ -193,7 +254,11 @@ fn cross_compile_darwin_arm64_preserves_apple_invariants_and_never_uses_x18() {
             assert_ne!(inst & 0x1F, 18, "ADRP must not write x18 on Darwin ARM64");
         }
         if (inst & 0xFFFF_FC1F) == 0xD63F_0000 {
-            assert_ne!((inst >> 5) & 0x1F, 18, "BLR must not read x18 on Darwin ARM64");
+            assert_ne!(
+                (inst >> 5) & 0x1F,
+                18,
+                "BLR must not read x18 on Darwin ARM64"
+            );
         }
     }
 }
@@ -205,7 +270,11 @@ fn cross_compile_riscv64_emits_text_and_relocations() {
     let obj = compile_module_to_object(spec, &module, &abi).expect("riscv64 compile");
 
     assert_eq!(obj.target.arch, TargetArch::Riscv64);
-    let text = obj.sections.iter().find(|s| s.kind == SectionKind::Text).expect(".text");
+    let text = obj
+        .sections
+        .iter()
+        .find(|s| s.kind == SectionKind::Text)
+        .expect(".text");
     assert!(!text.bytes.is_empty());
     assert_eq!(text.bytes.len() % 4, 0, "RV64 text must be 4-byte aligned");
     assert!(obj.relocations.iter().any(|r| r.kind == RelocKind::Abs64));

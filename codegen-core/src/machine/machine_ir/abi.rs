@@ -11,7 +11,9 @@ use super::types::{MachineFuncId, MachineReg, MachineStorageType};
 use crate::middle::frame::FrameSlot;
 
 /// One frame-relative region in the machine module ABI.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct MachineFrameRegion {
     pub base_slot: u16,
     pub slots: u16,

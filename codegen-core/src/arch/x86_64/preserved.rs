@@ -22,12 +22,10 @@
 //!   9. `test status, status ; jne body_local_error_label`
 
 use crate::{
+    arch::common::text_emitter::TextEmitter,
     error::WasmError,
-    
-        arch::common::text_emitter::TextEmitter,
-        machine::machine_ir::{MachineValue, MACHINE_CTX_REG},
-        runtime_abi::preserved::io as preserved_io,
-    
+    machine::machine_ir::{MachineValue, MACHINE_CTX_REG},
+    runtime_abi::preserved::io as preserved_io,
 };
 
 use super::{

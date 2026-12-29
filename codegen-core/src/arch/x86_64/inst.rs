@@ -2,17 +2,14 @@
 
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            EhHelperOp, MachineCompareKind, MachineConvertOp, MachineFloatBinaryOp,
-            MachineFloatUnaryOp, MachineFloatWidth, MachineIndexExtend, MachineInst,
-            MachineInstKind, MachineIntBinaryOp, MachineIntUnaryOp, MachineIntWidth,
-            MachineLoadExtension, MachineMemWidth, MachineReg, MachineShiftOp, MachineSign,
-            MachineStorageType, MachineTrapKind, MachineValue, MACHINE_CTX_REG, MACHINE_FP_REG,
-            MACHINE_MEM0_SIZE_REG,
-        },
-        runtime_abi::preserved,
-    
+    machine::machine_ir::{
+        EhHelperOp, MachineCompareKind, MachineConvertOp, MachineFloatBinaryOp,
+        MachineFloatUnaryOp, MachineFloatWidth, MachineIndexExtend, MachineInst, MachineInstKind,
+        MachineIntBinaryOp, MachineIntUnaryOp, MachineIntWidth, MachineLoadExtension,
+        MachineMemWidth, MachineReg, MachineShiftOp, MachineSign, MachineStorageType,
+        MachineTrapKind, MachineValue, MACHINE_CTX_REG, MACHINE_FP_REG, MACHINE_MEM0_SIZE_REG,
+    },
+    runtime_abi::preserved,
 };
 
 use super::{
@@ -3843,7 +3840,13 @@ impl<'a> X86_64Backend<'a> {
                             } else {
                                 enc::mov_rr_32(&mut self.core.text, scratch, src_x86);
                             }
-                            enc::lock_xadd_mr(&mut self.core.text, w64, base_reg, addr.offset, scratch);
+                            enc::lock_xadd_mr(
+                                &mut self.core.text,
+                                w64,
+                                base_reg,
+                                addr.offset,
+                                scratch,
+                            );
                             if w64 {
                                 enc::mov_rr_64(&mut self.core.text, dst_reg, scratch);
                             } else {
@@ -3855,7 +3858,13 @@ impl<'a> X86_64Backend<'a> {
                             } else {
                                 enc::mov_rr_32(&mut self.core.text, dst_reg, src_x86);
                             }
-                            enc::lock_xadd_mr(&mut self.core.text, w64, base_reg, addr.offset, dst_reg);
+                            enc::lock_xadd_mr(
+                                &mut self.core.text,
+                                w64,
+                                base_reg,
+                                addr.offset,
+                                dst_reg,
+                            );
                         }
                     }
                     AtomicRmwOp::Xchg => {

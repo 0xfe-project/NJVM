@@ -224,7 +224,8 @@ fn classify_win64(ls: &[AbiStructLayout], sig: &CallCSig) -> Result<Plan> {
         };
         let (size, _) = layout(ls, t)?;
         let is_fp = matches!(t, F32 | F64);
-        let indirect = matches!(t, V128) || (matches!(t, Struct(_)) && !matches!(size, 1 | 2 | 4 | 8));
+        let indirect =
+            matches!(t, V128) || (matches!(t, Struct(_)) && !matches!(size, 1 | 2 | 4 | 8));
         let pass_bytes = if indirect { 8 } else { size };
 
         let pieces = if slot < 4 {
@@ -355,7 +356,8 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
         if arm && ng > 0 && align == 16 && !indirect && !force_stack {
             gp = (gp + 1) & !1
         }
-        if !force_stack && !pieces.is_empty() && gp + ng <= if arm { 8 } else { 6 } && fp + nf <= 8 {
+        if !force_stack && !pieces.is_empty() && gp + ng <= if arm { 8 } else { 6 } && fp + nf <= 8
+        {
             for p in &mut pieces {
                 match &mut p.place {
                     Place::Gp(i) => *i += gp,

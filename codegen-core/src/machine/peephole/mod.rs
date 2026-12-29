@@ -168,8 +168,7 @@ pub(crate) fn optimize_block(ctx: &mut BlockOptCtx, block: &mut MachineBlock) {
     #[cfg(any(debug_assertions, test))]
     let mut unconditional_oracle = block.clone();
 
-    let frame_address_taken =
-        ctx.frame_address_taken || helpers::block_takes_frame_addr(block);
+    let frame_address_taken = ctx.frame_address_taken || helpers::block_takes_frame_addr(block);
     let features = deduplicate_constants::deduplicate_constants(
         block,
         ctx.first_fp_reg,

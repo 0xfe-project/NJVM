@@ -12,7 +12,6 @@ use crate::{
 use super::core::CompilerCore;
 use super::types::ParallelSource;
 
-
 /// Trait that each architecture backend implements.
 ///
 /// ## Naming convention
@@ -95,14 +94,16 @@ pub trait ArchBackend<'a>: Sized {
     /// stack frame in MACHINE_FP_REG, and unpack C-ABI arguments into entry params
     /// or native spill slots.
     fn lower_native_prologue(&mut self) -> Result<(), WasmError> {
-        Err(WasmError::internal("native C-ABI prologue not implemented for this target"))
+        Err(WasmError::internal(
+            "native C-ABI prologue not implemented for this target",
+        ))
     }
     fn lower_body_local_error_tail(&mut self);
 
     /// Faulting read of one frame address used to validate a guarded wasm
     /// stack frame at body entry. Emitted only when `any(target_arch = "aarch64", target_arch = "x86_64")` is
     /// active and the runtime stack allocation has a protected guard range.
-        fn lower_stack_probe(&mut self, _addr: MachineAddr) -> Result<(), WasmError> {
+    fn lower_stack_probe(&mut self, _addr: MachineAddr) -> Result<(), WasmError> {
         Ok(())
     }
 

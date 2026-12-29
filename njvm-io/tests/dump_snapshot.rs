@@ -27,8 +27,7 @@ fn committed_nir_matches_writer() {
     if update() {
         std::fs::write(&path, &bytes).unwrap();
     }
-    let golden =
-        std::fs::read(&path).expect("showcase.nir missing; run with UPDATE_SNAPSHOTS=1");
+    let golden = std::fs::read(&path).expect("showcase.nir missing; run with UPDATE_SNAPSHOTS=1");
     assert_eq!(
         bytes, golden,
         "writer output differs from the committed test file"
@@ -72,9 +71,7 @@ fn njvm_dump_exit_codes() {
     assert!(st.stdout.is_empty());
 
     let mut m = common::add();
-    m.functions[0]
-        .body
-        .push(njvm_link::Op::Jmp { target: 9 });
+    m.functions[0].body.push(njvm_link::Op::Jmp { target: 9 });
     let invalid = dir.join("invalid.nir");
     std::fs::write(&invalid, write_module(&m)).unwrap();
     let st = Command::new(env!("CARGO_BIN_EXE_njvm-dump"))

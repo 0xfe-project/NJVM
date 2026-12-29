@@ -160,7 +160,7 @@ fn strip_unused_software_stack_frame(f: &mut Function) {
                     op: BinaryOp::Sub,
                     lhs,
                     rhs,
-                    .. 
+                    ..
                 },
         } if matches!(lhs.as_ref(), Expr::GlobalGet(0)) => match rhs.as_ref() {
             Expr::Const {

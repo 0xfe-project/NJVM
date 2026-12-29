@@ -24,14 +24,14 @@ pub use computed_goto::{lower_function, lower_module, ComputedGotoError, Dispatc
 pub use expr::Expr;
 pub use module::{
     AbiField, AbiStructLayout, CallCSig, DataLabelFixup, DataReloc, DataRelocTarget, DataSegment,
-    DataSymbol, ElementSegment, Export,
-    ExportKind, ExternFunc, ExternGlobal, Function, FunctionType, Global, GlobalType, Import,
-    ImportKind, InitExpr, MemoryType, Module, SegmentMode, TableType, Tag,
+    DataSymbol, ElementSegment, Export, ExportKind, ExternFunc, ExternGlobal, Function,
+    FunctionType, Global, GlobalType, Import, ImportKind, InitExpr, MemoryType, Module,
+    SegmentMode, TableType, Tag,
 };
 pub use op::{Catch, LabelId, Op};
 pub use types::{
     AbiStructId, AbiType, AtomicOp, BinaryOp, ConstVal, Endian, MemType, SimdBinaryOp,
-    SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TargetKind,
-    TargetLayout, Type, UnaryOp,
+    SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TargetKind, TargetLayout,
+    Type, UnaryOp,
 };
 pub use verify::{verify_module, OpName, OpPath, VerifyError, VerifyErrorKind};

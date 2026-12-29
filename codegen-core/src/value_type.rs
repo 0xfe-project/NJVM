@@ -3,7 +3,9 @@
 use core::fmt;
 
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum AbstractHeapType {
     Func = 0x70,
     NoFunc = 0x73,
@@ -61,7 +63,9 @@ impl fmt::Display for AbstractHeapType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum HeapType {
     Abstract(AbstractHeapType),
     Concrete(u32),
@@ -110,7 +114,9 @@ impl From<AbstractHeapType> for HeapType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct RefType {
     pub nullable: bool,
     pub heap_type: HeapType,
@@ -118,37 +124,76 @@ pub struct RefType {
 
 impl RefType {
     pub fn new(nullable: bool, heap_type: HeapType) -> Self {
-        Self { nullable, heap_type }
+        Self {
+            nullable,
+            heap_type,
+        }
     }
 
     pub fn nullable_abstract(heap_type: AbstractHeapType) -> Self {
-        Self { nullable: true, heap_type: HeapType::Abstract(heap_type) }
+        Self {
+            nullable: true,
+            heap_type: HeapType::Abstract(heap_type),
+        }
     }
 
     pub fn non_nullable_abstract(heap_type: AbstractHeapType) -> Self {
-        Self { nullable: false, heap_type: HeapType::Abstract(heap_type) }
+        Self {
+            nullable: false,
+            heap_type: HeapType::Abstract(heap_type),
+        }
     }
 
     pub fn nullable_concrete(type_idx: u32) -> Self {
-        Self { nullable: true, heap_type: HeapType::Concrete(type_idx) }
+        Self {
+            nullable: true,
+            heap_type: HeapType::Concrete(type_idx),
+        }
     }
 
     pub fn non_nullable_concrete(type_idx: u32) -> Self {
-        Self { nullable: false, heap_type: HeapType::Concrete(type_idx) }
+        Self {
+            nullable: false,
+            heap_type: HeapType::Concrete(type_idx),
+        }
     }
 
-    pub fn funcref() -> Self { Self::nullable_abstract(AbstractHeapType::Func) }
-    pub fn externref() -> Self { Self::nullable_abstract(AbstractHeapType::Extern) }
-    pub fn anyref() -> Self { Self::nullable_abstract(AbstractHeapType::Any) }
-    pub fn eqref() -> Self { Self::nullable_abstract(AbstractHeapType::Eq) }
-    pub fn i31ref() -> Self { Self::nullable_abstract(AbstractHeapType::I31) }
-    pub fn structref() -> Self { Self::nullable_abstract(AbstractHeapType::Struct) }
-    pub fn arrayref() -> Self { Self::nullable_abstract(AbstractHeapType::Array) }
-    pub fn exnref() -> Self { Self::nullable_abstract(AbstractHeapType::Exn) }
-    pub fn nullref() -> Self { Self::nullable_abstract(AbstractHeapType::None) }
-    pub fn nullfuncref() -> Self { Self::nullable_abstract(AbstractHeapType::NoFunc) }
-    pub fn nullexternref() -> Self { Self::nullable_abstract(AbstractHeapType::NoExtern) }
-    pub fn nullexnref() -> Self { Self::nullable_abstract(AbstractHeapType::NoExn) }
+    pub fn funcref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::Func)
+    }
+    pub fn externref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::Extern)
+    }
+    pub fn anyref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::Any)
+    }
+    pub fn eqref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::Eq)
+    }
+    pub fn i31ref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::I31)
+    }
+    pub fn structref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::Struct)
+    }
+    pub fn arrayref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::Array)
+    }
+    pub fn exnref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::Exn)
+    }
+    pub fn nullref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::None)
+    }
+    pub fn nullfuncref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::NoFunc)
+    }
+    pub fn nullexternref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::NoExtern)
+    }
+    pub fn nullexnref() -> Self {
+        Self::nullable_abstract(AbstractHeapType::NoExn)
+    }
 
     pub fn encode_to_u64(&self) -> u64 {
         let mut encoded = if self.nullable { 1u64 } else { 0u64 };
@@ -165,7 +210,10 @@ impl RefType {
     }
 
     pub fn to_non_nullable(self) -> Self {
-        Self { nullable: false, ..self }
+        Self {
+            nullable: false,
+            ..self
+        }
     }
 
     pub fn decode_from_u64(encoded: u64) -> Self {
@@ -205,18 +253,39 @@ pub enum ValueType {
 }
 
 impl ValueType {
-    pub fn funcref() -> Self { Self::Ref(RefType::funcref()) }
-    pub fn externref() -> Self { Self::Ref(RefType::externref()) }
-    pub fn anyref() -> Self { Self::Ref(RefType::anyref()) }
-    pub fn eqref() -> Self { Self::Ref(RefType::eqref()) }
-    pub fn i31ref() -> Self { Self::Ref(RefType::i31ref()) }
-    pub fn structref() -> Self { Self::Ref(RefType::structref()) }
-    pub fn arrayref() -> Self { Self::Ref(RefType::arrayref()) }
-    pub fn exnref() -> Self { Self::Ref(RefType::exnref()) }
-    pub fn ref_exn() -> Self { Self::Ref(RefType::non_nullable_abstract(AbstractHeapType::Exn)) }
+    pub fn funcref() -> Self {
+        Self::Ref(RefType::funcref())
+    }
+    pub fn externref() -> Self {
+        Self::Ref(RefType::externref())
+    }
+    pub fn anyref() -> Self {
+        Self::Ref(RefType::anyref())
+    }
+    pub fn eqref() -> Self {
+        Self::Ref(RefType::eqref())
+    }
+    pub fn i31ref() -> Self {
+        Self::Ref(RefType::i31ref())
+    }
+    pub fn structref() -> Self {
+        Self::Ref(RefType::structref())
+    }
+    pub fn arrayref() -> Self {
+        Self::Ref(RefType::arrayref())
+    }
+    pub fn exnref() -> Self {
+        Self::Ref(RefType::exnref())
+    }
+    pub fn ref_exn() -> Self {
+        Self::Ref(RefType::non_nullable_abstract(AbstractHeapType::Exn))
+    }
 
     pub fn is_num(&self) -> bool {
-        matches!(self, ValueType::I32 | ValueType::I64 | ValueType::F32 | ValueType::F64 | ValueType::Unknown)
+        matches!(
+            self,
+            ValueType::I32 | ValueType::I64 | ValueType::F32 | ValueType::F64 | ValueType::Unknown
+        )
     }
 
     #[inline]

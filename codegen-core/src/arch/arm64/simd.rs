@@ -6,14 +6,12 @@ use super::{
 };
 use crate::{
     error::WasmError,
+    machine::machine_ir::{
+        MachineAddr, MachineInst, MachineInstKind, MachineReg, MachineStorageType, MachineValue,
+        MACHINE_CTX_REG,
+    },
+    runtime_abi::preserved::{io as preserved_io, op as preserved_op},
     simd_op::OpcodeFD,
-    
-        machine::machine_ir::{
-            MachineAddr, MachineInst, MachineInstKind, MachineReg, MachineStorageType,
-            MachineValue, MACHINE_CTX_REG,
-        },
-        runtime_abi::preserved::{io as preserved_io, op as preserved_op},
-    
 };
 
 const V128_PREFIX_BYTES: u32 = 16;
@@ -286,7 +284,10 @@ impl<'a> Arm64Backend<'a> {
             abi::stack_reg(),
             V128_PREFIX_BYTES,
         ));
-        self.materialize_host_symbol(call_scratch, crate::arch::common::types::HostSymbol::PreservedEntry);
+        self.materialize_host_symbol(
+            call_scratch,
+            crate::arch::common::types::HostSymbol::PreservedEntry,
+        );
         self.emit_body_returning_blr(call_scratch)?;
 
         let error_path = self.core.new_label();

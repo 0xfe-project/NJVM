@@ -12,8 +12,9 @@ pub mod validate;
 pub use builder::SsaBuilder;
 pub use core::Type as SsaType;
 pub use ir::{
-    SsaBinding, SsaBlock, SsaCallArgs, SsaCallCAbi, SsaCallLiveArg, SsaCallOp, SsaCallOperandLoc,
-    SsaEdge, SsaInst, SsaOp, SsaOperand, Program, SsaScalarResultLoc, SsaTerminator, SsaValue,
+    Program, SsaBinding, SsaBlock, SsaCallArgs, SsaCallCAbi, SsaCallLiveArg, SsaCallOp,
+    SsaCallOperandLoc, SsaEdge, SsaInst, SsaOp, SsaOperand, SsaScalarResultLoc, SsaTerminator,
+    SsaValue,
 };
 pub use target::SsaTarget;
 pub use validate::validate_program;

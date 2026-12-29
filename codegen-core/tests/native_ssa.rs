@@ -186,7 +186,11 @@ fn mid_block_jmpif_preserves_fallthrough_and_target_edges() {
         .iter()
         .filter(|b| matches!(b.terminator, SsaTerminator::Branch { .. }))
         .collect();
-    assert_eq!(branch_blocks.len(), 2, "both mid-block JmpIf must split blocks");
+    assert_eq!(
+        branch_blocks.len(),
+        2,
+        "both mid-block JmpIf must split blocks"
+    );
     for b in branch_blocks {
         if let SsaTerminator::Branch {
             then_edge,
@@ -210,9 +214,18 @@ fn call_evaluation_order_callee_sret_then_args_left_to_right() {
         size: 24,
         align: 8,
         fields: vec![
-            AbiField { offset: 0, ty: AbiType::I64 },
-            AbiField { offset: 8, ty: AbiType::I64 },
-            AbiField { offset: 16, ty: AbiType::I64 },
+            AbiField {
+                offset: 0,
+                ty: AbiType::I64,
+            },
+            AbiField {
+                offset: 8,
+                ty: AbiType::I64,
+            },
+            AbiField {
+                offset: 16,
+                ty: AbiType::I64,
+            },
         ]
         .into(),
     });
@@ -330,8 +343,14 @@ fn struct_abi_and_variadic_constraints_on_x64_and_arm64() {
                 size: 16,
                 align: 8,
                 fields: vec![
-                    AbiField { offset: 0, ty: AbiType::F64 },
-                    AbiField { offset: 8, ty: AbiType::I64 },
+                    AbiField {
+                        offset: 0,
+                        ty: AbiType::F64,
+                    },
+                    AbiField {
+                        offset: 8,
+                        ty: AbiType::I64,
+                    },
                 ]
                 .into(),
             },
@@ -339,9 +358,18 @@ fn struct_abi_and_variadic_constraints_on_x64_and_arm64() {
                 size: 24,
                 align: 8,
                 fields: vec![
-                    AbiField { offset: 0, ty: AbiType::I64 },
-                    AbiField { offset: 8, ty: AbiType::I64 },
-                    AbiField { offset: 16, ty: AbiType::I64 },
+                    AbiField {
+                        offset: 0,
+                        ty: AbiType::I64,
+                    },
+                    AbiField {
+                        offset: 8,
+                        ty: AbiType::I64,
+                    },
+                    AbiField {
+                        offset: 16,
+                        ty: AbiType::I64,
+                    },
                 ]
                 .into(),
             },
@@ -443,7 +471,11 @@ fn struct_abi_and_variadic_constraints_on_x64_and_arm64() {
             SsaCallOp::CallC { abi, .. } => {
                 assert_eq!(
                     abi.plan.result[0].place,
-                    if target == X64 { Place::Fp(0) } else { Place::Gp(0) }
+                    if target == X64 {
+                        Place::Fp(0)
+                    } else {
+                        Place::Gp(0)
+                    }
                 );
             }
             other => panic!("expected CallC, got {other:?}"),
@@ -477,21 +509,25 @@ fn standalone_block_lowering_supports_simd_and_extern_global() {
         size: 16,
         align: 16,
     });
-    let ops = vec![
-        Op::Store {
-            ty: MemType::V128,
-            ptr: Expr::ExternGlobalAddr(0),
-            val: Expr::SimdBinary {
-                op: SimdBinaryOp::Add(SimdLaneShape::I32x4),
-                lhs: Expr::LocalGet(0).boxed(),
-                rhs: Expr::LocalGet(1).boxed(),
-            },
-            offset: 0,
-            align: 16,
+    let ops = vec![Op::Store {
+        ty: MemType::V128,
+        ptr: Expr::ExternGlobalAddr(0),
+        val: Expr::SimdBinary {
+            op: SimdBinaryOp::Add(SimdLaneShape::I32x4),
+            lhs: Expr::LocalGet(0).boxed(),
+            rhs: Expr::LocalGet(1).boxed(),
         },
-    ];
-    let prog = lower_block_to_ssa(X64, &m, &[Type::V128, Type::V128], &ops, OptimizationLevel::O0)
-        .unwrap();
+        offset: 0,
+        align: 16,
+    }];
+    let prog = lower_block_to_ssa(
+        X64,
+        &m,
+        &[Type::V128, Type::V128],
+        &ops,
+        OptimizationLevel::O0,
+    )
+    .unwrap();
     validate_program(&prog).unwrap();
     assert!(prog.primitive_pool.contains(&P::I32x4Add));
     assert!(prog
@@ -524,7 +560,12 @@ fn equivalent_wasm_and_native_sum_loops_share_public_ssa_ops_and_structure() {
             label(1),
             Op::LocalSet {
                 idx: 2,
-                val: Expr::binary(BinaryOp::Add, Expr::LocalGet(2), Expr::LocalGet(1), Type::I32),
+                val: Expr::binary(
+                    BinaryOp::Add,
+                    Expr::LocalGet(2),
+                    Expr::LocalGet(1),
+                    Type::I32,
+                ),
             },
             Op::LocalSet {
                 idx: 1,
@@ -532,7 +573,12 @@ fn equivalent_wasm_and_native_sum_loops_share_public_ssa_ops_and_structure() {
             },
             label(2),
             Op::JmpIf {
-                cond: Expr::binary(BinaryOp::Lt, Expr::LocalGet(1), Expr::LocalGet(0), Type::I32),
+                cond: Expr::binary(
+                    BinaryOp::Lt,
+                    Expr::LocalGet(1),
+                    Expr::LocalGet(0),
+                    Type::I32,
+                ),
                 target: 1,
             },
             Op::Return {
@@ -560,14 +606,32 @@ fn equivalent_wasm_and_native_sum_loops_share_public_ssa_ops_and_structure() {
         try_scopes: Default::default(),
         ops: vec![
             // op 0: block
-            SemanticOp { kind: SemanticOpKind::Block { params: 0, results: 0 } },
+            SemanticOp {
+                kind: SemanticOpKind::Block {
+                    params: 0,
+                    results: 0,
+                },
+            },
             // op 1: loop
-            SemanticOp { kind: SemanticOpKind::Loop { params: 0, results: 0 } },
+            SemanticOp {
+                kind: SemanticOpKind::Loop {
+                    params: 0,
+                    results: 0,
+                },
+            },
             // op 2..5: if !(i < n) break to op 16 (end of block)
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 1 } },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 0 } },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I32LtS) },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I32Eqz) },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 1 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 0 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I32LtS),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I32Eqz),
+            },
             SemanticOp {
                 kind: SemanticOpKind::BrIf {
                     target: SemanticTarget::new(16),
@@ -576,14 +640,30 @@ fn equivalent_wasm_and_native_sum_loops_share_public_ssa_ops_and_structure() {
                 },
             },
             // op 7..14: acc = acc + i; i = i + 1; br loop (op 1)
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 2 } },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 1 } },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I32Add) },
-            SemanticOp { kind: SemanticOpKind::LocalSet { idx: 2 } },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 1 } },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I32Const { value: 1 }) },
-            SemanticOp { kind: SemanticOpKind::Primitive(P::I32Add) },
-            SemanticOp { kind: SemanticOpKind::LocalSet { idx: 1 } },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 2 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 1 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I32Add),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalSet { idx: 2 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 1 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I32Const { value: 1 }),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::Primitive(P::I32Add),
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalSet { idx: 1 },
+            },
             SemanticOp {
                 kind: SemanticOpKind::Br {
                     target: SemanticTarget::new(1),
@@ -592,9 +672,15 @@ fn equivalent_wasm_and_native_sum_loops_share_public_ssa_ops_and_structure() {
                 },
             },
             // op 16..18: end, return acc
-            SemanticOp { kind: SemanticOpKind::End },
-            SemanticOp { kind: SemanticOpKind::LocalGet { idx: 2 } },
-            SemanticOp { kind: SemanticOpKind::ReturnOne },
+            SemanticOp {
+                kind: SemanticOpKind::End,
+            },
+            SemanticOp {
+                kind: SemanticOpKind::LocalGet { idx: 2 },
+            },
+            SemanticOp {
+                kind: SemanticOpKind::ReturnOne,
+            },
         ]
         .into(),
     };

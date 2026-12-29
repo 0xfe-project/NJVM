@@ -4,14 +4,12 @@ use crate::collections;
 
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            MachineCompareKind, MachineFloatWidth, MachineInst, MachineInstKind,
-            MachineIntBinaryOp, MachineRegOwner, MachineSign, MachineStorageType, MachineValue,
-        },
-        middle::ssa_ir::ir::{DecodedOperand, SsaOperand, SsaValue},
-        sir::primitive_op::PrimitiveOpKind,
-    
+    machine::machine_ir::{
+        MachineCompareKind, MachineFloatWidth, MachineInst, MachineInstKind, MachineIntBinaryOp,
+        MachineRegOwner, MachineSign, MachineStorageType, MachineValue,
+    },
+    middle::ssa_ir::ir::{DecodedOperand, SsaOperand, SsaValue},
+    sir::primitive_op::PrimitiveOpKind,
 };
 
 use super::super::{

@@ -1,14 +1,12 @@
 use crate::{
+    arch::common::text_emitter::TextEmitter,
     error::WasmError,
+    machine::machine_ir::{
+        MachineAddr, MachineFloatWidth, MachineInst, MachineInstKind, MachineReg,
+        MachineStorageType, MachineValue, MACHINE_CTX_REG,
+    },
+    runtime_abi::preserved::{io as preserved_io, op as preserved_op},
     simd_op::OpcodeFD,
-    
-        arch::common::text_emitter::TextEmitter,
-        machine::machine_ir::{
-            MachineAddr, MachineFloatWidth, MachineInst, MachineInstKind, MachineReg,
-            MachineStorageType, MachineValue, MACHINE_CTX_REG,
-        },
-        runtime_abi::preserved::{io as preserved_io, op as preserved_op},
-    
 };
 
 use super::{

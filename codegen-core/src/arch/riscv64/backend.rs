@@ -3,32 +3,28 @@
 use crate::collections;
 
 use crate::{
+    arch::common::{
+        backend::ArchBackend,
+        core::CompilerCore,
+        pipeline::emit_call_arg_lanes,
+        scratch_pool::ScratchPool,
+        template::{
+            decode_template_chain_next, encode_template_chain_next, template_i32_delta,
+            TemplateBranchSense,
+        },
+        types::ParallelSource,
+    },
     error::WasmError,
-    
-        arch::{
-            common::{
-                backend::ArchBackend,
-                core::CompilerCore,
-                pipeline::emit_call_arg_lanes,
-                scratch_pool::ScratchPool,
-                template::{
-                    decode_template_chain_next, encode_template_chain_next, template_i32_delta,
-                    TemplateBranchSense,
-                },
-                types::ParallelSource,
-            },
-        },
-        machine::machine_ir::{
-            EhHelperOp, MachineAddr, MachineBlockId, MachineBlockParam, MachineBranchCond,
-            MachineCallArgs, MachineCallResults, MachineCallTarget, MachineCompareKind,
-            MachineConstId, MachineConvertOp, MachineFloatBinaryOp, MachineFloatUnaryOp,
-            MachineFloatWidth, MachineInst, MachineInstKind, MachineIntBinaryOp, MachineIntUnaryOp,
-            MachineIntWidth, MachineLoadExtension, MachineMemWidth, MachineReg, MachineShiftOp,
-            MachineSign, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
-            MACHINE_CTX_REG, MACHINE_FP_REG, MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
-        },
-        runtime_abi::ctx_offset,
-    
+    machine::machine_ir::{
+        EhHelperOp, MachineAddr, MachineBlockId, MachineBlockParam, MachineBranchCond,
+        MachineCallArgs, MachineCallResults, MachineCallTarget, MachineCompareKind, MachineConstId,
+        MachineConvertOp, MachineFloatBinaryOp, MachineFloatUnaryOp, MachineFloatWidth,
+        MachineInst, MachineInstKind, MachineIntBinaryOp, MachineIntUnaryOp, MachineIntWidth,
+        MachineLoadExtension, MachineMemWidth, MachineReg, MachineShiftOp, MachineSign,
+        MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue, MACHINE_CTX_REG,
+        MACHINE_FP_REG, MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
+    },
+    runtime_abi::ctx_offset,
 };
 
 use super::abi;
@@ -41,8 +37,8 @@ use crate::arch::common::{
     helpers::{convert_result_float_width, is_fallthrough_edge, trap_code},
     types::DirectCallPatch,
 };
-use crate::runtime_abi::NativeCallStatus;
 use crate::runtime_abi::preserved::{io as preserved_io, op as preserved_op};
+use crate::runtime_abi::NativeCallStatus;
 
 const STACK_SLOT_BYTES: i32 = 8;
 const CALLEE_SAVED_GP_FRAME_SIZE: i32 = abi::callee_saved_gp_count() as i32 * STACK_SLOT_BYTES;
@@ -77,7 +73,6 @@ pub(super) struct BranchFixup {
     pub label: usize,
     pub kind: BranchFixupKind,
 }
-
 
 struct RiscvTruncSpec {
     width: MachineFloatWidth,
@@ -402,7 +397,6 @@ impl<'a> ArchBackend<'a> for Riscv64Backend<'a> {
         }
     }
 }
-
 
 impl<'a> Riscv64Backend<'a> {
     #[inline]
@@ -1924,9 +1918,7 @@ impl<'a> Riscv64Backend<'a> {
         let index = self.map_gp_reg(index)?;
         let addr = self.gp_scratch.scoped_alloc().detach();
         match index_extend {
-            crate::machine::machine_ir::MachineIndexExtend::None => {
-                self.emit_mv(*addr, index)
-            }
+            crate::machine::machine_ir::MachineIndexExtend::None => self.emit_mv(*addr, index),
             crate::machine::machine_ir::MachineIndexExtend::ZeroExtend32 => {
                 self.zext_w(*addr, index)
             }
@@ -1977,9 +1969,7 @@ impl<'a> Riscv64Backend<'a> {
         let index = self.map_gp_reg(index)?;
         let addr = self.gp_scratch.scoped_alloc().detach();
         match index_extend {
-            crate::machine::machine_ir::MachineIndexExtend::None => {
-                self.emit_mv(*addr, index)
-            }
+            crate::machine::machine_ir::MachineIndexExtend::None => self.emit_mv(*addr, index),
             crate::machine::machine_ir::MachineIndexExtend::ZeroExtend32 => {
                 self.zext_w(*addr, index)
             }
@@ -3848,10 +3838,17 @@ impl<'a> Riscv64Backend<'a> {
         self.emit_preserved_frame_open();
         self.emit_mv(abi::C_ARG0, abi::map_fixed_reg(MACHINE_CTX_REG));
         self.emit_mv(abi::C_ARG1, abi::map_fixed_reg(MACHINE_FP_REG));
-        self.materialize_const_ptr(abi::C_ARG2, MachineConstId(const_idx as u32), metadata as u64);
+        self.materialize_const_ptr(
+            abi::C_ARG2,
+            MachineConstId(const_idx as u32),
+            metadata as u64,
+        );
         {
             let scratch = self.gp_scratch.scoped_alloc().detach();
-            self.materialize_host_symbol(*scratch, crate::arch::common::types::HostSymbol::RuntimeCallEntry);
+            self.materialize_host_symbol(
+                *scratch,
+                crate::arch::common::types::HostSymbol::RuntimeCallEntry,
+            );
             self.emit_restore_host_platform_regs(abi::PRESERVED_HELPER_FRAME_SIZE as i32);
             self.core
                 .text
@@ -3939,13 +3936,13 @@ impl<'a> Riscv64Backend<'a> {
     ) {
         let start = self.core.text.len();
         self.materialize_u64(dst, old_address);
-        self.core.const_pool_patches.push(
-            crate::arch::common::types::ConstPoolPatch {
+        self.core
+            .const_pool_patches
+            .push(crate::arch::common::types::ConstPoolPatch {
                 literal_offset: start,
                 const_id,
                 old_address,
-            },
-        );
+            });
     }
 
     pub(super) fn materialize_host_symbol(
@@ -3955,11 +3952,11 @@ impl<'a> Riscv64Backend<'a> {
     ) {
         let start = self.core.text.len();
         self.materialize_u64(dst, 0);
-        self.core.host_symbol_patches.push(
-            crate::arch::common::types::HostSymbolPatch {
+        self.core
+            .host_symbol_patches
+            .push(crate::arch::common::types::HostSymbolPatch {
                 literal_offset: start,
                 symbol,
-            },
-        );
+            });
     }
 }

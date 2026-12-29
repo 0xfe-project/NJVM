@@ -10,23 +10,21 @@ use crate::collections;
 use tracked_alloc::collections::BTreeMap;
 
 use crate::{
+    backend::BackendConfig,
     error::WasmError,
+    middle::{
+        budget::gp_value_budget_units,
+        cell::CellId,
+        cfg::SemanticCfg,
+        discipline::{self, StructuralAction},
+        frame::FrameLayoutPlan,
+    },
+    sir::{
+        primitive_op,
+        primitive_op::PrimitiveOpKind,
+        semantic_ir::{SemanticOp, SemanticOpKind, SemanticProgram},
+    },
     value_type::ValueType,
-    
-        backend::BackendConfig,
-        middle::{
-            budget::gp_value_budget_units,
-            cell::CellId,
-            cfg::SemanticCfg,
-            discipline::{self, StructuralAction},
-            frame::FrameLayoutPlan,
-        },
-        sir::{
-            primitive_op,
-            primitive_op::PrimitiveOpKind,
-            semantic_ir::{SemanticOp, SemanticOpKind, SemanticProgram},
-        },
-    
 };
 
 use super::{

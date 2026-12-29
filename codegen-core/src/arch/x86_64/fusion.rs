@@ -46,8 +46,7 @@ pub(super) fn copied_narrow_load(
     };
     if !dynamic_gp(dst)
         || (base != copied && index != copied)
-        || (dst != copied
-            && crate::machine::peephole::helpers::reg_live_after(after, term, copied))
+        || (dst != copied && crate::machine::peephole::helpers::reg_live_after(after, term, copied))
     {
         return None;
     }

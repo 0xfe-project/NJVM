@@ -110,7 +110,9 @@ impl TryFrom<u32> for RuntimeCallTargetKind {
         match value {
             0 => Ok(Self::Immediate),
             1 => Ok(Self::FrameSlot),
-            _ => Err(CodegenError::internal("runtime-call entry received unknown func_idx source kind")),
+            _ => Err(CodegenError::internal(
+                "runtime-call entry received unknown func_idx source kind",
+            )),
         }
     }
 }
@@ -131,7 +133,9 @@ impl TryFrom<u32> for RuntimeCallTypeCheckKind {
             0 => Ok(Self::None),
             1 => Ok(Self::CallRef),
             2 => Ok(Self::IndirectCall),
-            _ => Err(CodegenError::internal("runtime-call entry received unknown type-check kind")),
+            _ => Err(CodegenError::internal(
+                "runtime-call entry received unknown type-check kind",
+            )),
         }
     }
 }
@@ -250,19 +254,38 @@ const fn align_up(value: u32, align: u32) -> u32 {
 #[inline]
 pub const fn pointer_len_abi_layout(gp_unit_bytes: u8) -> PointerLenAbiLayout {
     let ptr = gp_unit_bytes as u32;
-    PointerLenAbiLayout { base_offset: 0, len_offset: ptr, stride: ptr * 2 }
+    PointerLenAbiLayout {
+        base_offset: 0,
+        len_offset: ptr,
+        stride: ptr * 2,
+    }
 }
 
 #[inline]
 pub const fn function_view_abi_layout() -> FunctionViewAbiLayout {
-    FunctionViewAbiLayout { kind_offset: 0, type_canon_offset: 4, local_target_offset: 8, stride: 12 }
+    FunctionViewAbiLayout {
+        kind_offset: 0,
+        type_canon_offset: 4,
+        local_target_offset: 8,
+        stride: 12,
+    }
 }
 
 #[inline]
 pub const fn local_call_info_abi_layout(gp_unit_bytes: u8) -> LocalCallInfoAbiLayout {
     match gp_unit_bytes {
-        4 => LocalCallInfoAbiLayout { entry_offset: 0, total_frame_bytes_offset: 4, frame_prefix_slots_offset: 8, stride: 12 },
-        8 => LocalCallInfoAbiLayout { entry_offset: 0, total_frame_bytes_offset: 8, frame_prefix_slots_offset: 16, stride: 24 },
+        4 => LocalCallInfoAbiLayout {
+            entry_offset: 0,
+            total_frame_bytes_offset: 4,
+            frame_prefix_slots_offset: 8,
+            stride: 12,
+        },
+        8 => LocalCallInfoAbiLayout {
+            entry_offset: 0,
+            total_frame_bytes_offset: 8,
+            frame_prefix_slots_offset: 16,
+            stride: 24,
+        },
         _ => panic!("unsupported GP unit size"),
     }
 }
@@ -270,12 +293,21 @@ pub const fn local_call_info_abi_layout(gp_unit_bytes: u8) -> LocalCallInfoAbiLa
 #[inline]
 pub const fn fixed_call_table_view_abi_layout(gp_unit_bytes: u8) -> FixedCallTableViewAbiLayout {
     let ptr = gp_unit_bytes as u32;
-    FixedCallTableViewAbiLayout { entry_base_offset: 0, len_offset: ptr, stride: ptr * 2 }
+    FixedCallTableViewAbiLayout {
+        entry_base_offset: 0,
+        len_offset: ptr,
+        stride: ptr * 2,
+    }
 }
 
 #[inline]
 pub const fn fixed_call_table_entry_abi_layout() -> FixedCallTableEntryAbiLayout {
-    FixedCallTableEntryAbiLayout { type_canon_offset: 0, local_target_offset: 4, entry_offset: 8, stride: 16 }
+    FixedCallTableEntryAbiLayout {
+        type_canon_offset: 0,
+        local_target_offset: 4,
+        entry_offset: 8,
+        stride: 16,
+    }
 }
 
 #[inline]
@@ -284,7 +316,10 @@ pub const fn native_runtime_abi_layout(gp_unit_bytes: u8) -> NativeRuntimeAbiLay
 }
 
 #[inline]
-pub const fn native_runtime_abi_layout_with_globals_tail(gp_unit_bytes: u8, globals_ptrs_inline_override: u32) -> NativeRuntimeAbiLayout {
+pub const fn native_runtime_abi_layout_with_globals_tail(
+    gp_unit_bytes: u8,
+    globals_ptrs_inline_override: u32,
+) -> NativeRuntimeAbiLayout {
     match gp_unit_bytes {
         4 | 8 => {}
         _ => panic!("unsupported GP unit size"),
@@ -316,16 +351,42 @@ pub const fn native_runtime_abi_layout_with_globals_tail(gp_unit_bytes: u8, glob
     let store_offset = globals_len_offset + ptr;
     let current_module_offset = store_offset + ptr;
     let default_tail = align_up(current_module_offset + ptr, 8);
-    let globals_ptrs_inline_offset = if globals_ptrs_inline_override != 0 { globals_ptrs_inline_override } else { default_tail };
+    let globals_ptrs_inline_offset = if globals_ptrs_inline_override != 0 {
+        globals_ptrs_inline_override
+    } else {
+        default_tail
+    };
     let size = globals_ptrs_inline_offset;
     NativeRuntimeAbiLayout {
-        gp_unit_bytes, pointer_len_view, function_view, local_call_info, fixed_call_table_view, fixed_call_table_entry,
+        gp_unit_bytes,
+        pointer_len_view,
+        function_view,
+        local_call_info,
+        fixed_call_table_view,
+        fixed_call_table_entry,
         context: NativeContextAbiLayout {
-            stack_end_offset, mem0_base_offset, mem0_size_offset, memory_views_base_offset, memory_views_len_offset,
-            table_views_base_offset, table_views_len_offset, function_views_base_offset, function_views_len_offset,
-            self_absolute_base_offset, self_absolute_count_offset, local_call_infos_base_offset, local_call_infos_len_offset,
-            fixed_call_table_views_base_offset, fixed_call_table_views_len_offset, type_canon_base_offset, type_canon_len_offset,
-            globals_len_offset, store_offset, current_module_offset, globals_ptrs_inline_offset, size,
+            stack_end_offset,
+            mem0_base_offset,
+            mem0_size_offset,
+            memory_views_base_offset,
+            memory_views_len_offset,
+            table_views_base_offset,
+            table_views_len_offset,
+            function_views_base_offset,
+            function_views_len_offset,
+            self_absolute_base_offset,
+            self_absolute_count_offset,
+            local_call_infos_base_offset,
+            local_call_infos_len_offset,
+            fixed_call_table_views_base_offset,
+            fixed_call_table_views_len_offset,
+            type_canon_base_offset,
+            type_canon_len_offset,
+            globals_len_offset,
+            store_offset,
+            current_module_offset,
+            globals_ptrs_inline_offset,
+            size,
         },
         ref_value_stride: ptr,
     }
@@ -370,9 +431,7 @@ pub trait CodegenModuleView: core::fmt::Debug {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TableDispatchMode {
     Generic,
-    FixedLocalOnly {
-        len: u32,
-    },
+    FixedLocalOnly { len: u32 },
     Cached,
 }
 

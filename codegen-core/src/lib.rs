@@ -25,11 +25,11 @@ pub mod middle;
 pub mod sir;
 
 pub use backend::BackendConfig;
-pub use error::{CodegenError, CodegenErrorKind};
 pub use compile::{
     compile_artifact, validate_artifact_sections, CompileInput, NjvmCompileInput, StaticDataInput,
     WasmCompileInput,
 };
+pub use error::{CodegenError, CodegenErrorKind};
 pub use object::{
     ArtifactFrontend, ArtifactMetadata, CompiledArtifact, CompiledObject, ExternSymbol,
     ExternSymbolId, ExternSymbolKind, FunctionMetadata, RelocKind, RelocTarget, Relocation,

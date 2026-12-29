@@ -9,18 +9,16 @@
 use crate::collections;
 
 use crate::{
+    backend::BackendConfig,
     error::WasmError,
+    middle::{
+        budget::gp_value_budget_units,
+        cell::CellId,
+        cfg::{CfgTerminator, SemanticCfg},
+        joint_plan::facts::BlockCellSummary,
+    },
+    sir::semantic_ir::{SemanticOpKind, SemanticProgram},
     value_type::ValueType,
-    
-        backend::BackendConfig,
-        middle::{
-            budget::gp_value_budget_units,
-            cell::CellId,
-            cfg::{CfgTerminator, SemanticCfg},
-            joint_plan::facts::BlockCellSummary,
-        },
-        sir::semantic_ir::{SemanticOpKind, SemanticProgram},
-    
 };
 
 const DEFAULT_ASSUMED_TRIP_COUNT: f64 = 8.0;

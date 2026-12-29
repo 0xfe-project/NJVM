@@ -13,8 +13,8 @@
 //! - No `CellGetCache` or `CellGetSlot` of the same slot exists between
 //!   the producer and the set (i.e., the old cached value is not read)
 
-use crate::middle::wasm_adapter::WasmSsaProgram;
 use crate::collections;
+use crate::middle::wasm_adapter::WasmSsaProgram;
 
 use crate::middle::{
     cell::CellId,
@@ -181,8 +181,8 @@ mod tests {
         frame::FrameSpan,
         ssa_ir::{
             ir::{
-                SsaBlock, SsaCallArgs, SsaCallOp, SsaInst, SsaOperand, SsaProgram,
-                SsaTerminator, SsaValue,
+                SsaBlock, SsaCallArgs, SsaCallOp, SsaInst, SsaOperand, SsaProgram, SsaTerminator,
+                SsaValue,
             },
             target::SsaTarget,
         },
@@ -190,8 +190,8 @@ mod tests {
     use crate::sir::primitive_op::PrimitiveOpKind;
 
     use super::plan_sinks;
-    use crate::middle::wasm_adapter::{CellInfo, WasmSsaProgram, WasmStackState};
     use crate::middle::frame::FrameSlot;
+    use crate::middle::wasm_adapter::{CellInfo, WasmSsaProgram, WasmStackState};
 
     fn make_program(ops: collections::Vec<SsaInst>, value_count: usize) -> WasmSsaProgram {
         WasmSsaProgram {

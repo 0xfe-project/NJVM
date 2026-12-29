@@ -632,14 +632,17 @@ fn lower_function(
                     // Local targets become MIR terminators because control
                     // transfers into another compiled MachineIR function and
                     // resumes at an explicit continuation block.
-                    SsaCallOp::CallDirect {
-                        callee,
-                        args,
-                        ..
-                    } if native_local_call_plans.get(*callee as usize).is_some() => {
+                    SsaCallOp::CallDirect { callee, args, .. }
+                        if native_local_call_plans.get(*callee as usize).is_some() =>
+                    {
                         let live_result = inst.result.is_some().then_some(inst.result);
                         let plan = &native_local_call_plans[*callee as usize];
-                        lower.lower_call_c_local(MachineFuncId(*callee), plan, args, live_result)?;
+                        lower.lower_call_c_local(
+                            MachineFuncId(*callee),
+                            plan,
+                            args,
+                            live_result,
+                        )?;
                     }
                     SsaCallOp::CallDirect {
                         callee,
@@ -825,13 +828,7 @@ fn lower_function(
                         ..
                     } => {
                         let live_result = inst.result.is_some().then_some(inst.result);
-                        lower.lower_call_c(
-                            Some(*extern_func_idx),
-                            None,
-                            abi,
-                            args,
-                            live_result,
-                        )?;
+                        lower.lower_call_c(Some(*extern_func_idx), None, abi, args, live_result)?;
                     }
                     SsaCallOp::CallCIndirect {
                         callee_ptr,
@@ -840,13 +837,7 @@ fn lower_function(
                         ..
                     } => {
                         let live_result = inst.result.is_some().then_some(inst.result);
-                        lower.lower_call_c(
-                            None,
-                            Some(callee_ptr),
-                            abi,
-                            args,
-                            live_result,
-                        )?;
+                        lower.lower_call_c(None, Some(callee_ptr), abi, args, live_result)?;
                     }
                 },
                 _ => lower.lower_inst(&inst)?,

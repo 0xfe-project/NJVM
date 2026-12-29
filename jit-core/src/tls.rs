@@ -60,7 +60,9 @@ mod imp {
     /// Allocate or look up a thread-local slot by symbol name and return its signed
     /// TP-relative offset (`tpoff`, suitable for `X64GotTpOff32` / `Arm64TlsIe*`).
     pub fn alloc_tpoff(name: &str, size: usize, align: usize) -> Result<isize, String> {
-        let mut guard = REGISTRY.lock().map_err(|_| "JIT TLS registry poisoned".to_string())?;
+        let mut guard = REGISTRY
+            .lock()
+            .map_err(|_| "JIT TLS registry poisoned".to_string())?;
         let reg = guard.get_or_insert_with(|| Registry {
             next_offset: 0,
             slots: BTreeMap::new(),
@@ -148,7 +150,9 @@ mod tests {
             addend: -4,
         };
         let mut linker = ObjectLinker::new(&mut buf);
-        linker.apply(0, &reloc, tpoff as usize).expect("apply X64GotTpOff32");
+        linker
+            .apply(0, &reloc, tpoff as usize)
+            .expect("apply X64GotTpOff32");
         let len = buf.len();
         buf.finish_write(0, len);
 

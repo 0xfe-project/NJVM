@@ -201,7 +201,6 @@ impl<'a> Arm64Backend<'a> {
         result_scratch_idx: Option<u8>,
         prefix_bytes: u32,
     ) -> Result<(), WasmError> {
-        
         self.emit_preserved_call_and_close_impl(
             Some(op_code),
             crate::arch::common::types::HostSymbol::PreservedEntry,

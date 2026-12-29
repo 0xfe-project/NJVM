@@ -1123,7 +1123,10 @@ impl<'a> BlockLowerContext<'a> {
                 self.emit_machine_inst(MachineInst {
                     kind: MachineInstKind::AtomicLoad {
                         dst,
-                        addr: MachineAddr { base, offset: *offset },
+                        addr: MachineAddr {
+                            base,
+                            offset: *offset,
+                        },
                         width: mem_width,
                     },
                 });
@@ -1142,7 +1145,10 @@ impl<'a> BlockLowerContext<'a> {
                 };
                 self.emit_machine_inst(MachineInst {
                     kind: MachineInstKind::AtomicStore {
-                        addr: MachineAddr { base, offset: *offset },
+                        addr: MachineAddr {
+                            base,
+                            offset: *offset,
+                        },
                         src,
                         width: mem_width,
                     },
@@ -1173,7 +1179,10 @@ impl<'a> BlockLowerContext<'a> {
                 self.emit_machine_inst(MachineInst {
                     kind: MachineInstKind::AtomicRmw {
                         dst,
-                        addr: MachineAddr { base, offset: *offset },
+                        addr: MachineAddr {
+                            base,
+                            offset: *offset,
+                        },
                         width: mem_width,
                         op: rmw_op,
                         src,
@@ -1197,7 +1206,10 @@ impl<'a> BlockLowerContext<'a> {
                 self.emit_machine_inst(MachineInst {
                     kind: MachineInstKind::AtomicCmpxchg {
                         dst,
-                        addr: MachineAddr { base, offset: *offset },
+                        addr: MachineAddr {
+                            base,
+                            offset: *offset,
+                        },
                         width: mem_width,
                         expected,
                         replacement,

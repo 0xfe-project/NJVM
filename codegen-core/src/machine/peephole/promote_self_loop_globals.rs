@@ -247,9 +247,7 @@ fn self_loop_exit(
     else {
         return None;
     };
-    if *cond
-        != crate::machine::machine_ir::MachineBranchCond::Value(MachineValue::Reg(value))
-    {
+    if *cond != crate::machine::machine_ir::MachineBranchCond::Value(MachineValue::Reg(value)) {
         return None;
     }
     let header_id = blocks[header].id;

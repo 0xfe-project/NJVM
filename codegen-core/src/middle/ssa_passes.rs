@@ -277,7 +277,12 @@ fn visit_term_uses(term: &SsaTerminator, mark: &mut impl FnMut(SsaValue)) {
     }
 }
 
-fn visit_inst_uses(program: &SsaProgram, block: &SsaBlock, inst: &SsaInst, mark: &mut impl FnMut(SsaValue)) {
+fn visit_inst_uses(
+    program: &SsaProgram,
+    block: &SsaBlock,
+    inst: &SsaInst,
+    mark: &mut impl FnMut(SsaValue),
+) {
     for arg in inst.args {
         if let Some(v) = arg.as_value() {
             mark(v);
@@ -507,7 +512,8 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
             let forwarded: Option<SsaValue> = match kind {
                 P::NativePtrToInt => {
                     if let Some(v) = lhs.as_value() {
-                        if let Some(orig_int) = int_to_ptr_src.get(v.0 as usize).copied().flatten() {
+                        if let Some(orig_int) = int_to_ptr_src.get(v.0 as usize).copied().flatten()
+                        {
                             Some(orig_int)
                         } else {
                             if let Some(slot) = ptr_to_int_src.get_mut(inst.result.0 as usize) {
@@ -521,7 +527,8 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
                 }
                 P::NativeIntToPtr => {
                     if let Some(v) = lhs.as_value() {
-                        if let Some(orig_ptr) = ptr_to_int_src.get(v.0 as usize).copied().flatten() {
+                        if let Some(orig_ptr) = ptr_to_int_src.get(v.0 as usize).copied().flatten()
+                        {
                             Some(orig_ptr)
                         } else {
                             if let Some(slot) = int_to_ptr_src.get_mut(inst.result.0 as usize) {
@@ -627,7 +634,10 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
                     let dst_ty = program.value_types.get(inst.result.0 as usize).copied();
                     let is_scalar_int = matches!(
                         dst_ty,
-                        Some(crate::middle::ssa_ir::core::Type::I32 | crate::middle::ssa_ir::core::Type::I64)
+                        Some(
+                            crate::middle::ssa_ir::core::Type::I32
+                                | crate::middle::ssa_ir::core::Type::I64
+                        )
                     );
                     if is_scalar_int && src_ty == dst_ty {
                         aliases[inst.result.0 as usize] = Some(src);
@@ -772,7 +782,8 @@ pub(crate) fn fold_compare_inversions(program: &mut SsaProgram) -> bool {
             let Some(cv) = cmp_val else {
                 continue;
             };
-            let Some((def_bi, cmp_kind, cmp_args)) = cmp_def.get(cv.0 as usize).cloned().flatten() else {
+            let Some((def_bi, cmp_kind, cmp_args)) = cmp_def.get(cv.0 as usize).cloned().flatten()
+            else {
                 continue;
             };
             // Keep within the same block so operands are guaranteed live at the rewrite point.
@@ -922,7 +933,11 @@ pub(crate) fn eliminate_dead_block_params(program: &mut SsaProgram) -> bool {
                         }
                     }
                 }
-                SsaTerminator::Branch { cond, then_edge, else_edge } => {
+                SsaTerminator::Branch {
+                    cond,
+                    then_edge,
+                    else_edge,
+                } => {
                     if let Some(slot) = used.get_mut(cond.0 as usize) {
                         *slot = true;
                     }
@@ -984,7 +999,8 @@ pub(crate) fn eliminate_dead_block_params(program: &mut SsaProgram) -> bool {
         // Strip bindings for removed params from all incoming edges.
         for block in &mut program.blocks {
             visit_term_edges_mut(&mut block.terminator, &mut |edge| {
-                edge.bindings.retain(|b| !dead_param.get(b.param.0 as usize).copied().unwrap_or(false));
+                edge.bindings
+                    .retain(|b| !dead_param.get(b.param.0 as usize).copied().unwrap_or(false));
             });
         }
         changed = true;
@@ -1306,8 +1322,7 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
         visit_term_edges(&block.terminator, &mut |edge| {
             let header = edge.target.as_usize();
             if header < n && dominates(&dom, header, tail) {
-                let body = if let Some((_, existing)) =
-                    loops.iter_mut().find(|(h, _)| *h == header)
+                let body = if let Some((_, existing)) = loops.iter_mut().find(|(h, _)| *h == header)
                 {
                     existing
                 } else {
@@ -1344,9 +1359,10 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
     for (header, body) in &loops {
         let header = *header;
         // Require a single-entry reducible loop (no non-header block has an outside pred).
-        let reducible = body.iter().enumerate().all(|(bi, &in_loop)| {
-            !in_loop || bi == header || preds[bi].iter().all(|&p| body[p])
-        });
+        let reducible = body
+            .iter()
+            .enumerate()
+            .all(|(bi, &in_loop)| !in_loop || bi == header || preds[bi].iter().all(|&p| body[p]));
         if !reducible {
             continue;
         }
@@ -1462,9 +1478,13 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
         {
             let mut pure_const_in_loop = vec![false; nv];
             for (bi, &in_loop) in body.iter().enumerate() {
-                if !in_loop { continue; }
+                if !in_loop {
+                    continue;
+                }
                 for inst in &program.blocks[bi].ops {
-                    if inst.result.is_none() { continue; }
+                    if inst.result.is_none() {
+                        continue;
+                    }
                     if let Some(pidx) = inst.op.as_primitive_idx() {
                         if let Some(kind) = program.primitive_pool.get(pidx as usize) {
                             if matches!(
@@ -1472,31 +1492,36 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                                 PrimitiveOpKind::NativeExternGlobalAddr { .. }
                                     | PrimitiveOpKind::NativeLocalFuncAddr { .. }
                                     | PrimitiveOpKind::NativeIntToPtr
-                            ) && inst.args.iter().all(|a| a.as_value().is_none()) {
+                            ) && inst.args.iter().all(|a| a.as_value().is_none())
+                            {
                                 pure_const_in_loop[inst.result.0 as usize] = true;
                             }
                         }
                     }
                 }
             }
-            let is_inv_val = |def_in: &[bool], inv_s: &[InvState], pure_c: &[bool], v: SsaValue| -> bool {
-                if !def_in.get(v.0 as usize).copied().unwrap_or(true) {
-                    true
-                } else if pure_c.get(v.0 as usize).copied().unwrap_or(false) {
-                    true
-                } else {
-                    matches!(
-                        inv_s.get(v.0 as usize).copied().unwrap_or(InvState::Bottom),
-                        InvState::Val(_)
-                    )
-                }
-            };
+            let is_inv_val =
+                |def_in: &[bool], inv_s: &[InvState], pure_c: &[bool], v: SsaValue| -> bool {
+                    if !def_in.get(v.0 as usize).copied().unwrap_or(true) {
+                        true
+                    } else if pure_c.get(v.0 as usize).copied().unwrap_or(false) {
+                        true
+                    } else {
+                        matches!(
+                            inv_s.get(v.0 as usize).copied().unwrap_or(InvState::Bottom),
+                            InvState::Val(_)
+                        )
+                    }
+                };
             let is_add64_op = |op: SsaOp, pool: &[PrimitiveOpKind]| -> bool {
                 op.as_primitive_idx()
                     .and_then(|i| pool.get(i as usize))
-                    .is_some_and(|k| matches!(k, PrimitiveOpKind::NativePtrAdd | PrimitiveOpKind::I64Add))
+                    .is_some_and(|k| {
+                        matches!(k, PrimitiveOpKind::NativePtrAdd | PrimitiveOpKind::I64Add)
+                    })
             };
-            let mut ptr_add_defs: Vec<Option<(usize, SsaOp, SsaOperand, SsaOperand)>> = vec![None; nv];
+            let mut ptr_add_defs: Vec<Option<(usize, SsaOp, SsaOperand, SsaOperand)>> =
+                vec![None; nv];
             let mut use_counts = vec![0u32; nv];
             for bi in 0..n {
                 for inst in &program.blocks[bi].ops {
@@ -1507,7 +1532,10 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                             }
                         }
                     }
-                    if body[bi] && is_add64_op(inst.op, &program.primitive_pool) && inst.result.is_some() {
+                    if body[bi]
+                        && is_add64_op(inst.op, &program.primitive_pool)
+                        && inst.result.is_some()
+                    {
                         if let Some(slot) = ptr_add_defs.get_mut(inst.result.0 as usize) {
                             *slot = Some((bi, inst.op, inst.args[0], inst.args[1]));
                         }
@@ -1529,29 +1557,35 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                 let old_ops = core::mem::take(&mut program.blocks[bi].ops);
                 for mut inst in old_ops {
                     if is_add64_op(inst.op, &program.primitive_pool) && inst.result.is_some() {
-                        let candidates = [
-                            (inst.args[0], inst.args[1]),
-                            (inst.args[1], inst.args[0]),
-                        ];
+                        let candidates =
+                            [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
                         for (outer_var_op, outer_inv_op) in candidates {
-                            let outer_is_inv = outer_inv_op
-                                .as_value()
-                                .map_or(true, |v| is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v));
+                            let outer_is_inv = outer_inv_op.as_value().map_or(true, |v| {
+                                is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v)
+                            });
                             if !outer_is_inv {
                                 continue;
                             }
-                            let Some(inner_v) = outer_var_op.as_value() else { continue };
+                            let Some(inner_v) = outer_var_op.as_value() else {
+                                continue;
+                            };
                             if use_counts.get(inner_v.0 as usize).copied().unwrap_or(2) != 1 {
                                 continue;
                             }
-                            let Some((inner_bi, inner_op, a, b)) = ptr_add_defs.get(inner_v.0 as usize).copied().flatten() else {
+                            let Some((inner_bi, inner_op, a, b)) =
+                                ptr_add_defs.get(inner_v.0 as usize).copied().flatten()
+                            else {
                                 continue;
                             };
                             if inner_bi != bi || inner_op != inst.op {
                                 continue;
                             }
-                            let a_inv = a.as_value().map_or(true, |v| is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v));
-                            let b_inv = b.as_value().map_or(true, |v| is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v));
+                            let a_inv = a.as_value().map_or(true, |v| {
+                                is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v)
+                            });
+                            let b_inv = b.as_value().map_or(true, |v| {
+                                is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v)
+                            });
                             let inner_pair = if a_inv && !b_inv {
                                 Some((a, b))
                             } else if b_inv && !a_inv {
@@ -1588,7 +1622,11 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
         let mut hoisted: Vec<(SsaInst, Vec<SsaValue>)> = Vec::new();
         let mut orig_to_pre: Vec<Option<SsaValue>> = vec![None; nv];
         let needs_param_threading = !program.blocks[header].params.is_empty();
-        let max_hoisted = if needs_param_threading { 8usize } else { 32usize };
+        let max_hoisted = if needs_param_threading {
+            8usize
+        } else {
+            32usize
+        };
 
         loop {
             let mut hoisted_round = false;
@@ -1807,7 +1845,8 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
         visit_term_edges(&block.terminator, &mut |edge| {
             let header = edge.target.as_usize();
             if header < n && dominates(&dom, header, tail) {
-                if let Some((_, existing_tail, _)) = loops.iter_mut().find(|(h, _, _)| *h == header) {
+                if let Some((_, existing_tail, _)) = loops.iter_mut().find(|(h, _, _)| *h == header)
+                {
                     *existing_tail = usize::MAX;
                     return;
                 }
@@ -1840,20 +1879,23 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
         for inst in &block.ops {
             if inst.result.is_some() {
                 if let Some(pidx) = inst.op.as_primitive_idx() {
-                    if let Some(PrimitiveOpKind::I32Const { value }) = program.primitive_pool.get(pidx as usize) {
+                    if let Some(PrimitiveOpKind::I32Const { value }) =
+                        program.primitive_pool.get(pidx as usize)
+                    {
                         i32_consts[inst.result.0 as usize] = Some(*value as i32);
                     }
                 }
             }
         }
     }
-    let decode_i32_const = |opnd: SsaOperand, const_pool: &[u64], i32_c: &[Option<i32>]| -> Option<i32> {
-        match opnd.decode() {
-            DecodedOperand::Const(ci) => Some(const_pool[ci as usize] as u32 as i32),
-            DecodedOperand::Value(v) => i32_c.get(v.0 as usize).copied().flatten(),
-            DecodedOperand::None => None,
-        }
-    };
+    let decode_i32_const =
+        |opnd: SsaOperand, const_pool: &[u64], i32_c: &[Option<i32>]| -> Option<i32> {
+            match opnd.decode() {
+                DecodedOperand::Const(ci) => Some(const_pool[ci as usize] as u32 as i32),
+                DecodedOperand::Value(v) => i32_c.get(v.0 as usize).copied().flatten(),
+                DecodedOperand::None => None,
+            }
+        };
 
     let Ok(ptr_add_idx) = program.intern_primitive(PrimitiveOpKind::NativePtrAdd) else {
         return false;
@@ -1862,13 +1904,18 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
     let mut changed = false;
 
     for (header, latch, body) in loops {
-        let reducible = body.iter().enumerate().all(|(bi, &in_loop)| {
-            !in_loop || bi == header || preds[bi].iter().all(|&p| body[p])
-        });
+        let reducible = body
+            .iter()
+            .enumerate()
+            .all(|(bi, &in_loop)| !in_loop || bi == header || preds[bi].iter().all(|&p| body[p]));
         if !reducible || program.blocks[header].params.is_empty() {
             continue;
         }
-        let outside: Vec<usize> = preds[header].iter().copied().filter(|&p| !body[p]).collect();
+        let outside: Vec<usize> = preds[header]
+            .iter()
+            .copied()
+            .filter(|&p| !body[p])
+            .collect();
         if outside.len() != 1 {
             continue;
         }
@@ -1884,19 +1931,29 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
         let nv = program.value_types.len();
         let mut def_in_loop = vec![false; nv];
         for (bi, &in_loop) in body.iter().enumerate() {
-            if !in_loop { continue; }
+            if !in_loop {
+                continue;
+            }
             for &p in &program.blocks[bi].params {
-                if let Some(s) = def_in_loop.get_mut(p.0 as usize) { *s = true; }
+                if let Some(s) = def_in_loop.get_mut(p.0 as usize) {
+                    *s = true;
+                }
             }
             for inst in &program.blocks[bi].ops {
                 if inst.result.is_some() {
-                    if let Some(s) = def_in_loop.get_mut(inst.result.0 as usize) { *s = true; }
+                    if let Some(s) = def_in_loop.get_mut(inst.result.0 as usize) {
+                        *s = true;
+                    }
                 }
             }
         }
 
         #[derive(Clone, Copy, PartialEq, Eq)]
-        enum Inv { Top, Val(SsaValue), Bot }
+        enum Inv {
+            Top,
+            Val(SsaValue),
+            Bot,
+        }
         let meet = |a: Inv, b: Inv| match (a, b) {
             (Inv::Top, x) | (x, Inv::Top) => x,
             (Inv::Val(x), Inv::Val(y)) if x == y => Inv::Val(x),
@@ -1913,18 +1970,31 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
         loop {
             let mut upd = false;
             for (bi, &in_loop) in body.iter().enumerate() {
-                if !in_loop { continue; }
+                if !in_loop {
+                    continue;
+                }
                 for &p in &program.blocks[bi].params {
                     let mut acc = Inv::Top;
                     for &pred in &preds[bi] {
                         visit_term_edges(&program.blocks[pred].terminator, &mut |edge| {
-                            if edge.target.as_usize() != bi { return; }
+                            if edge.target.as_usize() != bi {
+                                return;
+                            }
                             for b in &edge.bindings {
-                                if b.param != p { continue; }
-                                let inc = if !def_in_loop.get(b.value.0 as usize).copied().unwrap_or(true) {
+                                if b.param != p {
+                                    continue;
+                                }
+                                let inc = if !def_in_loop
+                                    .get(b.value.0 as usize)
+                                    .copied()
+                                    .unwrap_or(true)
+                                {
                                     Inv::Val(b.value)
                                 } else {
-                                    inv_state.get(b.value.0 as usize).copied().unwrap_or(Inv::Bot)
+                                    inv_state
+                                        .get(b.value.0 as usize)
+                                        .copied()
+                                        .unwrap_or(Inv::Bot)
                                 };
                                 acc = meet(acc, inc);
                             }
@@ -1936,7 +2006,9 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                     }
                 }
             }
-            if !upd { break; }
+            if !upd {
+                break;
+            }
         }
 
         let mut carries_header_param: Vec<Option<SsaValue>> = vec![None; nv];
@@ -1946,15 +2018,24 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
         loop {
             let mut upd = false;
             for (bi, &in_loop) in body.iter().enumerate() {
-                if !in_loop || bi == header { continue; }
+                if !in_loop || bi == header {
+                    continue;
+                }
                 for &p in &program.blocks[bi].params {
                     let mut src_hp: Option<Option<SsaValue>> = None;
                     for &pred in &preds[bi] {
                         visit_term_edges(&program.blocks[pred].terminator, &mut |edge| {
-                            if edge.target.as_usize() != bi { return; }
+                            if edge.target.as_usize() != bi {
+                                return;
+                            }
                             for b in &edge.bindings {
-                                if b.param != p { continue; }
-                                let c = carries_header_param.get(b.value.0 as usize).copied().flatten();
+                                if b.param != p {
+                                    continue;
+                                }
+                                let c = carries_header_param
+                                    .get(b.value.0 as usize)
+                                    .copied()
+                                    .flatten();
                                 src_hp = match src_hp {
                                     None => Some(c),
                                     Some(prev) if prev == c => Some(prev),
@@ -1971,7 +2052,9 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                     }
                 }
             }
-            if !upd { break; }
+            if !upd {
+                break;
+            }
         }
 
         let mut iv_candidates: Vec<(SsaValue, i32, i32, i32)> = Vec::new();
@@ -1983,12 +2066,18 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
             if let SsaTerminator::Goto(ref e) = program.blocks[preheader].terminator {
                 for b in &e.bindings {
                     if b.param == hp {
-                        init_val = decode_i32_const(SsaOperand::value(b.value), &program.const_pool, &i32_consts);
+                        init_val = decode_i32_const(
+                            SsaOperand::value(b.value),
+                            &program.const_pool,
+                            &i32_consts,
+                        );
                     }
                 }
             }
             let Some(init) = init_val else { continue };
-            if init < 0 { continue; }
+            if init < 0 {
+                continue;
+            }
 
             let mut back_val = None;
             visit_term_edges(&program.blocks[latch].terminator, &mut |e| {
@@ -2003,16 +2092,24 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
             let Some(bv) = back_val else { continue };
             let mut step_val = None;
             for inst in &program.blocks[latch].ops {
-                if inst.result != bv { continue; }
-                let Some(pidx) = inst.op.as_primitive_idx() else { continue };
-                if !matches!(program.primitive_pool.get(pidx as usize), Some(PrimitiveOpKind::I32Add)) {
+                if inst.result != bv {
+                    continue;
+                }
+                let Some(pidx) = inst.op.as_primitive_idx() else {
+                    continue;
+                };
+                if !matches!(
+                    program.primitive_pool.get(pidx as usize),
+                    Some(PrimitiveOpKind::I32Add)
+                ) {
                     continue;
                 }
                 let pairs = [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
                 for (a, b) in pairs {
                     if let Some(av) = a.as_value() {
                         if carries_header_param.get(av.0 as usize).copied().flatten() == Some(hp) {
-                            if let Some(st) = decode_i32_const(b, &program.const_pool, &i32_consts) {
+                            if let Some(st) = decode_i32_const(b, &program.const_pool, &i32_consts)
+                            {
                                 if st > 0 {
                                     step_val = Some(st);
                                 }
@@ -2025,18 +2122,47 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
 
             let mut max_bound = None;
             for check_blk in [header, latch] {
-                if let SsaTerminator::Branch { cond, then_edge, else_edge } = &program.blocks[check_blk].terminator {
-                    let then_in = body.get(then_edge.target.as_usize()).copied().unwrap_or(false);
-                    let else_in = body.get(else_edge.target.as_usize()).copied().unwrap_or(false);
-                    if then_in == else_in { continue; }
+                if let SsaTerminator::Branch {
+                    cond,
+                    then_edge,
+                    else_edge,
+                } = &program.blocks[check_blk].terminator
+                {
+                    let then_in = body
+                        .get(then_edge.target.as_usize())
+                        .copied()
+                        .unwrap_or(false);
+                    let else_in = body
+                        .get(else_edge.target.as_usize())
+                        .copied()
+                        .unwrap_or(false);
+                    if then_in == else_in {
+                        continue;
+                    }
                     for inst in &program.blocks[check_blk].ops {
-                        if inst.result != *cond { continue; }
-                        let Some(pidx) = inst.op.as_primitive_idx() else { continue };
-                        let Some(kind) = program.primitive_pool.get(pidx as usize) else { continue };
-                        let lhs_is_iv = inst.args[0].as_value().and_then(|v| carries_header_param.get(v.0 as usize).copied().flatten()) == Some(hp);
-                        if !lhs_is_iv { continue; }
-                        let Some(bnd) = decode_i32_const(inst.args[1], &program.const_pool, &i32_consts) else { continue };
-                        if bnd < 0 { continue; }
+                        if inst.result != *cond {
+                            continue;
+                        }
+                        let Some(pidx) = inst.op.as_primitive_idx() else {
+                            continue;
+                        };
+                        let Some(kind) = program.primitive_pool.get(pidx as usize) else {
+                            continue;
+                        };
+                        let lhs_is_iv = inst.args[0].as_value().and_then(|v| {
+                            carries_header_param.get(v.0 as usize).copied().flatten()
+                        }) == Some(hp);
+                        if !lhs_is_iv {
+                            continue;
+                        }
+                        let Some(bnd) =
+                            decode_i32_const(inst.args[1], &program.const_pool, &i32_consts)
+                        else {
+                            continue;
+                        };
+                        if bnd < 0 {
+                            continue;
+                        }
                         match (kind, then_in) {
                             (PrimitiveOpKind::I32LtS, true) | (PrimitiveOpKind::I32GeS, false) => {
                                 max_bound = Some(bnd);
@@ -2064,18 +2190,31 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
         let mut derived: Vec<(SsaValue, u32, SsaValue, i32, i32, i64)> = Vec::new();
 
         for bi in 0..n {
-            if !body[bi] { continue; }
+            if !body[bi] {
+                continue;
+            }
             for inst in &program.blocks[bi].ops {
-                if inst.result.is_none() { continue; }
-                let Some(pidx) = inst.op.as_primitive_idx() else { continue };
-                let Some(kind) = program.primitive_pool.get(pidx as usize) else { continue };
+                if inst.result.is_none() {
+                    continue;
+                }
+                let Some(pidx) = inst.op.as_primitive_idx() else {
+                    continue;
+                };
+                let Some(kind) = program.primitive_pool.get(pidx as usize) else {
+                    continue;
+                };
                 match kind {
                     PrimitiveOpKind::I32Shl => {
                         if let Some(av) = inst.args[0].as_value() {
-                            if let Some(hp) = carries_header_param.get(av.0 as usize).copied().flatten() {
-                                if let Some(sh) = decode_i32_const(inst.args[1], &program.const_pool, &i32_consts) {
+                            if let Some(hp) =
+                                carries_header_param.get(av.0 as usize).copied().flatten()
+                            {
+                                if let Some(sh) =
+                                    decode_i32_const(inst.args[1], &program.const_pool, &i32_consts)
+                                {
                                     if (1..=20).contains(&sh) {
-                                        scale_map[inst.result.0 as usize] = Some((hp, 1i64 << (sh as u32)));
+                                        scale_map[inst.result.0 as usize] =
+                                            Some((hp, 1i64 << (sh as u32)));
                                     }
                                 }
                             }
@@ -2085,10 +2224,15 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                         let pairs = [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
                         for (a, b) in pairs {
                             if let Some(av) = a.as_value() {
-                                if let Some(hp) = carries_header_param.get(av.0 as usize).copied().flatten() {
-                                    if let Some(sc) = decode_i32_const(b, &program.const_pool, &i32_consts) {
+                                if let Some(hp) =
+                                    carries_header_param.get(av.0 as usize).copied().flatten()
+                                {
+                                    if let Some(sc) =
+                                        decode_i32_const(b, &program.const_pool, &i32_consts)
+                                    {
                                         if sc > 0 && sc <= (1 << 20) {
-                                            scale_map[inst.result.0 as usize] = Some((hp, i64::from(sc)));
+                                            scale_map[inst.result.0 as usize] =
+                                                Some((hp, i64::from(sc)));
                                             break;
                                         }
                                     }
@@ -2104,23 +2248,42 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                         }
                     }
                     PrimitiveOpKind::NativePtrAdd | PrimitiveOpKind::I64Add => {
-                        if derived.len() >= 4 { continue; }
+                        if derived.len() >= 4 {
+                            continue;
+                        }
                         let pairs = [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
                         for (base_op, ext_op) in pairs {
-                            let Some(ext_v) = ext_op.as_value() else { continue };
-                            let Some((hp, scale)) = ext_map.get(ext_v.0 as usize).copied().flatten() else { continue };
-                            let Some(&(_, init, step, max_bound)) = iv_candidates.iter().find(|(h, _, _, _)| *h == hp) else { continue };
+                            let Some(ext_v) = ext_op.as_value() else {
+                                continue;
+                            };
+                            let Some((hp, scale)) =
+                                ext_map.get(ext_v.0 as usize).copied().flatten()
+                            else {
+                                continue;
+                            };
+                            let Some(&(_, init, step, max_bound)) =
+                                iv_candidates.iter().find(|(h, _, _, _)| *h == hp)
+                            else {
+                                continue;
+                            };
                             if i64::from(max_bound).saturating_mul(scale) > i64::from(i32::MAX) {
                                 continue;
                             }
-                            let Some(base_v) = base_op.as_value() else { continue };
-                            let pre_base = if !def_in_loop.get(base_v.0 as usize).copied().unwrap_or(true) {
-                                Some(base_v)
-                            } else if let Inv::Val(pv) = inv_state.get(base_v.0 as usize).copied().unwrap_or(Inv::Bot) {
-                                Some(pv)
-                            } else {
-                                None
+                            let Some(base_v) = base_op.as_value() else {
+                                continue;
                             };
+                            let pre_base =
+                                if !def_in_loop.get(base_v.0 as usize).copied().unwrap_or(true) {
+                                    Some(base_v)
+                                } else if let Inv::Val(pv) = inv_state
+                                    .get(base_v.0 as usize)
+                                    .copied()
+                                    .unwrap_or(Inv::Bot)
+                                {
+                                    Some(pv)
+                                } else {
+                                    None
+                                };
                             if let Some(pre_b) = pre_base {
                                 derived.push((inst.result, pidx, pre_b, init, step, scale));
                                 break;
@@ -2206,7 +2369,9 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
             }
 
             for bi in 0..n {
-                let Some(replacement) = blk_param[bi] else { continue };
+                let Some(replacement) = blk_param[bi] else {
+                    continue;
+                };
                 let mut block_alias = vec![None; program.value_types.len()];
                 block_alias[orig_ptr.0 as usize] = Some(replacement);
                 let block = &mut program.blocks[bi];
@@ -2288,7 +2453,11 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
     let mut any_changed = false;
 
     for caller_idx in 0..programs.len() {
-        let caller_ops: usize = programs[caller_idx].blocks.iter().map(|b| b.ops.len()).sum();
+        let caller_ops: usize = programs[caller_idx]
+            .blocks
+            .iter()
+            .map(|b| b.ops.len())
+            .sum();
         if caller_ops > MAX_CALLER_OPS || programs[caller_idx].call_ops.is_empty() {
             continue;
         }

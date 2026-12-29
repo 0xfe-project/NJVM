@@ -1,8 +1,8 @@
 //! Compiled object output: raw sections, symbols, and abstract relocations (T0 §3.3-3.4).
 
-use tracked_alloc::string::String;
 use crate::collections;
 use crate::target::TargetSpec;
+use tracked_alloc::string::String;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SectionId(pub u32);
@@ -307,11 +307,7 @@ impl CompiledArtifact {
             } else {
                 bytes
             },
-            bss_size: if is_nobits {
-                bss_size
-            } else {
-                0
-            },
+            bss_size: if is_nobits { bss_size } else { 0 },
         });
 
         let is_tls_sec = matches!(kind, SectionKind::TlsData | SectionKind::TlsBss);
@@ -368,11 +364,8 @@ impl CompiledArtifact {
                 // in both -pie and -no-pie, and avoids unnecessary GOT slots).
                 match r.kind {
                     RelocKind::X64GotPcRel32 => {
-                        if let Some(sec) = self
-                            .object
-                            .sections
-                            .iter_mut()
-                            .find(|s| s.id == r.section)
+                        if let Some(sec) =
+                            self.object.sections.iter_mut().find(|s| s.id == r.section)
                         {
                             let off = r.offset as usize;
                             // REX.W (0x48/0x4C) + MOV (0x8B) + ModRM (0x05 | reg<<3) + disp32
@@ -390,11 +383,8 @@ impl CompiledArtifact {
                         r.kind = RelocKind::Arm64AdrpPage21;
                     }
                     RelocKind::Arm64GotLdPageOff12 => {
-                        if let Some(sec) = self
-                            .object
-                            .sections
-                            .iter_mut()
-                            .find(|s| s.id == r.section)
+                        if let Some(sec) =
+                            self.object.sections.iter_mut().find(|s| s.id == r.section)
                         {
                             let off = r.offset as usize;
                             if let Some(slot) = sec.bytes.get_mut(off..off + 4) {
@@ -417,7 +407,10 @@ impl CompiledArtifact {
 
     /// Attach many static sections at once and rewrite all matching external symbol
     /// relocations in a single O(S + R) pass instead of O(S * R).
-    pub fn attach_sections_batch(&mut self, inputs: collections::Vec<crate::compile::StaticDataInput>) {
+    pub fn attach_sections_batch(
+        &mut self,
+        inputs: collections::Vec<crate::compile::StaticDataInput>,
+    ) {
         use tracked_alloc::collections::BTreeMap;
         if inputs.is_empty() {
             return;
@@ -568,7 +561,12 @@ impl CompiledArtifact {
 
     /// Intern an external symbol by name (reusing an existing one if present).
     pub fn intern_extern_symbol(&mut self, name: &str, kind: ExternSymbolKind) -> ExternSymbolId {
-        if let Some(existing) = self.object.extern_symbols.iter().find(|s| s.name.as_str() == name) {
+        if let Some(existing) = self
+            .object
+            .extern_symbols
+            .iter()
+            .find(|s| s.name.as_str() == name)
+        {
             return existing.id;
         }
         let next_id = self

@@ -20,7 +20,6 @@ use super::{
     reg::X86Reg,
 };
 
-use crate::collections;
 use crate::arch::common::helpers::is_fallthrough_edge;
 use crate::arch::common::helpers::trap_code;
 use crate::arch::common::pipeline::{emit_call_arg_lanes, emit_parallel_moves};
@@ -28,6 +27,7 @@ use crate::arch::common::template::{
     decode_template_chain_next, encode_template_chain_next, TemplateBranchSense,
 };
 use crate::arch::common::types::DirectCallPatch;
+use crate::collections;
 use crate::runtime_abi::NativeCallStatus;
 
 fn scalar_fp_width(ty: MachineStorageType) -> Result<MachineFloatWidth, WasmError> {
@@ -910,7 +910,11 @@ impl<'a> X86_64Backend<'a> {
         // the active Wasm frame pointer, and the const-pool metadata record.
         enc::mov_rr_64(&mut self.core.text, C_ARG0, map_fixed_reg(MACHINE_CTX_REG));
         enc::mov_rr_64(&mut self.core.text, C_ARG1, map_fixed_reg(MACHINE_FP_REG));
-        self.materialize_const_ptr(C_ARG2, MachineConstId(const_idx as u32), metadata as usize as u64);
+        self.materialize_const_ptr(
+            C_ARG2,
+            MachineConstId(const_idx as u32),
+            metadata as usize as u64,
+        );
         let call_scratch = self.gp_scratch.claim_rax().detach();
         self.materialize_host_symbol(
             *call_scratch,
@@ -956,7 +960,9 @@ impl<'a> X86_64Backend<'a> {
                 enc::cmp_ri_32(&mut self.core.text, index_reg, case_idx as i32);
                 self.emit_jcc(Cc::E, label);
             }
-            let default_label = self.core.emit_edge(entries[default_idx].target, &entries[default_idx].args)?;
+            let default_label = self
+                .core
+                .emit_edge(entries[default_idx].target, &entries[default_idx].args)?;
             self.emit_jmp(default_label);
             return Ok(());
         }

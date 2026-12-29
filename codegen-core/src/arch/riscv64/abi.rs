@@ -1,11 +1,8 @@
 //! RV64 ABI policy over the shared RISC-V register plan.
 
 use crate::{
-    error::WasmError,
-    
-        arch::common::scratch_pool::ScratchPool, backend::BackendConfig,
-        machine::machine_ir::MachineReg,
-    
+    arch::common::scratch_pool::ScratchPool, backend::BackendConfig, error::WasmError,
+    machine::machine_ir::MachineReg,
 };
 
 use crate::arch::riscv::{

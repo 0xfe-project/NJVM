@@ -28,7 +28,6 @@ use crate::backend::BackendConfig;
 use crate::machine::machine_ir::{fp_reg_index, is_fp_reg};
 use crate::runtime_abi::preserved::{io as preserved_io, op as preserved_op};
 
-
 // ── Operand preparation (free functions) ─────────────────────────────────────
 //
 // `prepare_gp` and `prepare_fp` are **free functions** instead of methods
@@ -4518,13 +4517,15 @@ impl<'a> super::backend::Arm64Backend<'a> {
             return Ok(());
         }
 
-        
         self.emit_preserved_frame_open();
         self.emit_io_store_imm(preserved_io::IMM0, mem_idx);
         self.emit_io_store_value(preserved_io::ARG0, dest)?;
         self.emit_io_store_value(preserved_io::ARG1, val)?;
         self.emit_io_store_value(preserved_io::ARG2, len)?;
-        self.emit_preserved_direct_call_and_close(crate::arch::common::types::HostSymbol::MemoryFillEntry, None)?;
+        self.emit_preserved_direct_call_and_close(
+            crate::arch::common::types::HostSymbol::MemoryFillEntry,
+            None,
+        )?;
         Ok(())
     }
 
@@ -4570,14 +4571,16 @@ impl<'a> super::backend::Arm64Backend<'a> {
             return Ok(());
         }
 
-        
         self.emit_preserved_frame_open();
         self.emit_io_store_imm(preserved_io::IMM0, dst_mem);
         self.emit_io_store_imm(preserved_io::IMM1, src_mem);
         self.emit_io_store_value(preserved_io::ARG0, dest)?;
         self.emit_io_store_value(preserved_io::ARG1, src)?;
         self.emit_io_store_value(preserved_io::ARG2, len)?;
-        self.emit_preserved_direct_call_and_close(crate::arch::common::types::HostSymbol::MemoryCopyEntry, None)?;
+        self.emit_preserved_direct_call_and_close(
+            crate::arch::common::types::HostSymbol::MemoryCopyEntry,
+            None,
+        )?;
         Ok(())
     }
 
@@ -5077,9 +5080,9 @@ pub(super) fn materialize_u64_into(text: &mut TextEmitter, dst: Arm64Reg, value:
 #[cfg(test)]
 mod materialize_tests {
     use super::*;
-    use crate::collections;
     use crate::arch::arm64::reg::Arm64Reg;
     use crate::arch::common::text_emitter::TextEmitter;
+    use crate::collections;
 
     fn materialize(value: u64) -> collections::Vec<u32> {
         let mut text = TextEmitter::new();

@@ -544,8 +544,8 @@ fn relax_index_extends_with_entry(block: &mut MachineBlock, entry: &CleanRegs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections;
     use crate::backend::BackendConfig;
+    use crate::collections;
     use crate::machine::machine_ir::{
         MachineAddr, MachineBlockId, MachineBlockParam, MachineBranchCond, MachineCallArgs,
         MachineCallRuntime, MachineCallTarget, MachineConstId, MachineEdge, MachineFuncId,

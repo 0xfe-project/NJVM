@@ -390,9 +390,18 @@ mod tests {
         ];
         let out = run_at(body, 5, Level::O2);
         let is_inv2 = |o: &Op| matches!(o, Op::LocalSet { idx: 3, .. });
-        assert!(at(&out, is_inv) < at(&out, is_header), "first invariant did not hoist: {out:#?}");
-        assert!(at(&out, is_inv2) < at(&out, is_header), "chained invariant did not hoist: {out:#?}");
-        assert!(at(&out, is_inv) < at(&out, is_inv2), "hoisted order reversed: {out:#?}");
+        assert!(
+            at(&out, is_inv) < at(&out, is_header),
+            "first invariant did not hoist: {out:#?}"
+        );
+        assert!(
+            at(&out, is_inv2) < at(&out, is_header),
+            "chained invariant did not hoist: {out:#?}"
+        );
+        assert!(
+            at(&out, is_inv) < at(&out, is_inv2),
+            "hoisted order reversed: {out:#?}"
+        );
     }
 
     fn module_of(functions: Vec<Function>) -> Module {
@@ -746,14 +755,26 @@ mod tests {
         let mut f_o1 = make_axpy();
         optimize_function(&mut f_o1, Level::O1);
         assert!(
-            !f_o1.body.iter().any(|o| matches!(o, Op::Store { ty: MemType::V128, .. })),
+            !f_o1.body.iter().any(|o| matches!(
+                o,
+                Op::Store {
+                    ty: MemType::V128,
+                    ..
+                }
+            )),
             "O1 must not auto-vectorize"
         );
 
         let mut f_o2 = make_axpy();
         optimize_function(&mut f_o2, Level::O2);
         assert!(
-            f_o2.body.iter().any(|o| matches!(o, Op::Store { ty: MemType::V128, .. })),
+            f_o2.body.iter().any(|o| matches!(
+                o,
+                Op::Store {
+                    ty: MemType::V128,
+                    ..
+                }
+            )),
             "O2 must emit V128 vector stores: {:#?}",
             f_o2.body
         );
@@ -762,16 +783,31 @@ mod tests {
         for op in &f_o2.body {
             if let Op::Store { val, .. } = op {
                 crate::computed_goto::visit_expr(val, &mut |e| {
-                    if matches!(e, Expr::SimdBinary { op: SimdBinaryOp::Mul(SimdLaneShape::F64x2), .. }) {
+                    if matches!(
+                        e,
+                        Expr::SimdBinary {
+                            op: SimdBinaryOp::Mul(SimdLaneShape::F64x2),
+                            ..
+                        }
+                    ) {
                         saw_mul_f64x2 = true;
                     }
-                    if matches!(e, Expr::SimdBinary { op: SimdBinaryOp::Add(SimdLaneShape::F64x2), .. }) {
+                    if matches!(
+                        e,
+                        Expr::SimdBinary {
+                            op: SimdBinaryOp::Add(SimdLaneShape::F64x2),
+                            ..
+                        }
+                    ) {
                         saw_add_f64x2 = true;
                     }
                 });
             }
         }
-        assert!(saw_mul_f64x2 && saw_add_f64x2, "expected F64x2 mul and add in vectorized loop");
+        assert!(
+            saw_mul_f64x2 && saw_add_f64x2,
+            "expected F64x2 mul and add in vectorized loop"
+        );
     }
 
     /// Reassigning the same local with the same CSE expression or a self-copy
@@ -783,7 +819,9 @@ mod tests {
             set(0, bin(BinaryOp::Add, read(1), i32c(1))),
             set(0, bin(BinaryOp::Add, read(1), i32c(1))),
             set(2, read(0)),
-            Op::Return { vals: vec![read(2)] },
+            Op::Return {
+                vals: vec![read(2)],
+            },
         ];
         let out = run_at(body, 3, Level::O2);
         assert!(out.iter().any(|o| matches!(o, Op::Return { .. })));
@@ -794,7 +832,8 @@ mod tests {
     #[test]
     fn inline_shifts_atomic_operand_locals() {
         use crate::types::AtomicOp;
-        let mut callee = Function::new(vec![Type::Ptr, Type::I64], vec![Type::I64], vec![Type::I64]);
+        let mut callee =
+            Function::new(vec![Type::Ptr, Type::I64], vec![Type::I64], vec![Type::I64]);
         callee.body = vec![
             Op::Atomic {
                 op: AtomicOp::Sub,
@@ -805,7 +844,9 @@ mod tests {
                 replacement: None,
                 dest: Some(2),
             },
-            Op::Return { vals: vec![Expr::LocalGet(2)] },
+            Op::Return {
+                vals: vec![Expr::LocalGet(2)],
+            },
         ];
         let mut caller = Function::new(vec![Type::Ptr], vec![Type::I64], vec![Type::I64]);
         caller.body = vec![
@@ -815,11 +856,16 @@ mod tests {
                     func_idx: 0,
                     args: vec![
                         Expr::LocalGet(0),
-                        Expr::Const { ty: Type::I64, val: ConstVal::I64(5) },
+                        Expr::Const {
+                            ty: Type::I64,
+                            val: ConstVal::I64(5),
+                        },
                     ],
                 },
             },
-            Op::Return { vals: vec![Expr::LocalGet(1)] },
+            Op::Return {
+                vals: vec![Expr::LocalGet(1)],
+            },
         ];
         let mut m = module_of(vec![callee, caller]);
         m.target_layout = crate::TargetLayout::linux_x86_64();

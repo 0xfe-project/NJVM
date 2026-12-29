@@ -1,5 +1,5 @@
-use crate::error::WasmError;
 use crate::arch::common::backend::ArchBackend;
+use crate::error::WasmError;
 use crate::machine::machine_ir::{MachineBlock, MachineBlockId, MachineReg, MachineValue};
 use crate::machine::machine_ir::{MachineConvertOp, MachineFloatWidth, MachineTrapKind};
 

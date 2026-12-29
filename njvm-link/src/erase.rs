@@ -786,9 +786,7 @@ impl Cx<'_, '_> {
                     (ValType::F64, ConstVal::F64(b)) => {
                         s.f64_const(Ieee64::from(f64::from_bits(b)))
                     }
-                    (ValType::V128, ConstVal::V128(b)) => {
-                        s.v128_const(i128::from_le_bytes(b))
-                    }
+                    (ValType::V128, ConstVal::V128(b)) => s.v128_const(i128::from_le_bytes(b)),
                     _ => return Err(EraseErrorKind::ConstMismatch { ty: *ty, val: *val }),
                 };
                 Ok(*ty)
@@ -803,10 +801,18 @@ impl Cx<'_, '_> {
             Expr::Bitcast { from, to, val } => {
                 self.expect(s, val, *from)?;
                 match (*from, *to) {
-                    (Type::F64, Type::I64 | Type::U64) => { s.i64_reinterpret_f64(); }
-                    (Type::I64 | Type::U64, Type::F64) => { s.f64_reinterpret_i64(); }
-                    (Type::F32, Type::I32 | Type::U32) => { s.i32_reinterpret_f32(); }
-                    (Type::I32 | Type::U32, Type::F32) => { s.f32_reinterpret_i32(); }
+                    (Type::F64, Type::I64 | Type::U64) => {
+                        s.i64_reinterpret_f64();
+                    }
+                    (Type::I64 | Type::U64, Type::F64) => {
+                        s.f64_reinterpret_i64();
+                    }
+                    (Type::F32, Type::I32 | Type::U32) => {
+                        s.i32_reinterpret_f32();
+                    }
+                    (Type::I32 | Type::U32, Type::F32) => {
+                        s.f32_reinterpret_i32();
+                    }
                     _ => return Err(EraseErrorKind::Unsupported { op: "Bitcast" }),
                 }
                 Ok(*to)
@@ -945,13 +951,16 @@ impl Cx<'_, '_> {
                 offset,
                 align,
             } => self.simd_load_lane(s, *width_bits, *lane, ptr, vec, *offset, *align),
-            Expr::ExternGlobalAddr(_) => Err(EraseErrorKind::Unsupported { op: "ExternGlobalAddr" }),
+            Expr::ExternGlobalAddr(_) => Err(EraseErrorKind::Unsupported {
+                op: "ExternGlobalAddr",
+            }),
             Expr::FuncAddr(_) => Err(EraseErrorKind::Unsupported { op: "FuncAddr" }),
             Expr::CallC { .. } => Err(EraseErrorKind::Unsupported { op: "CallC" }),
-            Expr::CallCIndirect { .. } => Err(EraseErrorKind::Unsupported { op: "CallCIndirect" }),
+            Expr::CallCIndirect { .. } => Err(EraseErrorKind::Unsupported {
+                op: "CallCIndirect",
+            }),
         }
     }
-
 
     fn simd_unary(
         &mut self,
@@ -977,7 +986,12 @@ impl Cx<'_, '_> {
                     I16x8 => s.i16x8_all_true(),
                     I32x4 => s.i32x4_all_true(),
                     I64x2 => s.i64x2_all_true(),
-                    _ => return Err(EraseErrorKind::IllegalSimd { op: "AllTrue", shape }),
+                    _ => {
+                        return Err(EraseErrorKind::IllegalSimd {
+                            op: "AllTrue",
+                            shape,
+                        })
+                    }
                 };
                 Type::I32
             }
@@ -987,7 +1001,12 @@ impl Cx<'_, '_> {
                     I16x8 => s.i16x8_bitmask(),
                     I32x4 => s.i32x4_bitmask(),
                     I64x2 => s.i64x2_bitmask(),
-                    _ => return Err(EraseErrorKind::IllegalSimd { op: "Bitmask", shape }),
+                    _ => {
+                        return Err(EraseErrorKind::IllegalSimd {
+                            op: "Bitmask",
+                            shape,
+                        })
+                    }
                 };
                 Type::I32
             }
@@ -1049,7 +1068,12 @@ impl Cx<'_, '_> {
                 match shape {
                     F32x4 => s.f32x4_nearest(),
                     F64x2 => s.f64x2_nearest(),
-                    _ => return Err(EraseErrorKind::IllegalSimd { op: "Nearest", shape }),
+                    _ => {
+                        return Err(EraseErrorKind::IllegalSimd {
+                            op: "Nearest",
+                            shape,
+                        })
+                    }
                 };
                 Type::V128
             }
@@ -1062,7 +1086,12 @@ impl Cx<'_, '_> {
                     I16x8 => s.i16x8_extend_low_i8x16_s(),
                     I32x4 => s.i32x4_extend_low_i16x8_s(),
                     I64x2 => s.i64x2_extend_low_i32x4_s(),
-                    _ => return Err(EraseErrorKind::IllegalSimd { op: "ExtendLowS", shape }),
+                    _ => {
+                        return Err(EraseErrorKind::IllegalSimd {
+                            op: "ExtendLowS",
+                            shape,
+                        })
+                    }
                 };
                 Type::V128
             }
@@ -1071,7 +1100,12 @@ impl Cx<'_, '_> {
                     I16x8 => s.i16x8_extend_high_i8x16_s(),
                     I32x4 => s.i32x4_extend_high_i16x8_s(),
                     I64x2 => s.i64x2_extend_high_i32x4_s(),
-                    _ => return Err(EraseErrorKind::IllegalSimd { op: "ExtendHighS", shape }),
+                    _ => {
+                        return Err(EraseErrorKind::IllegalSimd {
+                            op: "ExtendHighS",
+                            shape,
+                        })
+                    }
                 };
                 Type::V128
             }
@@ -1080,7 +1114,12 @@ impl Cx<'_, '_> {
                     I16x8 => s.i16x8_extend_low_i8x16_u(),
                     I32x4 => s.i32x4_extend_low_i16x8_u(),
                     I64x2 => s.i64x2_extend_low_i32x4_u(),
-                    _ => return Err(EraseErrorKind::IllegalSimd { op: "ExtendLowU", shape }),
+                    _ => {
+                        return Err(EraseErrorKind::IllegalSimd {
+                            op: "ExtendLowU",
+                            shape,
+                        })
+                    }
                 };
                 Type::V128
             }
@@ -1089,7 +1128,12 @@ impl Cx<'_, '_> {
                     I16x8 => s.i16x8_extend_high_i8x16_u(),
                     I32x4 => s.i32x4_extend_high_i16x8_u(),
                     I64x2 => s.i64x2_extend_high_i32x4_u(),
-                    _ => return Err(EraseErrorKind::IllegalSimd { op: "ExtendHighU", shape }),
+                    _ => {
+                        return Err(EraseErrorKind::IllegalSimd {
+                            op: "ExtendHighU",
+                            shape,
+                        })
+                    }
                 };
                 Type::V128
             }
@@ -1213,22 +1257,42 @@ impl Cx<'_, '_> {
             AddSatS(shape) => match shape {
                 I8x16 => s.i8x16_add_sat_s(),
                 I16x8 => s.i16x8_add_sat_s(),
-                _ => return Err(EraseErrorKind::IllegalSimd { op: "AddSatS", shape }),
+                _ => {
+                    return Err(EraseErrorKind::IllegalSimd {
+                        op: "AddSatS",
+                        shape,
+                    })
+                }
             },
             AddSatU(shape) => match shape {
                 I8x16 => s.i8x16_add_sat_u(),
                 I16x8 => s.i16x8_add_sat_u(),
-                _ => return Err(EraseErrorKind::IllegalSimd { op: "AddSatU", shape }),
+                _ => {
+                    return Err(EraseErrorKind::IllegalSimd {
+                        op: "AddSatU",
+                        shape,
+                    })
+                }
             },
             SubSatS(shape) => match shape {
                 I8x16 => s.i8x16_sub_sat_s(),
                 I16x8 => s.i16x8_sub_sat_s(),
-                _ => return Err(EraseErrorKind::IllegalSimd { op: "SubSatS", shape }),
+                _ => {
+                    return Err(EraseErrorKind::IllegalSimd {
+                        op: "SubSatS",
+                        shape,
+                    })
+                }
             },
             SubSatU(shape) => match shape {
                 I8x16 => s.i8x16_sub_sat_u(),
                 I16x8 => s.i16x8_sub_sat_u(),
-                _ => return Err(EraseErrorKind::IllegalSimd { op: "SubSatU", shape }),
+                _ => {
+                    return Err(EraseErrorKind::IllegalSimd {
+                        op: "SubSatU",
+                        shape,
+                    })
+                }
             },
             Eq(shape) => match shape {
                 I8x16 => s.i8x16_eq(),
@@ -2569,5 +2633,3 @@ fn convert(s: &mut InstructionSink<'_>, from: Type, to: Type) {
         _ => {}
     }
 }
-
-

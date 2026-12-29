@@ -131,7 +131,8 @@ pub fn compile_module_to_object_with_offsets(
     let mut relocations: collections::Vec<Relocation> = collections::Vec::new();
 
     // 1. Lay out .rodata from module.consts
-    let mut const_sym_ids: collections::Vec<SymbolId> = collections::Vec::with_capacity(module.consts.len());
+    let mut const_sym_ids: collections::Vec<SymbolId> =
+        collections::Vec::with_capacity(module.consts.len());
     for c in &module.consts {
         let align = (c.align.max(1) as usize).next_power_of_two();
         if (align as u32) > rodata_align {
@@ -163,7 +164,8 @@ pub fn compile_module_to_object_with_offsets(
 
     // Pre-assign function symbol IDs and compute aligned base offsets in .text
     let mut func_sym_map: collections::Vec<Option<(SymbolId, i64)>> = collections::Vec::new();
-    let mut func_offsets: collections::Vec<usize> = collections::Vec::with_capacity(artifacts.len());
+    let mut func_offsets: collections::Vec<usize> =
+        collections::Vec::with_capacity(artifacts.len());
     let mut cursor = 0usize;
     for (func_id, artifact) in &artifacts {
         let aligned = align_up(cursor, 16);
@@ -237,7 +239,9 @@ pub fn compile_module_to_object_with_offsets(
                 .get(patch.callee.0 as usize)
                 .copied()
                 .flatten()
-                .ok_or_else(|| CodegenError::unlinkable("direct call references unknown function"))?;
+                .ok_or_else(|| {
+                    CodegenError::unlinkable("direct call references unknown function")
+                })?;
             match patch.site {
                 DirectCallPatchSite::X64Rel32 { rel32_offset } => {
                     relocations.push(Relocation {
@@ -274,7 +278,9 @@ pub fn compile_module_to_object_with_offsets(
             let const_sym = const_sym_ids
                 .get(patch.const_id.0 as usize)
                 .copied()
-                .ok_or_else(|| CodegenError::unlinkable("const pool patch references unknown const"))?;
+                .ok_or_else(|| {
+                    CodegenError::unlinkable("const pool patch references unknown const")
+                })?;
             match target.arch {
                 TargetArch::X86_64 | TargetArch::Riscv64 => {
                     relocations.push(Relocation {
@@ -449,11 +455,17 @@ pub fn compile_native_machine_module_to_object_with_options(
 
     // 2. Keep the first N SymbolIds identical to function indices (matching linker expectations).
     let single_text_sec_id = SectionId(0);
-    let mut func_sections: collections::Vec<SectionId> = collections::Vec::with_capacity(artifacts.len());
-    let mut func_offsets: collections::Vec<usize> = collections::Vec::with_capacity(artifacts.len());
+    let mut func_sections: collections::Vec<SectionId> =
+        collections::Vec::with_capacity(artifacts.len());
+    let mut func_offsets: collections::Vec<usize> =
+        collections::Vec::with_capacity(artifacts.len());
     let mut cursor = 0usize;
     let mut next_sec_id = if split_sections {
-        if artifacts.is_empty() { 1u32 } else { 0u32 }
+        if artifacts.is_empty() {
+            1u32
+        } else {
+            0u32
+        }
     } else {
         1u32
     };
@@ -613,7 +625,9 @@ pub fn compile_native_machine_module_to_object_with_options(
             let const_sym = const_sym_ids
                 .get(patch.const_id.0 as usize)
                 .copied()
-                .ok_or_else(|| CodegenError::unlinkable("const pool patch references unknown const"))?;
+                .ok_or_else(|| {
+                    CodegenError::unlinkable("const pool patch references unknown const")
+                })?;
             match target.arch {
                 TargetArch::X86_64 | TargetArch::Riscv64 => {
                     relocations.push(Relocation {

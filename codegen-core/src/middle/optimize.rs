@@ -1995,7 +1995,10 @@ mod tests {
                 SsaInst::primitive(
                     add,
                     SsaValue(4),
-                    [SsaOperand::value(SsaValue(1)), SsaOperand::value(SsaValue(3))],
+                    [
+                        SsaOperand::value(SsaValue(1)),
+                        SsaOperand::value(SsaValue(3))
+                    ],
                     0,
                 ),
             ],

@@ -45,22 +45,36 @@ fn build_cross_module(layout: TargetLayout) -> (Module, Vec<u8>) {
     m.functions.push(add6);
 
     // Func 1: aot_main(i32 argc, ptr argv) -> i32
-    let mut main_fn = Function::new(
-        vec![Type::I32, Type::Ptr],
-        vec![Type::I32],
-        vec![Type::I64],
-    );
+    let mut main_fn = Function::new(vec![Type::I32, Type::Ptr], vec![Type::I32], vec![Type::I64]);
     main_fn.body.push(Op::LocalSet {
         idx: 2,
         val: Expr::Call {
             func_idx: 0,
             args: vec![
-                Expr::Const { ty: Type::I64, val: ConstVal::I64(1) },
-                Expr::Const { ty: Type::I64, val: ConstVal::I64(2) },
-                Expr::Const { ty: Type::I64, val: ConstVal::I64(3) },
-                Expr::Const { ty: Type::I64, val: ConstVal::I64(4) },
-                Expr::Const { ty: Type::I64, val: ConstVal::I64(5) },
-                Expr::Const { ty: Type::I64, val: ConstVal::I64(6) },
+                Expr::Const {
+                    ty: Type::I64,
+                    val: ConstVal::I64(1),
+                },
+                Expr::Const {
+                    ty: Type::I64,
+                    val: ConstVal::I64(2),
+                },
+                Expr::Const {
+                    ty: Type::I64,
+                    val: ConstVal::I64(3),
+                },
+                Expr::Const {
+                    ty: Type::I64,
+                    val: ConstVal::I64(4),
+                },
+                Expr::Const {
+                    ty: Type::I64,
+                    val: ConstVal::I64(5),
+                },
+                Expr::Const {
+                    ty: Type::I64,
+                    val: ConstVal::I64(6),
+                },
             ],
         },
     });
@@ -113,13 +127,9 @@ fn cross_compile_windows_x86_64_and_run_in_wsl() {
             fmt.clone(),
             Some("__wcc_data".into()),
         ));
-        let artifact = njvm::compile_artifact(
-            TargetSpec::windows_x86_64_aot(),
-            &m,
-            level,
-            static_data,
-        )
-        .expect("compile windows_x86_64 artifact");
+        let artifact =
+            njvm::compile_artifact(TargetSpec::windows_x86_64_aot(), &m, level, static_data)
+                .expect("compile windows_x86_64 artifact");
         let obj_bytes = emit_artifact_object(&artifact).expect("emit COFF .obj");
         assert_eq!(&obj_bytes[..2], &0x8664u16.to_le_bytes());
 
@@ -149,9 +159,21 @@ fn cross_compile_windows_x86_64_and_run_in_wsl() {
             );
             if let Ok(run) = Command::new(&exe_path).output() {
                 let stdout = String::from_utf8_lossy(&run.stdout);
-                eprintln!("[WSL .exe {level:?}] exit={:?} stdout={:?}", run.status.code(), stdout);
-                assert_eq!(run.status.code(), Some(21), "unexpected exit code ({level:?}); stdout={stdout:?}");
-                assert_eq!(stdout.trim(), "sum=21 pi=3.25", "unexpected stdout ({level:?})");
+                eprintln!(
+                    "[WSL .exe {level:?}] exit={:?} stdout={:?}",
+                    run.status.code(),
+                    stdout
+                );
+                assert_eq!(
+                    run.status.code(),
+                    Some(21),
+                    "unexpected exit code ({level:?}); stdout={stdout:?}"
+                );
+                assert_eq!(
+                    stdout.trim(),
+                    "sum=21 pi=3.25",
+                    "unexpected stdout ({level:?})"
+                );
             }
         }
         let _ = std::fs::remove_file(&obj_path);
@@ -172,13 +194,9 @@ fn cross_compile_darwin_arm64_macho() {
             fmt.clone(),
             Some("__wcc_data".into()),
         ));
-        let artifact = njvm::compile_artifact(
-            TargetSpec::darwin_arm64_aot(),
-            &m,
-            level,
-            static_data,
-        )
-        .expect("compile darwin_arm64 artifact");
+        let artifact =
+            njvm::compile_artifact(TargetSpec::darwin_arm64_aot(), &m, level, static_data)
+                .expect("compile darwin_arm64 artifact");
         let obj_bytes = emit_artifact_object(&artifact).expect("emit Mach-O .o");
         assert_eq!(&obj_bytes[..4], &0xFEED_FACFu32.to_le_bytes());
 
@@ -191,11 +209,18 @@ fn cross_compile_darwin_arm64_macho() {
             .output()
         {
             let out = String::from_utf8_lossy(&ro.stdout);
-            assert!(ro.status.success(), "llvm-readobj failed: {}", String::from_utf8_lossy(&ro.stderr));
+            assert!(
+                ro.status.success(),
+                "llvm-readobj failed: {}",
+                String::from_utf8_lossy(&ro.stderr)
+            );
             assert!(out.contains("Mach-O arm64"), "missing Mach-O arm64 header");
             assert!(out.contains("_aot_main"), "missing _aot_main symbol");
             assert!(out.contains("_printf"), "missing _printf extern symbol");
-            assert!(out.contains("ARM64_RELOC_BRANCH26"), "missing BRANCH26 reloc");
+            assert!(
+                out.contains("ARM64_RELOC_BRANCH26"),
+                "missing BRANCH26 reloc"
+            );
             assert!(
                 out.contains("ARM64_RELOC_PAGE21") && out.contains("ARM64_RELOC_PAGEOFF12"),
                 "missing direct PAGE21/PAGEOFF12 local section relocs"

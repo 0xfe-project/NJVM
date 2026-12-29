@@ -17,8 +17,8 @@ use crate::machine::{
 };
 use crate::native::NativeSsaModule;
 use crate::object::{
-    ArtifactFrontend, ArtifactMetadata, CompiledArtifact, FunctionMetadata, SectionData,
-    SectionId, SectionKind, SymbolKind, SymbolLinkage,
+    ArtifactFrontend, ArtifactMetadata, CompiledArtifact, FunctionMetadata, SectionData, SectionId,
+    SectionKind, SymbolKind, SymbolLinkage,
 };
 use crate::optimization::OptimizationLevel;
 use crate::runtime_abi::{SelfAbsoluteFunctionRange, TableDispatchMode};
@@ -292,10 +292,14 @@ pub fn validate_artifact_sections(artifact: &CompiledArtifact) -> Result<(), Cod
     }
     for s in &artifact.object.sections {
         if !s.align.is_power_of_two() {
-            return Err(CodegenError::invalid("section alignment must be power of two"));
+            return Err(CodegenError::invalid(
+                "section alignment must be power of two",
+            ));
         }
         if matches!(s.kind, SectionKind::Bss | SectionKind::TlsBss) && !s.bytes.is_empty() {
-            return Err(CodegenError::invalid("BSS section must not have initialized bytes"));
+            return Err(CodegenError::invalid(
+                "BSS section must not have initialized bytes",
+            ));
         }
         let _ = SectionData {
             id: SectionId(s.id.0),

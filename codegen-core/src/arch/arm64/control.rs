@@ -1283,7 +1283,9 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 self.core.text.emit_u32(enc::cmp_reg_32(*index_reg, *s0));
                 self.lower_b_cond(enc::Cond::Eq, label);
             }
-            let default_label = self.core.emit_edge(entries[default_idx].target, &entries[default_idx].args)?;
+            let default_label = self
+                .core
+                .emit_edge(entries[default_idx].target, &entries[default_idx].args)?;
             self.lower_b(default_label);
             return Ok(());
         }
@@ -1493,10 +1495,17 @@ impl<'a> super::backend::Arm64Backend<'a> {
         self.core
             .text
             .emit_u32(enc::mov_reg_64(abi::C_ARG1, map_fixed_reg(MACHINE_FP_REG)));
-        self.materialize_const_ptr(abi::C_ARG2, MachineConstId(const_idx as u32), metadata as usize as u64);
+        self.materialize_const_ptr(
+            abi::C_ARG2,
+            MachineConstId(const_idx as u32),
+            metadata as usize as u64,
+        );
         let call_scratch_idx = self.gp_scratch.alloc();
         let call_scratch = self.gp_scratch.reg(call_scratch_idx);
-        self.materialize_host_symbol(call_scratch, crate::arch::common::types::HostSymbol::RuntimeCallEntry);
+        self.materialize_host_symbol(
+            call_scratch,
+            crate::arch::common::types::HostSymbol::RuntimeCallEntry,
+        );
         self.emit_body_returning_blr(call_scratch)?;
         self.gp_scratch.free_index(call_scratch_idx);
 
@@ -1535,7 +1544,10 @@ impl<'a> super::backend::Arm64Backend<'a> {
         materialize_u64_into(&mut self.core.text, abi::C_ARG1, trap_code(kind));
         let call_scratch_idx = self.gp_scratch.alloc();
         let call_scratch = self.gp_scratch.reg(call_scratch_idx);
-        self.materialize_host_symbol(call_scratch, crate::arch::common::types::HostSymbol::RaiseTrap);
+        self.materialize_host_symbol(
+            call_scratch,
+            crate::arch::common::types::HostSymbol::RaiseTrap,
+        );
         self.core.text.emit_u32(enc::blr(call_scratch));
         self.gp_scratch.free_index(call_scratch_idx);
         if local_link_save {
@@ -1601,10 +1613,7 @@ mod tests {
             None
         }
 
-        fn const_ptr(
-            &self,
-            _id: crate::machine::machine_ir::MachineConstId,
-        ) -> Option<*const u8> {
+        fn const_ptr(&self, _id: crate::machine::machine_ir::MachineConstId) -> Option<*const u8> {
             None
         }
     }

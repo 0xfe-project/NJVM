@@ -1312,7 +1312,9 @@ fn visit_inst_source_regs(kind: &MachineInstKind, mut visit: impl FnMut(MachineR
         | MachineInstKind::NativeFrameAddr { .. }
         | MachineInstKind::NativeExternGlobalAddr { .. }
         | MachineInstKind::NativeLocalFuncAddr { .. } => {}
-        MachineInstKind::NativeMemcpy { dst_ptr, src_ptr, .. } => {
+        MachineInstKind::NativeMemcpy {
+            dst_ptr, src_ptr, ..
+        } => {
             visit_value_reg(dst_ptr, &mut visit);
             visit_value_reg(src_ptr, &mut visit);
         }

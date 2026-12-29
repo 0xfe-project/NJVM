@@ -214,7 +214,11 @@ impl TargetSpec {
                 memory0_is_shared,
             },
             pic: true,
-            symbol_prefix: if is_apple { SymbolPrefix::Underscore } else { SymbolPrefix::None },
+            symbol_prefix: if is_apple {
+                SymbolPrefix::Underscore
+            } else {
+                SymbolPrefix::None
+            },
             reserve_x18: is_apple || is_windows,
             variadic_on_stack: is_apple,
             use_guard_pages: false,
@@ -250,7 +254,9 @@ impl TargetSpec {
     #[inline]
     pub const fn memory0_is_shared(&self) -> Option<bool> {
         match self.exec_mode {
-            ExecMode::WasmSandbox { memory0_is_shared, .. } => Some(memory0_is_shared),
+            ExecMode::WasmSandbox {
+                memory0_is_shared, ..
+            } => Some(memory0_is_shared),
             ExecMode::Native64 => None,
         }
     }

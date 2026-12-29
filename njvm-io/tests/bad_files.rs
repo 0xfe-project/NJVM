@@ -8,7 +8,16 @@ use njvm_link::{Function, ModuleBuilder, Op, VerifyErrorKind};
 #[test]
 fn truncated_and_unaligned_bytes_are_decode_errors() {
     let bytes = write_module(&common::nested_loop());
-    for cut in [0, 1, 4, 19, 21, bytes.len() / 2, bytes.len() - 1, bytes.len() - 4] {
+    for cut in [
+        0,
+        1,
+        4,
+        19,
+        21,
+        bytes.len() / 2,
+        bytes.len() - 1,
+        bytes.len() - 4,
+    ] {
         match read_module(&bytes[..cut]) {
             Err(Error::Decode(_)) => {}
             other => panic!("cut at {cut}: expected Decode, got {other:?}"),

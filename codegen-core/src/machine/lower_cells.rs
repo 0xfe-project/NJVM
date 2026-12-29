@@ -2,13 +2,11 @@
 
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            MachineAddr, MachineBlockParam, MachineInst, MachineInstKind, MachineLoadExtension,
-            MachineMemWidth, MachineRegOwner, MachineStorageType, MachineValue,
-        },
-        middle::frame::FrameSlot,
-    
+    machine::machine_ir::{
+        MachineAddr, MachineBlockParam, MachineInst, MachineInstKind, MachineLoadExtension,
+        MachineMemWidth, MachineRegOwner, MachineStorageType, MachineValue,
+    },
+    middle::frame::FrameSlot,
 };
 
 use super::{

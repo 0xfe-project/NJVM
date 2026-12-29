@@ -9,6 +9,8 @@
 //! handler lives at `os/signal/x64_windows.rs` and is registered through
 //! `AddVectoredExceptionHandler`.
 
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use core::ptr;
 
 unsafe extern "system" {

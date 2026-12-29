@@ -32,7 +32,10 @@ fn host_target_and_layout() -> (TargetSpec, TargetLayout) {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        (TargetSpec::linux_arm64_native(), TargetLayout::linux_arm64())
+        (
+            TargetSpec::linux_arm64_native(),
+            TargetLayout::linux_arm64(),
+        )
     }
 }
 
@@ -333,7 +336,8 @@ fn jit_loader_covers_symbol_failure_relocation_error_permissions_and_release() {
 
     drop(loaded);
     assert_eq!(live_loaded_artifact_count(), before);
-    let maps_after = fs::read_to_string("/proc/self/maps").expect("read /proc/self/maps after drop");
+    let maps_after =
+        fs::read_to_string("/proc/self/maps").expect("read /proc/self/maps after drop");
     let still_mapped = |addr: usize| -> bool {
         maps_after.lines().any(|line| {
             let Some(range) = line.split_whitespace().next() else {
@@ -359,7 +363,23 @@ fn jit_loader_covers_symbol_failure_relocation_error_permissions_and_release() {
 #[test]
 fn wcc_four_benchmarks_run_on_both_njvm_jit_and_aot_with_matching_checksums() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let cc = root.join("njvm-cc");
+    let wcc_root = std::env::var_os("WCC_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.join("wcc/Makefile").exists())
+        .or_else(|| {
+            [root.join("../WCC"), root.clone()]
+                .into_iter()
+                .find(|p| p.join("wcc/Makefile").exists() || p.join("njvm-cc/Makefile").exists())
+        });
+    let Some(wcc_root) = wcc_root else {
+        eprintln!("skipping wcc_four_benchmarks: WCC_DIR / ../WCC not found");
+        return;
+    };
+    let cc = if wcc_root.join("wcc/Makefile").exists() {
+        wcc_root.join("wcc")
+    } else {
+        wcc_root.join("njvm-cc")
+    };
     assert!(Command::new("make")
         .current_dir(&cc)
         .arg("wcc")
@@ -367,12 +387,12 @@ fn wcc_four_benchmarks_run_on_both_njvm_jit_and_aot_with_matching_checksums() {
         .unwrap()
         .success());
     assert!(Command::new("cargo")
-        .current_dir(&root)
+        .current_dir(&wcc_root)
         .args(["build", "-p", "wcc-aot", "-q"])
         .status()
         .unwrap()
         .success());
-    fs::copy(root.join("target/debug/wcc-aot"), cc.join("wcc-aot")).unwrap();
+    fs::copy(wcc_root.join("target/debug/wcc-aot"), cc.join("wcc-aot")).unwrap();
 
     let dir = std::env::temp_dir().join(format!("njvm-stage8-benches-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

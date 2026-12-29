@@ -228,7 +228,10 @@ impl Printer {
             self.line(format_args!("extern_funcs:"));
             self.nested(|p| {
                 for (i, ef) in m.extern_funcs.iter().enumerate() {
-                    p.line(format_args!("extern_func {i} {:?}: sig {}", ef.name, ef.sig));
+                    p.line(format_args!(
+                        "extern_func {i} {:?}: sig {}",
+                        ef.name, ef.sig
+                    ));
                 }
             });
         }
@@ -438,7 +441,12 @@ impl Printer {
                 self.line(format_args!("memory.copy"));
                 self.exprs(&[dest, src, len]);
             }
-            Op::MemoryInit { data_idx, dest, src, len } => {
+            Op::MemoryInit {
+                data_idx,
+                dest,
+                src,
+                len,
+            } => {
                 self.line(format_args!("memory.init {data_idx}"));
                 self.exprs(&[dest, src, len]);
             }

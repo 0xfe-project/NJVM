@@ -1,10 +1,10 @@
 use crate::collections;
 
-use crate::value_type::{HeapType, RefType, ValueType};
 use crate::middle::tests::helpers::{
     block_for_semantic_index, host_config, op, plan_program, prepare_program, prim, target,
     typed_program,
 };
+use crate::value_type::{HeapType, RefType, ValueType};
 use crate::{
     middle::{cfg, frame::plan_frame_layout, joint_plan},
     sir::{primitive_op::PrimitiveOpKind, semantic_ir::SemanticOpKind},

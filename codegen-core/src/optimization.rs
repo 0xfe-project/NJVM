@@ -232,19 +232,37 @@ mod tests {
         assert!(OptimizationLevel::O1.planned_passes().constant_folding);
         assert!(OptimizationLevel::O2.planned_passes().licm);
         assert!(OptimizationLevel::O3.planned_passes().pgo);
-        assert!(OptimizationLevel::O1.pass_schedule().supports(Pass::ConstantFolding));
-        assert!(OptimizationLevel::O1.pass_schedule().supports(Pass::CopyPropagation));
-        assert!(OptimizationLevel::O1.pass_schedule().supports(Pass::LocalCse));
-        assert!(OptimizationLevel::O1.pass_schedule().supports(Pass::CfgSimplify));
-        assert!(OptimizationLevel::O1.pass_schedule().supports(Pass::JumpThreading));
+        assert!(OptimizationLevel::O1
+            .pass_schedule()
+            .supports(Pass::ConstantFolding));
+        assert!(OptimizationLevel::O1
+            .pass_schedule()
+            .supports(Pass::CopyPropagation));
+        assert!(OptimizationLevel::O1
+            .pass_schedule()
+            .supports(Pass::LocalCse));
+        assert!(OptimizationLevel::O1
+            .pass_schedule()
+            .supports(Pass::CfgSimplify));
+        assert!(OptimizationLevel::O1
+            .pass_schedule()
+            .supports(Pass::JumpThreading));
         assert!(!OptimizationLevel::O1.pass_schedule().supports(Pass::Licm));
         assert!(OptimizationLevel::O2.pass_schedule().supports(Pass::Licm));
-        assert!(OptimizationLevel::O2.pass_schedule().supports(Pass::Inlining));
+        assert!(OptimizationLevel::O2
+            .pass_schedule()
+            .supports(Pass::Inlining));
         // Unimplemented O3 roadmap passes are tracked in planned, not supports.
-        assert!(!OptimizationLevel::O3.pass_schedule().supports(Pass::AutoSimd));
+        assert!(!OptimizationLevel::O3
+            .pass_schedule()
+            .supports(Pass::AutoSimd));
         assert!(OptimizationLevel::O3.pass_schedule().plans(Pass::AutoSimd));
-        assert!(!OptimizationLevel::O3.pass_schedule().supports(Pass::LoopUnrolling));
-        assert!(OptimizationLevel::O3.pass_schedule().plans(Pass::LoopUnrolling));
+        assert!(!OptimizationLevel::O3
+            .pass_schedule()
+            .supports(Pass::LoopUnrolling));
+        assert!(OptimizationLevel::O3
+            .pass_schedule()
+            .plans(Pass::LoopUnrolling));
         assert!(!OptimizationLevel::O0
             .pass_schedule()
             .supports(Pass::AutoSimd));

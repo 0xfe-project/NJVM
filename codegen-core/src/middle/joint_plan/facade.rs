@@ -5,17 +5,15 @@
 //! policy-focused helper modules.
 
 use crate::{
+    backend::BackendConfig,
     collections,
     error::WasmError,
-    
-        backend::BackendConfig,
-        middle::{
-            cell::CellId,
-            cfg::{CfgBlockId, SemanticCfg},
-            frame::FrameLayoutPlan,
-        },
-        sir::semantic_ir::SemanticProgram,
-    
+    middle::{
+        cell::CellId,
+        cfg::{CfgBlockId, SemanticCfg},
+        frame::FrameLayoutPlan,
+    },
+    sir::semantic_ir::SemanticProgram,
 };
 
 use super::{

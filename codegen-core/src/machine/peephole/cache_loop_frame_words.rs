@@ -210,8 +210,8 @@ fn try_cache_word(
         return;
     }
 
-    let gp_end = crate::backend::BackendConfig::FIXED
-        + u16::from(config.allocatable_gp_dynamic_budget());
+    let gp_end =
+        crate::backend::BackendConfig::FIXED + u16::from(config.allocatable_gp_dynamic_budget());
     let Some(carry) = (crate::backend::BackendConfig::FIXED..gp_end)
         .map(MachineReg)
         .find(|&reg| {

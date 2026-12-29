@@ -30,7 +30,6 @@
 //!    before it is read (checked below for both ABIs), and call through RAX.
 //! 5. Restore in reverse order.
 
-
 use crate::{
     collections,
     error::WasmError,
@@ -51,7 +50,6 @@ use super::{
     preserved::{movaps_load_rsp, movaps_store_rsp},
     reg::X86Reg,
 };
-
 
 /// Staging registers: destination offset, source offset or fill byte,
 /// length. RAX and RDX are backend-owned scratch registers; RCX is an

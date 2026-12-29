@@ -4,6 +4,7 @@
 //! - P1 #3: Multi-section static data (`.rodata`, `.data`, `.bss`) + multi-symbol bindings
 //! - P1 #4: Non-GOT local static section addressing tested under `cc -pie`, `cc -no-pie`, `ld.lld`, `mold`, and `jit-core`
 
+#![allow(clippy::approx_constant)]
 #![cfg(all(
     feature = "jit",
     target_os = "linux",
@@ -143,7 +144,11 @@ fn p0_func_addr_jit_and_elf_callback() {
         let entry: extern "C" fn(i64, i64) -> i64 =
             unsafe { loaded.fn_ptr("tachyon_caller").expect("tachyon_caller") };
         // (10 * 3 + 7) + 100 = 137
-        assert_eq!(entry(10, 7), 137, "JIT FuncAddr callback failed at {level:?}");
+        assert_eq!(
+            entry(10, 7),
+            137,
+            "JIT FuncAddr callback failed at {level:?}"
+        );
 
         // 2. ELF AOT link & run with C host
         let obj = emit_artifact_object(&artifact).expect("emit ELF object");
@@ -192,7 +197,10 @@ int main(void) {
 
     // Also verify AArch64 (Linux + Darwin) object emission with ADRP+ADD relocs
     for (target, layout) in [
-        (TargetSpec::linux_arm64_native(), TargetLayout::linux_arm64()),
+        (
+            TargetSpec::linux_arm64_native(),
+            TargetLayout::linux_arm64(),
+        ),
         (TargetSpec::darwin_arm64_aot(), TargetLayout::darwin_arm64()),
     ] {
         let m_arm = build_func_addr_module(layout);
@@ -312,26 +320,34 @@ fn p0_bitcast_nan_boxing_roundtrip_and_zero_stack() {
         let resolver = FnResolver(|_: &ExternSymbol| None);
         let loaded = LoadedArtifact::load(&artifact, &resolver).expect("JIT load bitcast");
 
-        let f64_to_u64: extern "C" fn(f64) -> u64 =
-            unsafe { loaded.fn_ptr("f64_to_u64").unwrap() };
-        let u64_rt: extern "C" fn(u64) -> u64 =
-            unsafe { loaded.fn_ptr("u64_roundtrip").unwrap() };
-        let f32_rt: extern "C" fn(u32) -> u32 =
-            unsafe { loaded.fn_ptr("f32_roundtrip").unwrap() };
+        let f64_to_u64: extern "C" fn(f64) -> u64 = unsafe { loaded.fn_ptr("f64_to_u64").unwrap() };
+        let u64_rt: extern "C" fn(u64) -> u64 = unsafe { loaded.fn_ptr("u64_roundtrip").unwrap() };
+        let f32_rt: extern "C" fn(u32) -> u32 = unsafe { loaded.fn_ptr("f32_roundtrip").unwrap() };
 
         // Test -0.0, canonical NaN, and Tachyon NaN-boxed payloads
         assert_eq!(f64_to_u64(-0.0_f64), 0x8000_0000_0000_0000_u64);
-        assert_eq!(f64_to_u64(3.141592653589793_f64), 3.141592653589793_f64.to_bits());
+        assert_eq!(
+            f64_to_u64(3.141592653589793_f64),
+            3.141592653589793_f64.to_bits()
+        );
         for bits in [
             0x7FF8_0000_0000_0000_u64, // canonical quiet NaN
             0x8000_0000_0000_0000_u64, // -0.0
             0xFFFB_0000_0000_0001_u64, // NaN-boxed payload
             0xFFFE_DEAD_BEEF_CAFE_u64, // tagged pointer payload
         ] {
-            assert_eq!(u64_rt(bits), bits, "f64 bitcast lost bits for {bits:#x} at {level:?}");
+            assert_eq!(
+                u64_rt(bits),
+                bits,
+                "f64 bitcast lost bits for {bits:#x} at {level:?}"
+            );
         }
         for bits in [0x8000_0000_u32, 0x7FC0_0000_u32, 0x7FC1_2345_u32] {
-            assert_eq!(f32_rt(bits), bits, "f32 bitcast lost bits for {bits:#x} at {level:?}");
+            assert_eq!(
+                f32_rt(bits),
+                bits,
+                "f32 bitcast lost bits for {bits:#x} at {level:?}"
+            );
         }
     }
 
@@ -506,18 +522,23 @@ fn p1_multi_section_static_data_and_non_got_relocations() {
         StaticDataInput::bss(".bss", 8, 64, Some("__tachyon_bss_ic".into())),
     ];
 
-    let artifact = njvm::compile_artifact_with_sections(
-        host_target(),
-        &m,
-        OptimizationLevel::O2,
-        sections,
-    )
-    .expect("compile multi-section artifact");
+    let artifact =
+        njvm::compile_artifact_with_sections(host_target(), &m, OptimizationLevel::O2, sections)
+            .expect("compile multi-section artifact");
 
     // Verify all 3 static section kinds are present and NO GOT relocs remain
-    assert!(artifact.sections().iter().any(|s| s.kind == SectionKind::Rodata));
-    assert!(artifact.sections().iter().any(|s| s.kind == SectionKind::Data));
-    assert!(artifact.sections().iter().any(|s| s.kind == SectionKind::Bss));
+    assert!(artifact
+        .sections()
+        .iter()
+        .any(|s| s.kind == SectionKind::Rodata));
+    assert!(artifact
+        .sections()
+        .iter()
+        .any(|s| s.kind == SectionKind::Data));
+    assert!(artifact
+        .sections()
+        .iter()
+        .any(|s| s.kind == SectionKind::Bss));
     assert!(
         artifact.extern_symbols().is_empty(),
         "all static globals should be bound locally"
@@ -525,7 +546,9 @@ fn p1_multi_section_static_data_and_non_got_relocations() {
     assert!(
         !artifact.relocations().iter().any(|r| matches!(
             r.kind,
-            RelocKind::X64GotPcRel32 | RelocKind::Arm64GotAdrpPage21 | RelocKind::Arm64GotLdPageOff12
+            RelocKind::X64GotPcRel32
+                | RelocKind::Arm64GotAdrpPage21
+                | RelocKind::Arm64GotLdPageOff12
         )),
         "local static sections must not emit GOT relocations: {:?}",
         artifact.relocations()
@@ -562,13 +585,16 @@ int main(void) {
     )
     .unwrap();
 
-    let mut modes: Vec<(&str, Vec<&str>)> = vec![
-        ("pie", vec!["-pie", "-fPIE"]),
-        ("no-pie", vec!["-no-pie"]),
-    ];
+    let mut modes: Vec<(&str, Vec<&str>)> =
+        vec![("pie", vec!["-pie", "-fPIE"]), ("no-pie", vec!["-no-pie"])];
     for (name, flag) in [("lld", "-fuse-ld=lld"), ("mold", "-fuse-ld=mold")] {
         if Command::new("sh")
-            .args(["-c", &format!("command -v ld.{name} >/dev/null 2>&1 || command -v {name} >/dev/null 2>&1")])
+            .args([
+                "-c",
+                &format!(
+                    "command -v ld.{name} >/dev/null 2>&1 || command -v {name} >/dev/null 2>&1"
+                ),
+            ])
             .status()
             .is_ok_and(|s| s.success())
         {

@@ -845,7 +845,9 @@ impl MachineProgram {
                 self.validate_reg(*dst, config)?;
                 self.validate_reg_storage_type(*dst, MachineStorageType::GpWord, config)?;
             }
-            MachineInstKind::NativeMemcpy { dst_ptr, src_ptr, .. } => {
+            MachineInstKind::NativeMemcpy {
+                dst_ptr, src_ptr, ..
+            } => {
                 self.validate_value(*dst_ptr, config)?;
                 self.validate_value(*src_ptr, config)?;
             }

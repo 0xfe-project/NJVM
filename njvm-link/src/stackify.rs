@@ -680,5 +680,3 @@ pub fn stackify(body: &[Op]) -> Result<Vec<Node>, StackifyError> {
     let mut ctx: Vec<Ctx> = Vec::new();
     emit.do_tree(0, &mut ctx)
 }
-
-

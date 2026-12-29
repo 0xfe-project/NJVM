@@ -394,7 +394,10 @@ mod tests {
                 MachineInst {
                     kind: MachineInstKind::Store {
                         ty: MachineStorageType::GpWord,
-                        addr: MachineAddr { base: ptr, offset: 0 },
+                        addr: MachineAddr {
+                            base: ptr,
+                            offset: 0
+                        },
                         width: MachineMemWidth::U32,
                         src: MachineValue::Reg(val),
                     },
@@ -423,7 +426,10 @@ mod tests {
                         owner: MachineRegOwner::LinearValue,
                         ty: MachineStorageType::GpWord,
                         dst,
-                        addr: MachineAddr { base: ptr, offset: 0 },
+                        addr: MachineAddr {
+                            base: ptr,
+                            offset: 0
+                        },
                         width: MachineMemWidth::U32,
                         extension: MachineLoadExtension::None,
                     },
@@ -445,7 +451,10 @@ mod tests {
                 MachineInst {
                     kind: MachineInstKind::Store {
                         ty: MachineStorageType::GpWord,
-                        addr: MachineAddr { base: ptr, offset: 0 },
+                        addr: MachineAddr {
+                            base: ptr,
+                            offset: 0
+                        },
                         width: MachineMemWidth::U32,
                         src: MachineValue::Reg(val),
                     },
@@ -462,7 +471,10 @@ mod tests {
                         owner: MachineRegOwner::LinearValue,
                         ty: MachineStorageType::GpWord,
                         dst,
-                        addr: MachineAddr { base: ptr, offset: 0 },
+                        addr: MachineAddr {
+                            base: ptr,
+                            offset: 0
+                        },
                         width: MachineMemWidth::U32,
                         extension: MachineLoadExtension::None,
                     },
@@ -489,7 +501,10 @@ mod tests {
                 MachineInst {
                     kind: MachineInstKind::Store {
                         ty: MachineStorageType::GpWord,
-                        addr: MachineAddr { base: MACHINE_FP_REG, offset: 0 },
+                        addr: MachineAddr {
+                            base: MACHINE_FP_REG,
+                            offset: 0
+                        },
                         width: MachineMemWidth::U32,
                         src: MachineValue::Imm64(1),
                     },
@@ -497,7 +512,10 @@ mod tests {
                 MachineInst {
                     kind: MachineInstKind::Store {
                         ty: MachineStorageType::GpWord,
-                        addr: MachineAddr { base: ptr, offset: 0 },
+                        addr: MachineAddr {
+                            base: ptr,
+                            offset: 0
+                        },
                         width: MachineMemWidth::U32,
                         src: MachineValue::Imm64(2),
                     },
@@ -507,7 +525,10 @@ mod tests {
                         owner: MachineRegOwner::LinearValue,
                         ty: MachineStorageType::GpWord,
                         dst,
-                        addr: MachineAddr { base: MACHINE_FP_REG, offset: 0 },
+                        addr: MachineAddr {
+                            base: MACHINE_FP_REG,
+                            offset: 0
+                        },
                         width: MachineMemWidth::U32,
                         extension: MachineLoadExtension::None,
                     },

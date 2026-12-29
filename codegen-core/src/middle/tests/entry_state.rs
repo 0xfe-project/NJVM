@@ -1,6 +1,6 @@
 use crate::collections;
-use crate::value_type::ValueType;
 use crate::middle::cell::CellId;
+use crate::value_type::ValueType;
 
 use crate::sir::{primitive_op::PrimitiveOpKind, semantic_ir::SemanticOpKind};
 

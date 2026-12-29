@@ -201,7 +201,12 @@ fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
 
     // imports
     out.push(module.imports.len() as u32);
-    for Import { module: m, name, kind } in &module.imports {
+    for Import {
+        module: m,
+        name,
+        kind,
+    } in &module.imports
+    {
         out.push(strtab.intern(m));
         out.push(strtab.intern(name));
         match kind {
@@ -294,7 +299,12 @@ fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
 
     // abi_structs
     out.push(module.abi_structs.len() as u32);
-    for AbiStructLayout { size, align, fields } in &module.abi_structs {
+    for AbiStructLayout {
+        size,
+        align,
+        fields,
+    } in &module.abi_structs
+    {
         out.push(*size);
         out.push(*align);
         out.push(fields.len() as u32);
@@ -306,7 +316,12 @@ fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
 
     // call_c_sigs
     out.push(module.call_c_sigs.len() as u32);
-    for CallCSig { params, ret, fixed_args } in &module.call_c_sigs {
+    for CallCSig {
+        params,
+        ret,
+        fixed_args,
+    } in &module.call_c_sigs
+    {
         out.push(params.len() as u32);
         for &p in params {
             push_abi_type(&mut out, p);
@@ -324,7 +339,14 @@ fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
 
     // extern_globals
     out.push(module.extern_globals.len() as u32);
-    for ExternGlobal { name, ty, mutable, size, align } in &module.extern_globals {
+    for ExternGlobal {
+        name,
+        ty,
+        mutable,
+        size,
+        align,
+    } in &module.extern_globals
+    {
         out.push(strtab.intern(name));
         out.push(encode_type(*ty));
         out.push(*mutable as u32);
@@ -351,7 +373,13 @@ fn encode_data_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
 
     // data_label_fixups
     out.push(module.data_label_fixups.len() as u32);
-    for DataLabelFixup { segment, offset, function, label } in &module.data_label_fixups {
+    for DataLabelFixup {
+        segment,
+        offset,
+        function,
+        label,
+    } in &module.data_label_fixups
+    {
         out.push(*segment);
         out.push(*offset);
         out.push(*function);
@@ -360,7 +388,12 @@ fn encode_data_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
 
     // data_relocs
     out.push(module.data_relocs.len() as u32);
-    for DataReloc { offset, target, addend } in &module.data_relocs {
+    for DataReloc {
+        offset,
+        target,
+        addend,
+    } in &module.data_relocs
+    {
         push_u64(&mut out, *offset);
         match target {
             DataRelocTarget::DataOffset(off) => {
@@ -473,7 +506,11 @@ impl FuncExprStream {
                 p.push(v);
                 EXPR_BITCAST
             }
-            Expr::Select { cond, then_val, else_val } => {
+            Expr::Select {
+                cond,
+                then_val,
+                else_val,
+            } => {
                 let c = self.emit_expr(cond);
                 let t = self.emit_expr(then_val);
                 let e = self.emit_expr(else_val);
@@ -482,7 +519,12 @@ impl FuncExprStream {
                 p.push(e);
                 EXPR_SELECT
             }
-            Expr::Load { ty, ptr, offset, align } => {
+            Expr::Load {
+                ty,
+                ptr,
+                offset,
+                align,
+            } => {
                 let ptr_id = self.emit_expr(ptr);
                 p.push(encode_mem_type(*ty));
                 p.push(ptr_id);
@@ -517,7 +559,12 @@ impl FuncExprStream {
                 p.extend_from_slice(&ids);
                 EXPR_CALL
             }
-            Expr::CallIndirect { type_idx, table_idx, callee, args } => {
+            Expr::CallIndirect {
+                type_idx,
+                table_idx,
+                callee,
+                args,
+            } => {
                 let c = self.emit_expr(callee);
                 let ids: Vec<u32> = args.iter().map(|a| self.emit_expr(a)).collect();
                 p.push(*type_idx);
@@ -539,7 +586,11 @@ impl FuncExprStream {
                 p.push(*idx);
                 EXPR_FUNC_ADDR
             }
-            Expr::CallC { func_idx, sig_override, args } => {
+            Expr::CallC {
+                func_idx,
+                sig_override,
+                args,
+            } => {
                 let ids: Vec<u32> = args.iter().map(|a| self.emit_expr(a)).collect();
                 p.push(*func_idx);
                 push_opt_u32(&mut p, *sig_override);
@@ -547,7 +598,11 @@ impl FuncExprStream {
                 p.extend_from_slice(&ids);
                 EXPR_CALL_C
             }
-            Expr::CallCIndirect { sig_idx, callee, args } => {
+            Expr::CallCIndirect {
+                sig_idx,
+                callee,
+                args,
+            } => {
                 let c = self.emit_expr(callee);
                 let ids: Vec<u32> = args.iter().map(|a| self.emit_expr(a)).collect();
                 p.push(*sig_idx);
@@ -594,7 +649,12 @@ impl FuncExprStream {
                 p.push(v);
                 EXPR_SIMD_SPLAT
             }
-            Expr::SimdExtractLane { shape, signed, lane, vec } => {
+            Expr::SimdExtractLane {
+                shape,
+                signed,
+                lane,
+                vec,
+            } => {
                 let v = self.emit_expr(vec);
                 let packed = encode_simd_lane_shape(*shape)
                     | ((*signed as u32) << 8)
@@ -603,7 +663,12 @@ impl FuncExprStream {
                 p.push(v);
                 EXPR_SIMD_EXTRACT_LANE
             }
-            Expr::SimdReplaceLane { shape, lane, vec, val } => {
+            Expr::SimdReplaceLane {
+                shape,
+                lane,
+                vec,
+                val,
+            } => {
                 let iv = self.emit_expr(vec);
                 let ival = self.emit_expr(val);
                 let packed = encode_simd_lane_shape(*shape) | ((*lane as u32) << 16);
@@ -622,7 +687,12 @@ impl FuncExprStream {
                 p.push(r);
                 EXPR_SIMD_SHUFFLE
             }
-            Expr::SimdLoadExt { kind, ptr, offset, align } => {
+            Expr::SimdLoadExt {
+                kind,
+                ptr,
+                offset,
+                align,
+            } => {
                 let ptr_id = self.emit_expr(ptr);
                 p.push(encode_simd_load_kind(*kind));
                 p.push(ptr_id);
@@ -630,7 +700,14 @@ impl FuncExprStream {
                 p.push(*align);
                 EXPR_SIMD_LOAD_EXT
             }
-            Expr::SimdLoadLane { width_bits, lane, ptr, vec, offset, align } => {
+            Expr::SimdLoadLane {
+                width_bits,
+                lane,
+                ptr,
+                vec,
+                offset,
+                align,
+            } => {
                 let ptr_id = self.emit_expr(ptr);
                 let vec_id = self.emit_expr(vec);
                 let packed = (*width_bits as u32) | ((*lane as u32) << 8);
@@ -677,7 +754,11 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             p.push(*target);
             OP_JMP_IF
         }
-        Op::BrTable { index, targets, default } => {
+        Op::BrTable {
+            index,
+            targets,
+            default,
+        } => {
             p.push(exprs.emit_expr(index));
             p.push(*default);
             p.push(targets.len() as u32);
@@ -688,7 +769,13 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             p.push(exprs.emit_expr(target));
             OP_GOTO_INDIRECT
         }
-        Op::Store { ty, ptr, val, offset, align } => {
+        Op::Store {
+            ty,
+            ptr,
+            val,
+            offset,
+            align,
+        } => {
             p.push(encode_mem_type(*ty));
             p.push(exprs.emit_expr(ptr));
             p.push(exprs.emit_expr(val));
@@ -696,7 +783,14 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             p.push(*align);
             OP_STORE
         }
-        Op::SimdStoreLane { width_bits, lane, ptr, vec, offset, align } => {
+        Op::SimdStoreLane {
+            width_bits,
+            lane,
+            ptr,
+            vec,
+            offset,
+            align,
+        } => {
             p.push((*width_bits as u32) | ((*lane as u32) << 8));
             p.push(exprs.emit_expr(ptr));
             p.push(exprs.emit_expr(vec));
@@ -716,7 +810,11 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             emit_ops(body, exprs, out);
             return;
         }
-        Op::If { cond, then_body, else_body } => {
+        Op::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
             p.push(exprs.emit_expr(cond));
             p.push(then_body.len() as u32);
             p.push(else_body.len() as u32);
@@ -725,7 +823,11 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             emit_ops(else_body, exprs, out);
             return;
         }
-        Op::Switch { scrutinee, cases, default } => {
+        Op::Switch {
+            scrutinee,
+            cases,
+            default,
+        } => {
             p.push(exprs.emit_expr(scrutinee));
             p.push(cases.len() as u32);
             for (cv, body) in cases {
@@ -756,7 +858,12 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
         Op::TryTable { body, catches } => {
             p.push(body.len() as u32);
             p.push(catches.len() as u32);
-            for Catch { tag, bind, body: cbody } in catches {
+            for Catch {
+                tag,
+                bind,
+                body: cbody,
+            } in catches
+            {
                 push_opt_u32(&mut p, *tag);
                 p.push(bind.len() as u32);
                 p.extend_from_slice(bind);
@@ -791,7 +898,12 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             }
             OP_CALL
         }
-        Op::CallIndirect { type_idx, table_idx, callee, args } => {
+        Op::CallIndirect {
+            type_idx,
+            table_idx,
+            callee,
+            args,
+        } => {
             p.push(*type_idx);
             p.push(*table_idx);
             p.push(exprs.emit_expr(callee));
@@ -801,7 +913,13 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             }
             OP_CALL_INDIRECT
         }
-        Op::CallC { func_idx, sig_override, args, sret_dst, ret_local } => {
+        Op::CallC {
+            func_idx,
+            sig_override,
+            args,
+            sret_dst,
+            ret_local,
+        } => {
             p.push(*func_idx);
             push_opt_u32(&mut p, *sig_override);
             let sret_id = sret_dst.as_ref().map(|e| exprs.emit_expr(e));
@@ -813,7 +931,13 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             }
             OP_CALL_C
         }
-        Op::CallCIndirect { sig_idx, callee, args, sret_dst, ret_local } => {
+        Op::CallCIndirect {
+            sig_idx,
+            callee,
+            args,
+            sret_dst,
+            ret_local,
+        } => {
             p.push(*sig_idx);
             p.push(exprs.emit_expr(callee));
             let sret_id = sret_dst.as_ref().map(|e| exprs.emit_expr(e));
@@ -869,7 +993,12 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             p.push(exprs.emit_expr(len));
             OP_MEMORY_FILL
         }
-        Op::MemoryInit { data_idx, dest, src, len } => {
+        Op::MemoryInit {
+            data_idx,
+            dest,
+            src,
+            len,
+        } => {
             p.push(*data_idx);
             p.push(exprs.emit_expr(dest));
             p.push(exprs.emit_expr(src));
@@ -885,7 +1014,15 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             p.push(exprs.emit_expr(delta));
             OP_MEMORY_GROW
         }
-        Op::Atomic { op, width, offset, ptr, val, replacement, dest } => {
+        Op::Atomic {
+            op,
+            width,
+            offset,
+            ptr,
+            val,
+            replacement,
+            dest,
+        } => {
             p.push(encode_atomic_op(*op));
             p.push(*width as u32);
             p.push(*offset);
@@ -917,7 +1054,11 @@ fn encode_function(func: &Function) -> Vec<u32> {
     emit_ops(&func.body, &mut exprs, &mut ops_words);
 
     let mut out = Vec::with_capacity(
-        4 + func.params.len() + func.results.len() + func.locals.len() + exprs.words.len() + ops_words.len(),
+        4 + func.params.len()
+            + func.results.len()
+            + func.locals.len()
+            + exprs.words.len()
+            + ops_words.len(),
     );
     out.push(func.params.len() as u32);
     for &t in &func.params {

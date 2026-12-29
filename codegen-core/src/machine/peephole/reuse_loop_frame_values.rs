@@ -240,13 +240,7 @@ fn loop_preserves_frame_value(
         let block = &blocks[index];
         block.ops.iter().all(|inst| match inst.kind {
             MachineInstKind::Store { addr, width, .. } => {
-                !store_may_alias_with_frame(
-                    load.addr,
-                    load.width,
-                    addr,
-                    width,
-                    frame_address_taken,
-                )
+                !store_may_alias_with_frame(load.addr, load.width, addr, width, frame_address_taken)
             }
             MachineInstKind::CallRuntime(_)
             | MachineInstKind::NativeCallC { .. }
@@ -356,11 +350,10 @@ mod tests {
         let carried = MachineReg(5);
         let mut blocks = reusable_frame_loop();
 
-        let loop_graph =
-            crate::machine::peephole::hoist_loop_address_bases::analyze_loop_graph(
-                &blocks,
-                MachineBlockId(0),
-            );
+        let loop_graph = crate::machine::peephole::hoist_loop_address_bases::analyze_loop_graph(
+            &blocks,
+            MachineBlockId(0),
+        );
         reuse_loop_frame_values(&mut blocks, &loop_graph, MachineBlockId(0));
 
         assert_eq!(
@@ -401,9 +394,7 @@ mod tests {
         let before = blocks.clone();
         let entry = MachineBlockId(1);
         let loop_graph =
-            crate::machine::peephole::hoist_loop_address_bases::analyze_loop_graph(
-                &blocks, entry,
-            );
+            crate::machine::peephole::hoist_loop_address_bases::analyze_loop_graph(&blocks, entry);
 
         reuse_loop_frame_values(&mut blocks, &loop_graph, entry);
 
@@ -423,9 +414,7 @@ mod tests {
         blocks[3].terminator = MachineTerminator::Jump(edge(0, &[source, cond]));
         let before = blocks.clone();
         let loop_graph =
-            crate::machine::peephole::hoist_loop_address_bases::analyze_loop_graph(
-                &blocks, entry,
-            );
+            crate::machine::peephole::hoist_loop_address_bases::analyze_loop_graph(&blocks, entry);
 
         reuse_loop_frame_values(&mut blocks, &loop_graph, entry);
 

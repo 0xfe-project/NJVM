@@ -609,9 +609,7 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Unary { val, .. }
         | Expr::Convert { val, .. }
         | Expr::Bitcast { val, .. }
-        | Expr::LocalTee { val, .. } => {
-            walk_expr(val, f)
-        }
+        | Expr::LocalTee { val, .. } => walk_expr(val, f),
         Expr::Select {
             cond,
             then_val,
@@ -695,9 +693,7 @@ impl Expr {
             Expr::Unary { val, .. }
             | Expr::Convert { val, .. }
             | Expr::Bitcast { val, .. }
-            | Expr::LocalTee { val, .. } => {
-                f(val)
-            }
+            | Expr::LocalTee { val, .. } => f(val),
             Expr::Select {
                 cond,
                 then_val,

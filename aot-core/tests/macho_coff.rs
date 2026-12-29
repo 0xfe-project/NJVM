@@ -279,7 +279,11 @@ fn macho_x86_64_and_arm64_valid() {
     let ios = make_sample_arm64(TargetSpec::ios_arm64_aot(), false);
     let ios_bytes = emit_object(&ios).expect("emit ios arm64 Mach-O");
     assert_eq!(&ios_bytes[..4], &0xFEED_FACFu32.to_le_bytes());
-    verify_with_llvm_readobj(&ios_bytes, "macho-ios-arm64", &["Mach-O arm64", "_arm_entry"]);
+    verify_with_llvm_readobj(
+        &ios_bytes,
+        "macho-ios-arm64",
+        &["Mach-O arm64", "_arm_entry"],
+    );
 }
 
 #[test]

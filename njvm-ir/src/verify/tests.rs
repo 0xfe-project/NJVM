@@ -970,7 +970,9 @@ fn err_v2_invalid_target_layout() {
         endian: Endian::Little,
     };
     assert!(matches!(
-        verify_module(&module_with_layout(bad_wasm, vec![])).unwrap_err().kind,
+        verify_module(&module_with_layout(bad_wasm, vec![]))
+            .unwrap_err()
+            .kind,
         VerifyErrorKind::InvalidTargetLayout { .. }
     ));
 
@@ -982,7 +984,9 @@ fn err_v2_invalid_target_layout() {
         endian: Endian::Little,
     };
     assert!(matches!(
-        verify_module(&module_with_layout(bad_native, vec![])).unwrap_err().kind,
+        verify_module(&module_with_layout(bad_native, vec![]))
+            .unwrap_err()
+            .kind,
         VerifyErrorKind::InvalidTargetLayout { .. }
     ));
 
@@ -1019,12 +1023,17 @@ fn ok_and_err_v2_ptr_32_vs_64() {
         vec![],
         vec![Type::Ptr],
         vec![],
-        vec![Op::Return { vals: vec![ptr64(0)] }],
+        vec![Op::Return {
+            vals: vec![ptr64(0)],
+        }],
     );
     assert_eq!(
-        verify_module(&module_with_layout(TargetLayout::wasm32(), vec![bad_wasm_ptr]))
-            .unwrap_err()
-            .kind,
+        verify_module(&module_with_layout(
+            TargetLayout::wasm32(),
+            vec![bad_wasm_ptr]
+        ))
+        .unwrap_err()
+        .kind,
         VerifyErrorKind::ConstMismatch {
             ty: Type::Ptr,
             val: ConstVal::I64(0),
@@ -1059,7 +1068,9 @@ fn ok_and_err_v2_ptr_32_vs_64() {
         vec![],
         vec![Type::Ptr],
         vec![],
-        vec![Op::Return { vals: vec![ptr32(0)] }],
+        vec![Op::Return {
+            vals: vec![ptr32(0)],
+        }],
     );
     assert_eq!(
         verify_module(&module_with_layout(
@@ -1180,7 +1191,9 @@ fn ok_v2_simd128_ops() {
                 offset: 0,
                 align: 8,
             },
-            Op::Return { vals: vec![extracted] },
+            Op::Return {
+                vals: vec![extracted],
+            },
         ],
     );
     verify_module(&module_with_layout(TargetLayout::linux_x86_64(), vec![f])).unwrap();

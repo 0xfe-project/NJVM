@@ -2,15 +2,13 @@
 
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            MachineCompareKind, MachineConvertOp, MachineFloatBinaryOp, MachineFloatUnaryOp,
-            MachineFloatWidth, MachineInst, MachineInstKind, MachineIntBinaryOp, MachineIntUnaryOp,
-            MachineIntWidth, MachineRegOwner, MachineSign, MachineValue,
-        },
-        middle::ssa_ir::ir::{DecodedOperand, SsaOperand, SsaValue},
-        sir::primitive_op::PrimitiveOpKind,
-    
+    machine::machine_ir::{
+        MachineCompareKind, MachineConvertOp, MachineFloatBinaryOp, MachineFloatUnaryOp,
+        MachineFloatWidth, MachineInst, MachineInstKind, MachineIntBinaryOp, MachineIntUnaryOp,
+        MachineIntWidth, MachineRegOwner, MachineSign, MachineValue,
+    },
+    middle::ssa_ir::ir::{DecodedOperand, SsaOperand, SsaValue},
+    sir::primitive_op::PrimitiveOpKind,
 };
 
 use super::{

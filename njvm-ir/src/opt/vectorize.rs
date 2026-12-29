@@ -196,7 +196,14 @@ fn parse_exit_cond(cond: &Expr) -> Option<(u32, UpperBound)> {
             lhs,
             rhs,
             ty: Type::I32,
-        } if matches!(**rhs, Expr::Const { ty: Type::I32, val: ConstVal::I32(0) }) => {
+        } if matches!(
+            **rhs,
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(0)
+            }
+        ) =>
+        {
             return parse_continue_cond(lhs);
         }
         Expr::Binary {
@@ -246,7 +253,14 @@ fn parse_continue_cond(cond: &Expr) -> Option<(u32, UpperBound)> {
             lhs,
             rhs,
             ty: Type::I32,
-        } if matches!(**rhs, Expr::Const { ty: Type::I32, val: ConstVal::I32(0) }) => {
+        } if matches!(
+            **rhs,
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(0)
+            }
+        ) =>
+        {
             parse_continue_cond(lhs)
         }
         Expr::Binary {
@@ -829,8 +843,9 @@ impl<'a> VecBuildCtx<'a> {
             } => {
                 *ty == self.spec.mem_ty
                     && *offset == 0
-                    && match_contiguous_addr(ptr, self.iv, self.spec.elem_bytes)
-                        .is_some_and(|b| !self.written_in_loop.contains(&b) && local_type(f, b) == Some(Type::Ptr))
+                    && match_contiguous_addr(ptr, self.iv, self.spec.elem_bytes).is_some_and(|b| {
+                        !self.written_in_loop.contains(&b) && local_type(f, b) == Some(Type::Ptr)
+                    })
             }
             Expr::Binary { op, lhs, rhs, ty } => {
                 *ty == self.spec.scalar_ty

@@ -1,17 +1,17 @@
 //! NJVM v2 Wasm32 backend tests: CallC lowering, SIMD128 encoding, and Wasm32 target guards.
 
-use alloc::boxed::Box;
 use crate::call_c::CallCLowerError;
 use crate::collections::vec;
 use crate::encode::{encode, EncodeError};
 use crate::erase::EraseErrorKind;
 use crate::{
     emit, verify_wasm32_module, AbiField, AbiStructId, AbiStructLayout, AbiType, CallCSig,
-    ConstVal, ElementSegment, Expr, ExternFunc, FunctionBuilder, FunctionType,
-    Global, GlobalType, InitExpr, MemType, MemoryType, Module, ModuleBuilder, Op, SegmentMode,
-    SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp,
-    TableType, TargetKind, TargetLayout, Type, VerifyErrorKind,
+    ConstVal, ElementSegment, Expr, ExternFunc, FunctionBuilder, FunctionType, Global, GlobalType,
+    InitExpr, MemType, MemoryType, Module, ModuleBuilder, Op, SegmentMode, SimdBinaryOp,
+    SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TableType, TargetKind,
+    TargetLayout, Type, VerifyErrorKind,
 };
+use alloc::boxed::Box;
 use wasmparser::{Parser, Payload, Validator};
 
 fn validate_wasm(bytes: &[u8]) {
@@ -19,7 +19,9 @@ fn validate_wasm(bytes: &[u8]) {
     v.validate_all(bytes).expect("wasmparser validation failed");
 }
 
-fn collect_func_imports(bytes: &[u8]) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)> {
+fn collect_func_imports(
+    bytes: &[u8],
+) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)> {
     let mut out = alloc::vec::Vec::new();
     for payload in Parser::new(0).parse_all(bytes) {
         if let Payload::ImportSection(reader) = payload.expect("parse") {
@@ -195,7 +197,11 @@ fn call_c_reuses_existing_env_import() {
 #[test]
 fn call_c_struct_sret_and_byval() {
     let mut mb = ModuleBuilder::new();
-    mb.add_memory(MemoryType { min: 1, max: None, shared: false });
+    mb.add_memory(MemoryType {
+        min: 1,
+        max: None,
+        shared: false,
+    });
     let mut fb = FunctionBuilder::new(vec![Type::Ptr, Type::Ptr], vec![], vec![]);
     let l0 = fb.next_label();
     fb.label(l0, vec![]);
@@ -216,8 +222,14 @@ fn call_c_struct_sret_and_byval() {
         size: 16,
         align: 8,
         fields: vec![
-            AbiField { offset: 0, ty: AbiType::I64 },
-            AbiField { offset: 8, ty: AbiType::I64 },
+            AbiField {
+                offset: 0,
+                ty: AbiType::I64,
+            },
+            AbiField {
+                offset: 8,
+                ty: AbiType::I64,
+            },
         ],
     });
     m.call_c_sigs.push(CallCSig {
@@ -262,16 +274,30 @@ fn call_c_variadic_zero_and_multiple_varargs() {
     });
     let wasm = emit(&m).expect("emit variadic with 0 varargs");
     validate_wasm(&wasm);
-    assert_eq!(collect_func_imports(&wasm), vec![("env".into(), "printf".into())]);
+    assert_eq!(
+        collect_func_imports(&wasm),
+        vec![("env".into(), "printf".into())]
+    );
 
     let mut mb2 = ModuleBuilder::new();
-    mb2.add_memory(MemoryType { min: 1, max: None, shared: false });
+    mb2.add_memory(MemoryType {
+        min: 1,
+        max: None,
+        shared: false,
+    });
     let sp = 0u32;
     mb2.add_global(Global {
-        ty: GlobalType { ty: Type::I32, mutable: true },
+        ty: GlobalType {
+            ty: Type::I32,
+            mutable: true,
+        },
         init: InitExpr::i32(4096),
     });
-    let mut fb2 = FunctionBuilder::new(vec![Type::Ptr, Type::I32, Type::F64], vec![Type::I32], vec![]);
+    let mut fb2 = FunctionBuilder::new(
+        vec![Type::Ptr, Type::I32, Type::F64],
+        vec![Type::I32],
+        vec![],
+    );
     let l0 = fb2.next_label();
     fb2.label(l0, vec![]);
     fb2.push_op(Op::Return {
@@ -300,7 +326,10 @@ fn call_c_variadic_zero_and_multiple_varargs() {
     });
     let wasm2 = emit(&m2).expect("emit variadic with 2 varargs");
     validate_wasm(&wasm2);
-    assert_eq!(collect_func_imports(&wasm2), vec![("env".into(), "printf".into())]);
+    assert_eq!(
+        collect_func_imports(&wasm2),
+        vec![("env".into(), "printf".into())]
+    );
 
     m2.stack_pointer = None;
     let err = encode(&m2).expect_err("varargs without stack_pointer must fail");
@@ -341,10 +370,17 @@ fn call_c_indirect_validates() {
 #[test]
 fn simd128_all_ops_validate() {
     let mut mb = ModuleBuilder::new();
-    mb.add_memory(MemoryType { min: 1, max: None, shared: false });
+    mb.add_memory(MemoryType {
+        min: 1,
+        max: None,
+        shared: false,
+    });
     let g_v128 = 0u32;
     mb.add_global(Global {
-        ty: GlobalType { ty: Type::V128, mutable: true },
+        ty: GlobalType {
+            ty: Type::V128,
+            mutable: true,
+        },
         init: InitExpr::Const(ConstVal::V128([1; 16])),
     });
 
@@ -360,7 +396,10 @@ fn simd128_all_ops_validate() {
     let v1 = || Expr::LocalGet(1);
     let v2 = || Expr::LocalGet(2);
     let ptr = || Expr::LocalGet(3);
-    let shift = || Expr::Const { ty: Type::I32, val: ConstVal::I32(2) };
+    let shift = || Expr::Const {
+        ty: Type::I32,
+        val: ConstVal::I32(2),
+    };
 
     fb.push_op(Op::GlobalSet {
         idx: g_v128,
@@ -372,7 +411,10 @@ fn simd128_all_ops_validate() {
     fb.push_op(Op::LocalSet {
         idx: 4,
         val: Expr::Select {
-            cond: Box::new(Expr::Const { ty: Type::I32, val: ConstVal::I32(1) }),
+            cond: Box::new(Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(1),
+            }),
             then_val: Box::new(Expr::GlobalGet(g_v128)),
             else_val: Box::new(v0()),
         },
@@ -449,7 +491,10 @@ fn simd128_all_ops_validate() {
     ];
     for op in unary_ops {
         fb.push_op(Op::Drop {
-            val: Expr::SimdUnary { op, val: Box::new(v0()) },
+            val: Expr::SimdUnary {
+                op,
+                val: Box::new(v0()),
+            },
         });
     }
 
@@ -594,24 +639,78 @@ fn simd128_all_ops_validate() {
         }
     }
     for (shape, val) in [
-        (I8x16, Expr::Const { ty: Type::I32, val: ConstVal::I32(1) }),
-        (I16x8, Expr::Const { ty: Type::I32, val: ConstVal::I32(2) }),
-        (I32x4, Expr::Const { ty: Type::I32, val: ConstVal::I32(3) }),
-        (I64x2, Expr::Const { ty: Type::I64, val: ConstVal::I64(4) }),
-        (F32x4, Expr::Const { ty: Type::F32, val: ConstVal::f32(5.0) }),
-        (F64x2, Expr::Const { ty: Type::F64, val: ConstVal::f64(6.0) }),
+        (
+            I8x16,
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(1),
+            },
+        ),
+        (
+            I16x8,
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(2),
+            },
+        ),
+        (
+            I32x4,
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(3),
+            },
+        ),
+        (
+            I64x2,
+            Expr::Const {
+                ty: Type::I64,
+                val: ConstVal::I64(4),
+            },
+        ),
+        (
+            F32x4,
+            Expr::Const {
+                ty: Type::F32,
+                val: ConstVal::f32(5.0),
+            },
+        ),
+        (
+            F64x2,
+            Expr::Const {
+                ty: Type::F64,
+                val: ConstVal::f64(6.0),
+            },
+        ),
     ] {
         fb.push_op(Op::Drop {
-            val: Expr::SimdSplat { shape, val: Box::new(val.clone()) },
+            val: Expr::SimdSplat {
+                shape,
+                val: Box::new(val.clone()),
+            },
         });
         fb.push_op(Op::Drop {
-            val: Expr::SimdExtractLane { shape, signed: true, lane: 0, vec: Box::new(v0()) },
+            val: Expr::SimdExtractLane {
+                shape,
+                signed: true,
+                lane: 0,
+                vec: Box::new(v0()),
+            },
         });
         fb.push_op(Op::Drop {
-            val: Expr::SimdExtractLane { shape, signed: false, lane: 0, vec: Box::new(v0()) },
+            val: Expr::SimdExtractLane {
+                shape,
+                signed: false,
+                lane: 0,
+                vec: Box::new(v0()),
+            },
         });
         fb.push_op(Op::Drop {
-            val: Expr::SimdReplaceLane { shape, lane: 0, vec: Box::new(v0()), val: Box::new(val) },
+            val: Expr::SimdReplaceLane {
+                shape,
+                lane: 0,
+                vec: Box::new(v0()),
+                val: Box::new(val),
+            },
         });
     }
     fb.push_op(Op::Drop {

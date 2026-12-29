@@ -630,13 +630,15 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::NativeStoreV128 { .. }
         | PrimitiveOpKind::NativeStoreLaneV128 { .. }
         | PrimitiveOpKind::NativeMemcpy { .. }
-        | PrimitiveOpKind::NativeAtomicStore { .. } => {
-            return None
-        }
+        | PrimitiveOpKind::NativeAtomicStore { .. } => return None,
         PrimitiveOpKind::NativeAtomicLoad { width, .. }
         | PrimitiveOpKind::NativeAtomicRmw { width, .. }
         | PrimitiveOpKind::NativeAtomicCmpxchg { width, .. } => {
-            if *width == 8 { ValueType::I64 } else { ValueType::I32 }
+            if *width == 8 {
+                ValueType::I64
+            } else {
+                ValueType::I32
+            }
         }
         PrimitiveOpKind::NativeStoreI8 { .. }
         | PrimitiveOpKind::NativeStoreI16 { .. }

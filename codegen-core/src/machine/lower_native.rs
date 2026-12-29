@@ -97,12 +97,14 @@ pub fn lower_native_ssa_module(
     // calls (longjmp unwinds SP after subsequent calls clobber that transient area); route
     // them through Fastalloc whole-function regalloc2 even at O0 so live values stay in
     // frame spill slots or callee-saved registers.
-    let has_setjmp = native_ssa
-        .extern_funcs
-        .iter()
-        .any(|name| matches!(name.as_str(), "setjmp" | "_setjmp" | "sigsetjmp" | "__sigsetjmp"));
-    let use_virtual_regalloc =
-        physical_backend.gp_unit_bytes == 8 && (level != crate::OptimizationLevel::O0 || has_setjmp);
+    let has_setjmp = native_ssa.extern_funcs.iter().any(|name| {
+        matches!(
+            name.as_str(),
+            "setjmp" | "_setjmp" | "sigsetjmp" | "__sigsetjmp"
+        )
+    });
+    let use_virtual_regalloc = physical_backend.gp_unit_bytes == 8
+        && (level != crate::OptimizationLevel::O0 || has_setjmp);
     if use_virtual_regalloc {
         // Reserve 128 virtual GP regs and 64 virtual FP regs (well within u8/u16 limits).
         virtual_backend.gp_volatile_dynamic = 120;
@@ -140,12 +142,7 @@ pub fn lower_native_ssa_module(
         // Only fall back to pre-lowering spilling if a gigantic function exceeds even
         // the expanded virtual register bank (128 GP / 64 FP live simultaneously).
         let (spilled_program, total_frame_bytes, param_spill_offsets) =
-            legalize_native_ssa_for_reg_budget(
-                program,
-                func.frame_bytes,
-                gp_budget,
-                fp_budget,
-            )?;
+            legalize_native_ssa_for_reg_budget(program, func.frame_bytes, gp_budget, fp_budget)?;
         validate_program(&spilled_program)?;
 
         let result_count = u16::try_from(spilled_program.result_types.len())
@@ -192,11 +189,7 @@ pub fn lower_native_ssa_module(
         let mut c_abi_param_buf_offsets = Vec::with_capacity(func.signature.params.len());
         for (i, &pty) in func.signature.params.iter().enumerate() {
             if let njvm_ir::AbiType::Struct(sid) = pty {
-                let indirect_copy = func
-                    .abi_plan
-                    .args
-                    .get(i)
-                    .is_some_and(|a| a.copy.is_some());
+                let indirect_copy = func.abi_plan.args.get(i).is_some_and(|a| a.copy.is_some());
                 if indirect_copy {
                     c_abi_param_buf_offsets.push(None);
                 } else {
@@ -259,10 +252,9 @@ pub fn lower_native_ssa_module(
         );
         if use_virtual_regalloc && !outcome.record.whole_function {
             return Err(WasmError::internal(
-                outcome
-                    .record
-                    .whole_function_reject
-                    .unwrap_or("whole-function regalloc2 failed on virtual-register native function"),
+                outcome.record.whole_function_reject.unwrap_or(
+                    "whole-function regalloc2 failed on virtual-register native function",
+                ),
             ));
         }
         if outcome.spill_frame_bytes > 0 {
@@ -560,7 +552,9 @@ fn intern_prim(pool: &mut Vec<P>, kind: P) -> Result<u32, WasmError> {
     }
     let idx = pool.len();
     if idx + usize::from(SsaOp::PRIMITIVE_BASE) > usize::from(u16::MAX) {
-        return Err(WasmError::internal("SSA primitive pool overflow during native spill"));
+        return Err(WasmError::internal(
+            "SSA primitive pool overflow during native spill",
+        ));
     }
     pool.push(kind);
     Ok(idx as u32)
@@ -625,7 +619,10 @@ fn legalize_native_ssa_for_reg_budget(
                           slot_off: u32,
                           ty: SsaType|
      -> Result<SsaValue, WasmError> {
-        let addr_op = intern_prim(&mut out.primitive_pool, P::NativeFrameAddr { offset: slot_off })?;
+        let addr_op = intern_prim(
+            &mut out.primitive_pool,
+            P::NativeFrameAddr { offset: slot_off },
+        )?;
         let ptr_val = alloc_val(out, native_ptr_type());
         ops.push(SsaInst::primitive(
             addr_op,
@@ -650,7 +647,10 @@ fn legalize_native_ssa_for_reg_budget(
                            val: SsaValue,
                            ty: SsaType|
      -> Result<(), WasmError> {
-        let addr_op = intern_prim(&mut out.primitive_pool, P::NativeFrameAddr { offset: slot_off })?;
+        let addr_op = intern_prim(
+            &mut out.primitive_pool,
+            P::NativeFrameAddr { offset: slot_off },
+        )?;
         let ptr_val = alloc_val(out, native_ptr_type());
         ops.push(SsaInst::primitive(
             addr_op,
@@ -765,7 +765,12 @@ fn legalize_native_ssa_for_reg_budget(
                         match operand.as_value() {
                             Some(v) => {
                                 let ty = program.value_types[v.0 as usize];
-                                let r = emit_load_slot(&mut out, &mut new_ops, val_slot[v.0 as usize], ty)?;
+                                let r = emit_load_slot(
+                                    &mut out,
+                                    &mut new_ops,
+                                    val_slot[v.0 as usize],
+                                    ty,
+                                )?;
                                 reloaded.push(SsaOperand::value(r));
                             }
                             None => reloaded.push(operand),
@@ -790,7 +795,13 @@ fn legalize_native_ssa_for_reg_budget(
                     new_ops.push(SsaInst::primitive(pool_idx, new_res, [a0, a1], extra_idx));
                     if result.is_some() {
                         let ty = program.value_types[result.0 as usize];
-                        emit_store_slot(&mut out, &mut new_ops, val_slot[result.0 as usize], new_res, ty)?;
+                        emit_store_slot(
+                            &mut out,
+                            &mut new_ops,
+                            val_slot[result.0 as usize],
+                            new_res,
+                            ty,
+                        )?;
                     }
                 }
                 SsaInstView::Call(call) => {
@@ -801,8 +812,8 @@ fn legalize_native_ssa_for_reg_budget(
                     // lower_call_c allow NativeFrameAddr-spilled args via FrameSlot!
                     // For now, check if we can reload directly:
                     let reload_call_args = |call_args: &SsaCallArgs,
-                                                out: &mut Program,
-                                                ops: &mut Vec<SsaInst>|
+                                            out: &mut Program,
+                                            ops: &mut Vec<SsaInst>|
                      -> Result<SsaCallArgs, WasmError> {
                         for a in &call_args.live_suffix {
                             let ty = program.value_types[a.value.0 as usize];
@@ -842,7 +853,12 @@ fn legalize_native_ssa_for_reg_budget(
                         } => {
                             let sret_dst = if let Some(s) = abi.sret_dst {
                                 let ty = program.value_types[s.0 as usize];
-                                Some(emit_load_slot(&mut out, &mut new_ops, val_slot[s.0 as usize], ty)?)
+                                Some(emit_load_slot(
+                                    &mut out,
+                                    &mut new_ops,
+                                    val_slot[s.0 as usize],
+                                    ty,
+                                )?)
                             } else {
                                 None
                             };
@@ -883,7 +899,12 @@ fn legalize_native_ssa_for_reg_budget(
                             };
                             let sret_dst = if let Some(s) = abi.sret_dst {
                                 let ty = program.value_types[s.0 as usize];
-                                Some(emit_load_slot(&mut out, &mut new_ops, val_slot[s.0 as usize], ty)?)
+                                Some(emit_load_slot(
+                                    &mut out,
+                                    &mut new_ops,
+                                    val_slot[s.0 as usize],
+                                    ty,
+                                )?)
                             } else {
                                 None
                             };

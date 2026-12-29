@@ -1,4 +1,3 @@
-
 use std::ffi::CString;
 mod image;
 mod link;
@@ -96,7 +95,8 @@ pub fn run() -> Result<i32, String> {
         _ => njvm::OptimizationLevel::O0,
     };
     let artifact = njvm::compile_artifact(target, &m, level, None).map_err(|e| format!("{e:?}"))?;
-    let host = jit_core::dlsym::HostProcess::open().ok_or("failed to open host process symbol table")?;
+    let host =
+        jit_core::dlsym::HostProcess::open().ok_or("failed to open host process symbol table")?;
     let loaded = link::load(&artifact, &host)?;
     let main_sym = artifact
         .symbols()

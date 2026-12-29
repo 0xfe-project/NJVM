@@ -17,19 +17,17 @@ use crate::collections;
 
 use crate::{
     error::WasmError,
+    middle::{
+        budget::{count_live_bank_budget_units, gp_value_budget_units},
+        cell::{CellId, CellSet},
+        frame::{FrameLayoutPlan, FrameSlot},
+        ssa_ir::ir::SsaValue,
+    },
+    sir::{
+        primitive_op::{self, PrimitiveOpKind},
+        semantic_ir::SemanticOpKind,
+    },
     value_type::ValueType,
-    
-        middle::{
-            budget::{count_live_bank_budget_units, gp_value_budget_units},
-            cell::{CellId, CellSet},
-            frame::{FrameLayoutPlan, FrameSlot},
-            ssa_ir::ir::SsaValue,
-        },
-        sir::{
-            primitive_op::{self, PrimitiveOpKind},
-            semantic_ir::SemanticOpKind,
-        },
-    
 };
 
 // --- Per-op structural table -------------------------------------------------
@@ -806,11 +804,11 @@ mod tests {
         apply_op_discipline, cached_cell_get_can_source_alias, BankBudget, DisciplineDriver, Window,
     };
     use crate::collections;
-    use crate::value_type::ValueType;
     use crate::middle::cell::{CellId, CellSet};
     use crate::middle::frame::{plan_frame_layout, FrameSlot};
     use crate::middle::ssa_ir::ir::SsaValue;
     use crate::sir::semantic_ir::SemanticOpKind;
+    use crate::value_type::ValueType;
 
     #[derive(Default)]
     struct RecordingDriver {

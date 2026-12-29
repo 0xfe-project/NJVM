@@ -5,17 +5,15 @@ use tracked_alloc::{format, string::String};
 
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            MachineAddr, MachineArgSrc, MachineBlock, MachineBlockId, MachineBlockParam,
-            MachineCallArgs, MachineCallLaneArg, MachineFloatWidth, MachineFuncId, MachineFunction,
-            MachineInst, MachineInstKind, MachineLoadExtension, MachineMemWidth, MachineReg,
-            MachineRegOwner, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
-            MACHINE_FP_REG,
-        },
-        middle::frame::FrameSlot,
-        runtime_abi::CodegenModuleView,
-    
+    machine::machine_ir::{
+        MachineAddr, MachineArgSrc, MachineBlock, MachineBlockId, MachineBlockParam,
+        MachineCallArgs, MachineCallLaneArg, MachineFloatWidth, MachineFuncId, MachineFunction,
+        MachineInst, MachineInstKind, MachineLoadExtension, MachineMemWidth, MachineReg,
+        MachineRegOwner, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
+        MACHINE_FP_REG,
+    },
+    middle::frame::FrameSlot,
+    runtime_abi::CodegenModuleView,
 };
 
 use super::core::{CompilerCore, FunctionBody};
@@ -400,14 +398,14 @@ pub(crate) fn compile_native_function<'a, A: ArchBackend<'a>>(
 pub fn compile_template_function<'a, A, F>(
     compiled: &'a dyn CodegenModuleView,
     func_id: MachineFuncId,
-        emit_body: F,
+    emit_body: F,
 ) -> Result<FunctionArtifact, WasmError>
 where
     A: TemplateBackend<'a>,
     F: FnOnce(&mut A) -> Result<(), WasmError>,
 {
     let core = CompilerCore::new(compiled, FunctionBody::Template { func_id });
-        let mut b = A::new(core);
+    let mut b = A::new(core);
     #[cfg(debug_assertions)]
     let mut debug_regions = collections::Vec::new();
 

@@ -113,7 +113,10 @@ impl<'a> Riscv64Backend<'a> {
                 .text
                 .emit_u32(enc::add(abi::C_ARG2, abi::stack_reg(), abi::C_ARG2));
         }
-        self.materialize_host_symbol(call_scratch, crate::arch::common::types::HostSymbol::PreservedEntry);
+        self.materialize_host_symbol(
+            call_scratch,
+            crate::arch::common::types::HostSymbol::PreservedEntry,
+        );
         self.emit_restore_host_platform_regs(
             (abi::PRESERVED_HELPER_FRAME_SIZE + prefix_bytes) as i32,
         );

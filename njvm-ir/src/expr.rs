@@ -11,7 +11,10 @@ use super::types::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
-    Const { ty: Type, val: ConstVal },
+    Const {
+        ty: Type,
+        val: ConstVal,
+    },
     Binary {
         op: BinaryOp,
         lhs: Box<Expr>,
@@ -47,10 +50,18 @@ pub enum Expr {
     },
     LocalGet(u32),
     GlobalGet(u32),
-    LocalTee { idx: u32, val: Box<Expr> },
+    LocalTee {
+        idx: u32,
+        val: Box<Expr>,
+    },
     MemorySize,
-    MemoryGrow { delta: Box<Expr> },
-    Call { func_idx: u32, args: Vec<Expr> },
+    MemoryGrow {
+        delta: Box<Expr>,
+    },
+    Call {
+        func_idx: u32,
+        args: Vec<Expr>,
+    },
     CallIndirect {
         type_idx: u32,
         table_idx: u32,

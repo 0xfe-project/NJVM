@@ -9,15 +9,13 @@ use crate::collections;
 use crate::machine::machine_ir::MachineAddr;
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            MachineBlock, MachineBlockId, MachineBlockParam, MachineFloatWidth, MachineInst,
-            MachineInstKind, MachineIntWidth, MachineMemWidth, MachineReg, MachineRegOwner,
-            MachineReturnAbi, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
-            MACHINE_CTX_REG, MACHINE_FP_REG, MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
-        },
-        runtime_abi::ctx_offset,
-    
+    machine::machine_ir::{
+        MachineBlock, MachineBlockId, MachineBlockParam, MachineFloatWidth, MachineInst,
+        MachineInstKind, MachineIntWidth, MachineMemWidth, MachineReg, MachineRegOwner,
+        MachineReturnAbi, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
+        MACHINE_CTX_REG, MACHINE_FP_REG, MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
+    },
+    runtime_abi::ctx_offset,
 };
 
 use super::{
@@ -57,8 +55,6 @@ pub(super) struct BranchFixup {
 }
 
 // ── Compiled entry ───────────────────────────────────────────────────────────
-
-
 
 // ── X86_64Backend ────────────────────────────────────────────────────────────
 
@@ -285,12 +281,12 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
             }
             for table in core::mem::take(&mut self.pending_jump_tables) {
                 let table_offset = self.core.text.len();
-                self.core.resolved_ptr_patches.push(
-                    crate::arch::common::types::LocalPtrPatch {
+                self.core
+                    .resolved_ptr_patches
+                    .push(crate::arch::common::types::LocalPtrPatch {
                         literal_offset: table.base_imm_offset,
                         target_offset: table_offset,
-                    },
-                );
+                    });
                 for label in table.entry_labels {
                     let literal_offset = self.core.text.emit_u64(0);
                     self.core.local_ptr_patches.push(
@@ -698,10 +694,8 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
             let plan = (!is_whole_fn_regalloc
                 && self.narrow_equality.is_none()
                 && self.float_branch.is_none())
-                .then(|| {
-                    super::fusion::branch_load_compare(prev, term, |reg| self.core.is_fp_reg(reg))
-                })
-                .flatten();
+            .then(|| super::fusion::branch_load_compare(prev, term, |reg| self.core.is_fp_reg(reg)))
+            .flatten();
             if plan.is_some() {
                 // The branch compare reads the memory operand itself.
                 self.branch_load_compare = plan;
@@ -835,8 +829,6 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
         }
     }
 }
-
-
 
 // ── Inherent helper methods ──────────────────────────────────────────────────
 
@@ -993,13 +985,13 @@ impl<'a> X86_64Backend<'a> {
     ) {
         let start = self.core.text.len();
         enc::movabs_ri_64(&mut self.core.text, dst, value);
-        self.core.const_pool_patches.push(
-            crate::arch::common::types::ConstPoolPatch {
+        self.core
+            .const_pool_patches
+            .push(crate::arch::common::types::ConstPoolPatch {
                 literal_offset: start + 2,
                 const_id,
                 old_address: value,
-            },
-        );
+            });
     }
 
     pub(super) fn materialize_host_symbol(
@@ -1010,12 +1002,12 @@ impl<'a> X86_64Backend<'a> {
     ) {
         let start = self.core.text.len();
         enc::movabs_ri_64(&mut self.core.text, dst, value);
-        self.core.host_symbol_patches.push(
-            crate::arch::common::types::HostSymbolPatch {
+        self.core
+            .host_symbol_patches
+            .push(crate::arch::common::types::HostSymbolPatch {
                 literal_offset: start + 2,
                 symbol,
-            },
-        );
+            });
     }
 
     pub(super) fn materialize_u64(&mut self, dst: X86Reg, value: u64) {

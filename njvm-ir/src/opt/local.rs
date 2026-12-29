@@ -97,8 +97,12 @@ impl Env {
                     continue;
                 }
                 let stale = match v {
-                    Some(Val::Alias(target)) => invalidated.get(*target as usize).copied().unwrap_or(false),
-                    Some(Val::Expr(_, root)) => invalidated.get(*root as usize).copied().unwrap_or(false),
+                    Some(Val::Alias(target)) => {
+                        invalidated.get(*target as usize).copied().unwrap_or(false)
+                    }
+                    Some(Val::Expr(_, root)) => {
+                        invalidated.get(*root as usize).copied().unwrap_or(false)
+                    }
                     _ => false,
                 };
                 if stale {
@@ -270,7 +274,9 @@ pub(crate) fn rewrite(e: &mut Expr, env: &Env, types: &[Type]) -> bool {
             changed |= rewrite(rhs, env, types);
         }
         Expr::Unary { val, .. } => changed |= rewrite(val, env, types),
-        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => changed |= rewrite(val, env, types),
+        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => {
+            changed |= rewrite(val, env, types)
+        }
         Expr::Select {
             cond,
             then_val,
@@ -500,8 +506,12 @@ fn run_body(ops: &mut Vec<Op>, types: &[Type], env: &mut Env, memo: &mut Memo, c
                     memo.forget_memory();
                 }
                 match other {
-                    Op::CallC { ret_local: Some(d), .. }
-                    | Op::CallCIndirect { ret_local: Some(d), .. }
+                    Op::CallC {
+                        ret_local: Some(d), ..
+                    }
+                    | Op::CallCIndirect {
+                        ret_local: Some(d), ..
+                    }
                     | Op::Atomic { dest: Some(d), .. }
                     | Op::Setjmp { dest: d, .. } => {
                         let d = *d;

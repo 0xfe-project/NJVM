@@ -5,11 +5,11 @@
 //! and decision types so the boundary stays explicit.
 
 use crate::{
-    value_type::ValueType,
     middle::{
         cell::{CellId, CellSet},
         cfg::CfgBlockId,
     },
+    value_type::ValueType,
 };
 
 /// Function-wide setup facts needed by the rewriter.

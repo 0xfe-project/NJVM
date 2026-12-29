@@ -31,8 +31,8 @@ pub mod stackify;
 #[cfg(test)]
 mod v2_tests;
 
-pub use njvm_ir::{builder, computed_goto, expr, module, op, setjmp, types, verify};
 pub use njvm_ir::*;
+pub use njvm_ir::{builder, computed_goto, expr, module, op, setjmp, types, verify};
 pub use stackify::{max_depth, stackify, Node, StackifyError};
 
 /// The pipeline a module from a front end goes through, in order: computed goto

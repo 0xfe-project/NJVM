@@ -334,7 +334,13 @@ impl<'a> CompilerCore<'a> {
             *slot = None;
         }
         if let Some(function) = self.body.mir_function() {
-            for (i, width) in function.program.fp_reg_init_widths.iter().copied().enumerate() {
+            for (i, width) in function
+                .program
+                .fp_reg_init_widths
+                .iter()
+                .copied()
+                .enumerate()
+            {
                 if i < self.fp_reg_widths.len() {
                     self.fp_reg_widths[i] = width;
                 }
@@ -559,7 +565,15 @@ impl<'a> CompilerCore<'a> {
         max_total_regs: usize,
         max_fp_regs: usize,
     ) -> Result<(), WasmError> {
-        Self::validate_function_inner(arch_name, function, runtime, config, max_total_regs, max_fp_regs, true)
+        Self::validate_function_inner(
+            arch_name,
+            function,
+            runtime,
+            config,
+            max_total_regs,
+            max_fp_regs,
+            true,
+        )
     }
 
     pub(crate) fn validate_native_function(
@@ -569,7 +583,15 @@ impl<'a> CompilerCore<'a> {
         max_total_regs: usize,
         max_fp_regs: usize,
     ) -> Result<(), WasmError> {
-        Self::validate_function_inner(arch_name, function, None, config, max_total_regs, max_fp_regs, false)
+        Self::validate_function_inner(
+            arch_name,
+            function,
+            None,
+            config,
+            max_total_regs,
+            max_fp_regs,
+            false,
+        )
     }
 
     fn validate_function_inner(

@@ -1,6 +1,5 @@
 //! NJVM-IR v2 types, target layout, SIMD128 operators, and C ABI types.
 
-
 /// Byte order of a compilation target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Endian {
@@ -132,7 +131,6 @@ impl TargetLayout {
     pub const fn is_native64(&self) -> bool {
         !self.is_wasm32()
     }
-
 }
 
 impl Default for TargetLayout {

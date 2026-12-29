@@ -42,10 +42,12 @@ mod validate_tests;
 
 pub use lower_const_pool::ConstPoolBuilder;
 pub use lower_module::LoweredMachineModule;
-pub use lower_native::{lower_native_ssa_module, LoweredNativeMachineModule, NativeMachineFunctionMeta};
 pub use lower_module::{
     derive_param_locs_from_types, derive_return_abi, lower_module_with_table_dispatch_modes,
     lower_single_function_with_table_dispatch_modes, LowerFunctionInput, LowerModuleInput,
+};
+pub use lower_native::{
+    lower_native_ssa_module, LoweredNativeMachineModule, NativeMachineFunctionMeta,
 };
 pub use optimize::{optimize_function, optimize_function_with_regalloc, optimize_module};
 pub use regalloc::{FunctionRegallocRecord, RegallocOutcome, RegallocRunConfig, SpillArea};

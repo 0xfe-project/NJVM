@@ -1,12 +1,10 @@
 use crate::{
     error::WasmError,
-    
-        machine::machine_ir::{
-            MachineInst, MachineInstKind, MachineLoadExtension, MachineReg, MachineRegOwner,
-            MachineStorageType, MachineValue,
-        },
-        middle::frame::FrameSlot,
-    
+    machine::machine_ir::{
+        MachineInst, MachineInstKind, MachineLoadExtension, MachineReg, MachineRegOwner,
+        MachineStorageType, MachineValue,
+    },
+    middle::frame::FrameSlot,
 };
 
 use super::lower_context::BlockLowerContext;

@@ -1,0 +1,104 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 1'
+  push:
+    branches: [master]
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: NJVM vs LLVM vs Go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xfe-project/WCC
+          ref: master
+          path: _wcc
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: _wcc
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Ensure clang is installed
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang
+          fi
+      - name: Build WCC native toolchain
+        run: make -C _wcc/wcc native
+      - name: Run vs_llvm_go benchmark
+        env:
+          WCC_BIN: ${{ github.workspace }}/_wcc/wcc/wcc
+          BENCH_RUNS: '3'
+          COMPILE_RUNS: '3'
+        run: node benches/vs_llvm_go/run.mjs
+      - name: Write benchmark summary
+        run: |
+          python3 - <<'PY'
+          import json, os
+          with open("benches/vs_llvm_go/results.json", "r", encoding="utf-8") as f:
+              r = json.load(f)
+          env = r["env"]
+          lines = [
+              "## NJVM vs LLVM vs Go Benchmark",
+              "",
+              f"- CPU: {env['cpu']}",
+              f"- OS: {env['os']}",
+              f"- Clang: {env['clang']}",
+              f"- Go: {env['go']}",
+              f"- NJVM commit: {env['njvmCommit']}",
+              "",
+              "### Runtime (ms, median)",
+              "",
+              "| Benchmark | NJVM O1 | NJVM O2 | Clang O1 | Clang O2 | Go |",
+              "|---|---:|---:|---:|---:|---:|",
+          ]
+          for b in r["benches"]:
+              x = r["results"][b]
+              lines.append(f"| {b} | {x['njvm_o1']['runtimeMs']} | {x['njvm_o2']['runtimeMs']} | {x['llvm_o1']['runtimeMs']} | {x['llvm_o2']['runtimeMs']} | {x['go']['runtimeMs']} |")
+          lines += [
+              "",
+              "### Compile + Link Time (ms, median)",
+              "",
+              "| Benchmark | NJVM O1 | NJVM O2 | Clang O1 | Clang O2 | Go |",
+              "|---|---:|---:|---:|---:|---:|",
+          ]
+          for b in r["benches"]:
+              x = r["results"][b]
+              lines.append(f"| {b} | {x['njvm_o1']['compileMs']} | {x['njvm_o2']['compileMs']} | {x['llvm_o1']['compileMs']} | {x['llvm_o2']['compileMs']} | {x['go']['compileMs']} |")
+          lines += [
+              "",
+              "### Stripped Binary Size (bytes)",
+              "",
+              "| Benchmark | NJVM O1 | NJVM O2 | Clang O1 | Clang O2 | Go |",
+              "|---|---:|---:|---:|---:|---:|",
+          ]
+          for b in r["benches"]:
+              x = r["results"][b]
+              lines.append(f"| {b} | {x['njvm_o1']['sizeStrippedBytes']} | {x['njvm_o2']['sizeStrippedBytes']} | {x['llvm_o1']['sizeStrippedBytes']} | {x['llvm_o2']['sizeStrippedBytes']} | {x['go']['sizeStrippedBytes']} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+      - name: Upload benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: njvm-benchmark-results
+          path: benches/vs_llvm_go/results.json
+          retention-days: 30

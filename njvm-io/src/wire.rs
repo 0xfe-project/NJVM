@@ -479,20 +479,59 @@ pub const fn decode_simd_unary_op(w: u32) -> Option<SimdUnaryOp> {
     match tag {
         0 => Some(SimdUnaryOp::V128Not),
         1 => Some(SimdUnaryOp::V128AnyTrue),
-        2 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::AllTrue(s)), None => None },
-        3 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::Bitmask(s)), None => None },
-        4 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::Abs(s)), None => None },
-        5 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::Neg(s)), None => None },
-        6 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::Sqrt(s)), None => None },
-        7 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::Ceil(s)), None => None },
-        8 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::Floor(s)), None => None },
-        9 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::Trunc(s)), None => None },
-        10 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::Nearest(s)), None => None },
+        2 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::AllTrue(s)),
+            None => None,
+        },
+        3 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::Bitmask(s)),
+            None => None,
+        },
+        4 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::Abs(s)),
+            None => None,
+        },
+        5 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::Neg(s)),
+            None => None,
+        },
+        6 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::Sqrt(s)),
+            None => None,
+        },
+        7 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::Ceil(s)),
+            None => None,
+        },
+        8 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::Floor(s)),
+            None => None,
+        },
+        9 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::Trunc(s)),
+            None => None,
+        },
+        10 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::Nearest(s)),
+            None => None,
+        },
         11 => Some(SimdUnaryOp::PopcntI8x16),
-        12 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::ExtendLowS(s)), None => None },
-        13 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::ExtendHighS(s)), None => None },
-        14 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::ExtendLowU(s)), None => None },
-        15 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdUnaryOp::ExtendHighU(s)), None => None },
+        12 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::ExtendLowS(s)),
+            None => None,
+        },
+        13 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::ExtendHighS(s)),
+            None => None,
+        },
+        14 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::ExtendLowU(s)),
+            None => None,
+        },
+        15 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdUnaryOp::ExtendHighU(s)),
+            None => None,
+        },
         16 => Some(SimdUnaryOp::TruncSatF32x4S),
         17 => Some(SimdUnaryOp::TruncSatF32x4U),
         18 => Some(SimdUnaryOp::ConvertI32x4S),
@@ -557,36 +596,126 @@ pub const fn decode_simd_binary_op(w: u32) -> Option<SimdBinaryOp> {
         1 => Some(SimdBinaryOp::V128AndNot),
         2 => Some(SimdBinaryOp::V128Or),
         3 => Some(SimdBinaryOp::V128Xor),
-        4 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::Add(s)), None => None },
-        5 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::Sub(s)), None => None },
-        6 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::Mul(s)), None => None },
-        7 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::Div(s)), None => None },
-        8 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::MinS(s)), None => None },
-        9 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::MinU(s)), None => None },
-        10 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::MaxS(s)), None => None },
-        11 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::MaxU(s)), None => None },
-        12 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::MinF(s)), None => None },
-        13 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::MaxF(s)), None => None },
-        14 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::PMin(s)), None => None },
-        15 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::PMax(s)), None => None },
-        16 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::AddSatS(s)), None => None },
-        17 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::AddSatU(s)), None => None },
-        18 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::SubSatS(s)), None => None },
-        19 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::SubSatU(s)), None => None },
-        20 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::Eq(s)), None => None },
-        21 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::Ne(s)), None => None },
-        22 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::LtS(s)), None => None },
-        23 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::LtU(s)), None => None },
-        24 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::LtF(s)), None => None },
-        25 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::LeS(s)), None => None },
-        26 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::LeU(s)), None => None },
-        27 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::LeF(s)), None => None },
-        28 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::GtS(s)), None => None },
-        29 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::GtU(s)), None => None },
-        30 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::GtF(s)), None => None },
-        31 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::GeS(s)), None => None },
-        32 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::GeU(s)), None => None },
-        33 => match decode_simd_lane_shape(shape_bits) { Some(s) => Some(SimdBinaryOp::GeF(s)), None => None },
+        4 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::Add(s)),
+            None => None,
+        },
+        5 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::Sub(s)),
+            None => None,
+        },
+        6 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::Mul(s)),
+            None => None,
+        },
+        7 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::Div(s)),
+            None => None,
+        },
+        8 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::MinS(s)),
+            None => None,
+        },
+        9 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::MinU(s)),
+            None => None,
+        },
+        10 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::MaxS(s)),
+            None => None,
+        },
+        11 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::MaxU(s)),
+            None => None,
+        },
+        12 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::MinF(s)),
+            None => None,
+        },
+        13 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::MaxF(s)),
+            None => None,
+        },
+        14 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::PMin(s)),
+            None => None,
+        },
+        15 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::PMax(s)),
+            None => None,
+        },
+        16 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::AddSatS(s)),
+            None => None,
+        },
+        17 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::AddSatU(s)),
+            None => None,
+        },
+        18 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::SubSatS(s)),
+            None => None,
+        },
+        19 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::SubSatU(s)),
+            None => None,
+        },
+        20 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::Eq(s)),
+            None => None,
+        },
+        21 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::Ne(s)),
+            None => None,
+        },
+        22 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::LtS(s)),
+            None => None,
+        },
+        23 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::LtU(s)),
+            None => None,
+        },
+        24 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::LtF(s)),
+            None => None,
+        },
+        25 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::LeS(s)),
+            None => None,
+        },
+        26 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::LeU(s)),
+            None => None,
+        },
+        27 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::LeF(s)),
+            None => None,
+        },
+        28 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::GtS(s)),
+            None => None,
+        },
+        29 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::GtU(s)),
+            None => None,
+        },
+        30 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::GtF(s)),
+            None => None,
+        },
+        31 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::GeS(s)),
+            None => None,
+        },
+        32 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::GeU(s)),
+            None => None,
+        },
+        33 => match decode_simd_lane_shape(shape_bits) {
+            Some(s) => Some(SimdBinaryOp::GeF(s)),
+            None => None,
+        },
         34 => Some(SimdBinaryOp::SwizzleI8x16),
         35 => Some(SimdBinaryOp::NarrowI8x16S),
         36 => Some(SimdBinaryOp::NarrowI8x16U),

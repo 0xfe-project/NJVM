@@ -9,6 +9,8 @@
 //! Guarded memory uses the same `mmap PROT_NONE` + per-page `mprotect`
 //! pattern as Linux.
 
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use core::ptr;
 
 use super::posix::{mmap, munmap, MAP_FAILED, MAP_PRIVATE, PROT_EXEC, PROT_READ, PROT_WRITE};

@@ -21,7 +21,10 @@ fn host_target_and_layout() -> (TargetSpec, TargetLayout) {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        (TargetSpec::linux_arm64_native(), TargetLayout::linux_arm64())
+        (
+            TargetSpec::linux_arm64_native(),
+            TargetLayout::linux_arm64(),
+        )
     }
 }
 

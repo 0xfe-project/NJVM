@@ -1,19 +1,16 @@
 //! Native NJVM v2 frontend. No Wasm representation or runtime is involved.
 #![no_std]
 pub use codegen_core::native::{NativeSsaFunction, NativeSsaModule};
+use codegen_core::{native, CodegenError, CompiledObject, TargetSpec};
 pub use codegen_core::{
     CompileInput, CompiledArtifact, NjvmCompileInput, OptimizationLevel, StaticDataInput,
 };
-use codegen_core::{native, CodegenError, CompiledObject, TargetSpec};
 use njvm_ir::{AbiType, CallCSig, ExternFunc, Module, Op};
 
 /// Run frontend-semantic pre-lowering transforms (computed-goto lowering,
 /// setjmp/longjmp libc expansion, and frontend NJVM-IR local/expression cleanup)
 /// before lowering into the shared `codegen-core` SSA optimization pipeline.
-pub fn prepare_module(
-    input: &Module,
-    level: OptimizationLevel,
-) -> Result<Module, CodegenError> {
+pub fn prepare_module(input: &Module, level: OptimizationLevel) -> Result<Module, CodegenError> {
     let mut m = njvm_ir::computed_goto::lower_module(input)
         .map_err(|_| CodegenError::invalid("invalid computed goto"))?;
     njvm_ir::verify_module(&m).map_err(|_| CodegenError::invalid("invalid NJVM module"))?;
@@ -148,4 +145,3 @@ pub fn compile_with_optimization(
 ) -> Result<CompiledObject, CodegenError> {
     Ok(compile_artifact(target, input, level, None)?.object)
 }
-

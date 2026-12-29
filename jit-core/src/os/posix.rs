@@ -5,6 +5,8 @@
 //! `pthread_jit_write_protect_np`, `__clear_cache`) stays in the
 //! per-OS module.
 
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 unsafe extern "C" {
     pub(super) fn mmap(
         addr: *mut u8,

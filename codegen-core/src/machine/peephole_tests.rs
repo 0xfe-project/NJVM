@@ -1,5 +1,5 @@
-use crate::collections;
 use crate::backend::BackendConfig;
+use crate::collections;
 use crate::machine::machine_ir::{
     MachineAddr, MachineBlock, MachineBlockId, MachineBlockParam, MachineBranchCond,
     MachineCallRuntime, MachineCompareKind, MachineConstId, MachineConvertOp, MachineEdge,
