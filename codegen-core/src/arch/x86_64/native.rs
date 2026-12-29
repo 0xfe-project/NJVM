@@ -44,7 +44,7 @@ fn native_callee_saved_gp(abi: TargetAbi) -> &'static [X86Reg] {
     if abi == TargetAbi::Win64 {
         &WIN64_CALLEE_SAVED_GP
     } else {
-        abi::callee_saved_gp_regs()
+        abi::callee_saved_gp_regs(abi)
     }
 }
 

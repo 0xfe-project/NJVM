@@ -20,8 +20,8 @@ use crate::{
 
 use super::{
     abi::{
-        self, fp_machine_reg, map_fixed_reg, map_reg, max_fp_machine_regs, max_total_machine_regs,
-        C_ARG0, C_ARG1,
+        self, c_arg0, c_arg1, fp_machine_reg, map_fixed_reg, map_reg, max_fp_machine_regs,
+        max_total_machine_regs,
     },
     callconv,
     enc::{self, Cc},
@@ -40,7 +40,6 @@ use crate::arch::common::{
 /// calling convention because the exact shape depends on whether Win64 XMM
 /// spill and shadow space are required. See `callconv::sysv::STACK_PADDING`
 /// / `callconv::win64::STACK_PADDING`.
-const STACK_PADDING: u32 = callconv::STACK_PADDING;
 
 // ── Branch fixup types ───────────────────────────────────────────────────────
 
@@ -322,20 +321,30 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
     }
 
     fn lower_prologue(&mut self) {
-        for &reg in abi::callee_saved_gp_regs() {
+        let target_abi = self.core.compiled.target().abi;
+        let stack_padding = callconv::stack_padding(target_abi);
+        for &reg in abi::callee_saved_gp_regs(target_abi) {
             enc::push(&mut self.core.text, reg);
         }
-        if STACK_PADDING > 0 {
-            if STACK_PADDING <= 127 {
-                enc::sub_rsp_imm8(&mut self.core.text, STACK_PADDING as u8);
+        if stack_padding > 0 {
+            if stack_padding <= 127 {
+                enc::sub_rsp_imm8(&mut self.core.text, stack_padding as u8);
             } else {
-                enc::sub_rsp_imm32(&mut self.core.text, STACK_PADDING);
+                enc::sub_rsp_imm32(&mut self.core.text, stack_padding);
             }
         }
         // ABI-specific spills (e.g. XMM6..XMM15 on Win64).
         callconv::emit_prologue_extra(self);
-        enc::mov_rr_64(&mut self.core.text, map_fixed_reg(MACHINE_CTX_REG), C_ARG0);
-        enc::mov_rr_64(&mut self.core.text, map_fixed_reg(MACHINE_FP_REG), C_ARG1);
+        enc::mov_rr_64(
+            &mut self.core.text,
+            map_fixed_reg(MACHINE_CTX_REG),
+            c_arg0(target_abi),
+        );
+        enc::mov_rr_64(
+            &mut self.core.text,
+            map_fixed_reg(MACHINE_FP_REG),
+            c_arg1(target_abi),
+        );
         // Load the mem0 base from ctx. The size stays there
         // (`abi::mem0_size_addr`).
         enc::load_64(
@@ -347,16 +356,18 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
     }
 
     fn lower_epilogue(&mut self) {
+        let target_abi = self.core.compiled.target().abi;
+        let stack_padding = callconv::stack_padding(target_abi);
         // ABI-specific restores (mirror of `callconv::emit_prologue_extra`).
         callconv::emit_epilogue_extra(self);
-        if STACK_PADDING > 0 {
-            if STACK_PADDING <= 127 {
-                enc::add_rsp_imm8(&mut self.core.text, STACK_PADDING as u8);
+        if stack_padding > 0 {
+            if stack_padding <= 127 {
+                enc::add_rsp_imm8(&mut self.core.text, stack_padding as u8);
             } else {
-                enc::add_rsp_imm32(&mut self.core.text, STACK_PADDING);
+                enc::add_rsp_imm32(&mut self.core.text, stack_padding);
             }
         }
-        for &reg in abi::callee_saved_gp_regs().iter().rev() {
+        for &reg in abi::callee_saved_gp_regs(target_abi).iter().rev() {
             enc::pop(&mut self.core.text, reg);
         }
         enc::ret(&mut self.core.text);

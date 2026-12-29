@@ -12,8 +12,9 @@ use crate::{
 };
 
 use super::{
-    abi::{map_fixed_reg, C_ARG0, C_ARG1, C_ARG2, W2W_FP_RET0, W2W_GP_RET0},
+    abi::{c_arg0, c_arg1, c_arg2, map_fixed_reg, W2W_FP_RET0, W2W_GP_RET0},
     backend::{PendingJumpTable, X86_64Backend},
+    callconv,
     enc::{self, Cc},
     fusion::map_int_cond,
     jump_table::{plan_direct_table, IndexSet},
@@ -542,15 +543,27 @@ impl<'a> X86_64Backend<'a> {
             self.core.text.emit_bytes(&[0x0F, 0x0B]);
             return;
         }
-        enc::mov_rr_64(&mut self.core.text, C_ARG0, map_fixed_reg(MACHINE_CTX_REG));
-        self.materialize_u64(C_ARG1, trap_code(kind));
+        let target_abi = self.core.compiled.target().abi;
+        let shadow = callconv::call_shadow_bytes(target_abi);
+        enc::mov_rr_64(
+            &mut self.core.text,
+            c_arg0(target_abi),
+            map_fixed_reg(MACHINE_CTX_REG),
+        );
+        self.materialize_u64(c_arg1(target_abi), trap_code(kind));
         let call_scratch = self.gp_scratch.claim_rax().detach();
         self.materialize_host_symbol(
             *call_scratch,
             crate::arch::common::types::HostSymbol::RaiseTrap,
             0,
         );
+        if shadow > 0 {
+            enc::sub_rsp_imm8(&mut self.core.text, shadow as u8);
+        }
         enc::call_reg(&mut self.core.text, *call_scratch);
+        if shadow > 0 {
+            enc::add_rsp_imm8(&mut self.core.text, shadow as u8);
+        }
         // JMP body_local_error_label — preserves RAX (the trap kind).
         let body_local_error_label = self.core.body_local_error_label;
         self.emit_jmp(body_local_error_label);
@@ -908,10 +921,20 @@ impl<'a> X86_64Backend<'a> {
             .unwrap_or(core::ptr::null());
         // Runtime calls are inline runtime calls. Pass the current context,
         // the active Wasm frame pointer, and the const-pool metadata record.
-        enc::mov_rr_64(&mut self.core.text, C_ARG0, map_fixed_reg(MACHINE_CTX_REG));
-        enc::mov_rr_64(&mut self.core.text, C_ARG1, map_fixed_reg(MACHINE_FP_REG));
+        let target_abi = self.core.compiled.target().abi;
+        let shadow = callconv::call_shadow_bytes(target_abi);
+        enc::mov_rr_64(
+            &mut self.core.text,
+            c_arg0(target_abi),
+            map_fixed_reg(MACHINE_CTX_REG),
+        );
+        enc::mov_rr_64(
+            &mut self.core.text,
+            c_arg1(target_abi),
+            map_fixed_reg(MACHINE_FP_REG),
+        );
         self.materialize_const_ptr(
-            C_ARG2,
+            c_arg2(target_abi),
             MachineConstId(const_idx as u32),
             metadata as usize as u64,
         );
@@ -921,7 +944,13 @@ impl<'a> X86_64Backend<'a> {
             crate::arch::common::types::HostSymbol::RuntimeCallEntry,
             0,
         );
+        if shadow > 0 {
+            enc::sub_rsp_imm8(&mut self.core.text, shadow as u8);
+        }
         enc::call_reg(&mut self.core.text, *call_scratch);
+        if shadow > 0 {
+            enc::add_rsp_imm8(&mut self.core.text, shadow as u8);
+        }
 
         // Nonzero helper status → propagate via body_local_error_label.
         // C_RET0 is already set by raise_trap to NativeCallStatus::Error.

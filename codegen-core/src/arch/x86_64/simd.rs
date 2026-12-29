@@ -10,9 +10,9 @@ use crate::{
 };
 
 use super::{
-    abi::{self, map_fixed_reg, C_ARG0, C_ARG1, C_ARG2, C_RET0},
+    abi::{self, c_arg0, c_arg1, c_arg2, map_fixed_reg, C_RET0},
     backend::X86_64Backend,
-    cpu,
+    callconv, cpu,
     enc::{self, Cc},
     reg::X86Reg,
 };
@@ -2609,16 +2609,27 @@ impl<'a> X86_64Backend<'a> {
         let error_label = self.core.new_label();
         let done_label = self.core.new_label();
 
-        enc::mov_rr_64(&mut self.core.text, C_ARG0, map_fixed_reg(MACHINE_CTX_REG));
-        self.materialize_u64(C_ARG1, preserved_op::V128_FROM_RAW as u64);
-        enc::mov_rr_64(&mut self.core.text, C_ARG2, X86Reg::RSP);
-        enc::add_ri_64(&mut self.core.text, C_ARG2, V128_PREFIX_BYTES as i32);
+        let target_abi = self.core.compiled.target().abi;
+        let shadow = callconv::call_shadow_bytes(target_abi);
+        let arg0 = c_arg0(target_abi);
+        let arg1 = c_arg1(target_abi);
+        let arg2 = c_arg2(target_abi);
+        enc::mov_rr_64(&mut self.core.text, arg0, map_fixed_reg(MACHINE_CTX_REG));
+        self.materialize_u64(arg1, preserved_op::V128_FROM_RAW as u64);
+        enc::mov_rr_64(&mut self.core.text, arg2, X86Reg::RSP);
+        enc::add_ri_64(&mut self.core.text, arg2, V128_PREFIX_BYTES as i32);
         self.materialize_host_symbol(
             call_target,
             crate::arch::common::types::HostSymbol::PreservedEntry,
             0,
         );
+        if shadow > 0 {
+            enc::sub_rsp_imm8(&mut self.core.text, shadow as u8);
+        }
         enc::call_reg(&mut self.core.text, call_target);
+        if shadow > 0 {
+            enc::add_rsp_imm8(&mut self.core.text, shadow as u8);
+        }
 
         test_rr_64(&mut self.core.text, C_RET0, C_RET0);
         self.emit_jcc(Cc::NE, error_label);

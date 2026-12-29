@@ -43,9 +43,9 @@ use crate::{
 };
 
 use super::{
-    abi::{self, map_fixed_reg, C_ARG0, C_ARG1, C_ARG2},
+    abi::{self, c_arg0, c_arg1, c_arg2, map_fixed_reg},
     backend::X86_64Backend,
-    callconv::{CALLEE_SAVED_GP, CALLEE_SAVED_XMM, CALL_SHADOW_BYTES},
+    callconv,
     enc::{self, Cc},
     preserved::{movaps_load_rsp, movaps_store_rsp},
     reg::X86Reg,
@@ -63,9 +63,12 @@ const STAGE_LEN: X86Reg = X86Reg::RDX;
 // read: C_ARG2 may not be RAX or RCX, and C_ARG1 may not be RAX. SysV
 // (RDI, RSI, RDX) and Win64 (RCX, RDX, R8) both satisfy this.
 const _: () = assert!(
-    C_ARG2 as u8 != STAGE_DEST as u8
-        && C_ARG2 as u8 != STAGE_SECOND as u8
-        && C_ARG1 as u8 != STAGE_DEST as u8
+    callconv::sysv::C_ARG2 as u8 != STAGE_DEST as u8
+        && callconv::sysv::C_ARG2 as u8 != STAGE_SECOND as u8
+        && callconv::sysv::C_ARG1 as u8 != STAGE_DEST as u8
+        && callconv::win64::C_ARG2 as u8 != STAGE_DEST as u8
+        && callconv::win64::C_ARG2 as u8 != STAGE_SECOND as u8
+        && callconv::win64::C_ARG1 as u8 != STAGE_DEST as u8
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,10 +103,16 @@ impl X86_64Backend<'_> {
         self.stage_u32(STAGE_DEST, dest)?;
         self.check_mem0_range(STAGE_DEST, dest);
 
+        let target_abi = self.core.compiled.target().abi;
+        let call_shadow_bytes = callconv::call_shadow_bytes(target_abi);
+        let arg0 = c_arg0(target_abi);
+        let arg1 = c_arg1(target_abi);
+        let arg2 = c_arg2(target_abi);
+
         let (saved_gp, saved_xmm) = self.live_c_clobbered_lanes()?;
         let pad = if saved_gp.len() % 2 == 1 { 8 } else { 0 };
         let xmm_bytes = saved_xmm.len() as u32 * 16;
-        let frame_bytes = CALL_SHADOW_BYTES + xmm_bytes + pad;
+        let frame_bytes = call_shadow_bytes + xmm_bytes + pad;
         for &reg in &saved_gp {
             enc::push(&mut self.core.text, reg);
         }
@@ -111,7 +120,7 @@ impl X86_64Backend<'_> {
             enc::sub_rsp_imm32(&mut self.core.text, frame_bytes);
         }
         for (slot, &xmm) in saved_xmm.iter().enumerate() {
-            let disp = (CALL_SHADOW_BYTES + slot as u32 * 16) as i32;
+            let disp = (call_shadow_bytes + slot as u32 * 16) as i32;
             movaps_store_rsp(&mut self.core.text, xmm, disp);
         }
 
@@ -120,27 +129,27 @@ impl X86_64Backend<'_> {
         // is read here before any argument register is written.
         self.stage_u32(STAGE_SECOND, second)?;
         let mem0_base = map_fixed_reg(MACHINE_MEM0_BASE_REG);
-        if C_ARG2 != STAGE_LEN {
-            enc::mov_rr_64(&mut self.core.text, C_ARG2, STAGE_LEN);
+        if arg2 != STAGE_LEN {
+            enc::mov_rr_64(&mut self.core.text, arg2, STAGE_LEN);
         }
         let symbol = match op {
             Mem0Bulk::Copy => {
-                enc::lea_sum(&mut self.core.text, true, C_ARG1, mem0_base, STAGE_SECOND);
+                enc::lea_sum(&mut self.core.text, true, arg1, mem0_base, STAGE_SECOND);
                 crate::arch::common::types::HostSymbol::Memmove
             }
             Mem0Bulk::Fill => {
-                if C_ARG1 != STAGE_SECOND {
-                    enc::mov_rr_32(&mut self.core.text, C_ARG1, STAGE_SECOND);
+                if arg1 != STAGE_SECOND {
+                    enc::mov_rr_32(&mut self.core.text, arg1, STAGE_SECOND);
                 }
                 crate::arch::common::types::HostSymbol::Memset
             }
         };
-        enc::lea_sum(&mut self.core.text, true, C_ARG0, mem0_base, STAGE_DEST);
+        enc::lea_sum(&mut self.core.text, true, arg0, mem0_base, STAGE_DEST);
         self.materialize_host_symbol(X86Reg::RAX, symbol, 0);
         enc::call_reg(&mut self.core.text, X86Reg::RAX);
 
         for (slot, &xmm) in saved_xmm.iter().enumerate() {
-            let disp = (CALL_SHADOW_BYTES + slot as u32 * 16) as i32;
+            let disp = (call_shadow_bytes + slot as u32 * 16) as i32;
             movaps_load_rsp(&mut self.core.text, xmm, disp);
         }
         if frame_bytes != 0 {
@@ -204,11 +213,14 @@ impl X86_64Backend<'_> {
                 .is_none_or(|(remaining, terminator)| reg_live_after(remaining, terminator, reg))
         };
 
+        let target_abi = self.core.compiled.target().abi;
+        let callee_saved_gp = callconv::callee_saved_gp(target_abi);
+        let callee_saved_xmm = callconv::callee_saved_xmm(target_abi);
         let mut gp = collections::Vec::new();
         for index in 0..u16::from(config.gp_dynamic_budget) {
             let reg = MachineReg(MACHINE_FIXED_REG_COUNT + index);
             let mapped = abi::map_reg_with_config(reg, config)?;
-            if !CALLEE_SAVED_GP.contains(&mapped) && live(reg) {
+            if !callee_saved_gp.contains(&mapped) && live(reg) {
                 gp.push(mapped);
             }
         }
@@ -217,7 +229,7 @@ impl X86_64Backend<'_> {
             let reg = MachineReg(config.first_fp_reg() + index as u16);
             let mapped = abi::fp_machine_reg(index)
                 .ok_or_else(|| WasmError::internal("x86_64 FP dynamic lane has no XMM"))?;
-            if !CALLEE_SAVED_XMM.contains(&mapped) && live(reg) {
+            if !callee_saved_xmm.contains(&mapped) && live(reg) {
                 xmm.push(mapped);
             }
         }

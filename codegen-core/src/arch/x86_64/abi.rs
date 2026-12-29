@@ -89,8 +89,8 @@ const _: () = assert!(
 );
 
 #[inline]
-pub(super) fn callee_saved_gp_regs() -> &'static [X86Reg] {
-    callconv::CALLEE_SAVED_GP
+pub(super) fn callee_saved_gp_regs(abi: crate::target::TargetAbi) -> &'static [X86Reg] {
+    callconv::callee_saved_gp(abi)
 }
 
 // ── C ABI boundary registers ─────────────────────────────────────────────────
@@ -99,11 +99,8 @@ pub(super) fn callee_saved_gp_regs() -> &'static [X86Reg] {
 // caller-clobbered dynamic or scratch regs, but must not alias the fixed
 // MachineIR roles. Boundary lowering is what makes that safe: SSA values are
 // dead at the boundary and local state has already been published.
-//
-// The actual values live in `callconv::sysv` / `callconv::win64`; re-exported
-// here so existing `use super::abi::{C_ARG0, ...}` imports keep working.
 
-pub(super) use super::callconv::{C_ARG0, C_ARG1, C_ARG2, C_RET0};
+pub(super) use super::callconv::{c_arg0, c_arg1, c_arg2, C_RET0};
 
 // ── Wasm-to-wasm return lanes ────────────────────────────────────────────────
 //
