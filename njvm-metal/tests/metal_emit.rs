@@ -666,24 +666,20 @@ fn metal_emit_subgroup_barrier_and_shared_atomics() {
                 },
                 GpuStmt::GlobalAtomic {
                     op: AtomicOp::Cmpxchg,
-                    width: 8,
+                    width: 4,
                     addr: GpuExpr::ParamGet(0),
                     val: Some(GpuExpr::Const {
-                        ty: GpuScalarType::U64,
-                        val: ConstVal::I64(0),
+                        ty: GpuScalarType::U32,
+                        val: ConstVal::I32(0),
                     }),
-                    replacement: Some(GpuExpr::Convert {
-                        from: GpuScalarType::U32,
-                        to: GpuScalarType::U64,
-                        val: Box::new(GpuExpr::Binary {
-                            op: BinaryOp::Add,
-                            lhs: Box::new(GpuExpr::Builtin(GpuBuiltin::SubgroupId)),
-                            rhs: Box::new(GpuExpr::Builtin(GpuBuiltin::SubgroupSize)),
-                            op_ty: GpuScalarType::U32,
-                            res_ty: GpuScalarType::U32,
-                        }),
+                    replacement: Some(GpuExpr::Binary {
+                        op: BinaryOp::Add,
+                        lhs: Box::new(GpuExpr::Builtin(GpuBuiltin::SubgroupId)),
+                        rhs: Box::new(GpuExpr::Builtin(GpuBuiltin::SubgroupSize)),
+                        op_ty: GpuScalarType::U32,
+                        res_ty: GpuScalarType::U32,
                     }),
-                    dest: Some(1),
+                    dest: Some(0),
                 },
                 GpuStmt::Return,
             ],
@@ -705,7 +701,65 @@ fn metal_emit_subgroup_barrier_and_shared_atomics() {
     assert!(msl.contains("[[simdgroup_index_in_threadgroup]]"));
     assert!(msl.contains("[[thread_index_in_simdgroup]]"));
     assert!(msl.contains("[[threads_per_simdgroup]]"));
-    assert!(msl.contains("reinterpret_cast<device atomic_ulong*>"));
+    assert!(msl.contains("reinterpret_cast<device atomic_uint*>"));
     assert!(msl.contains("atomic_compare_exchange_weak_explicit("));
     maybe_xcrun_metal_validate("sg_atomic", &msl);
+}
+
+#[test]
+fn metal_emit_rejects_64bit_global_atomics() {
+    use njvm_gpu_lower::{
+        GpuExpr, GpuKernelFn, GpuModule, GpuParam, GpuScalarType, GpuStmt, LoweredKernelStats,
+    };
+    use njvm_metal::emit_kernel_msl;
+
+    for op in [AtomicOp::Add, AtomicOp::Cmpxchg, AtomicOp::Load] {
+        let gpu = GpuModule {
+            shared_vars: vec![],
+            kernels: vec![GpuKernelFn {
+                name: "g64_atomic".into(),
+                workgroup_size: [32, 1, 1],
+                params: vec![GpuParam {
+                    name: "arg0".into(),
+                    ty: GpuScalarType::U64,
+                    offset: 0,
+                }],
+                locals: vec![GpuScalarType::U64],
+                call_stack_slots: 0,
+                arg_reg_slots: 0,
+                body: vec![
+                    GpuStmt::GlobalAtomic {
+                        op,
+                        width: 8,
+                        addr: GpuExpr::ParamGet(0),
+                        val: if op == AtomicOp::Load {
+                            None
+                        } else {
+                            Some(GpuExpr::Const {
+                                ty: GpuScalarType::U64,
+                                val: ConstVal::I64(1),
+                            })
+                        },
+                        replacement: if op == AtomicOp::Cmpxchg {
+                            Some(GpuExpr::Const {
+                                ty: GpuScalarType::U64,
+                                val: ConstVal::I64(2),
+                            })
+                        } else {
+                            None
+                        },
+                        dest: Some(0),
+                    },
+                    GpuStmt::Return,
+                ],
+                stats: LoweredKernelStats::default(),
+            }],
+        };
+        let err = emit_kernel_msl(&gpu, 0)
+            .expect_err("64-bit global atomic should be rejected in MSL 3.x");
+        assert!(
+            err.message.contains("64-bit global atomic"),
+            "unexpected error: {err}"
+        );
+    }
 }

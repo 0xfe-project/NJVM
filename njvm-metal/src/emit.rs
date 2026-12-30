@@ -576,17 +576,22 @@ impl<'a> MslBuilder<'a> {
                 replacement,
                 dest,
             } => {
-                let is64 = *width == 8;
+                if *width == 8 && !matches!(op, AtomicOp::Fence | AtomicOp::Wait | AtomicOp::Notify)
+                {
+                    return Err(MetalError {
+                        message: format!(
+                            "64-bit global atomic {op:?} is unsupported in MSL 3.x (atomic_ulong only supports min/max)"
+                        ),
+                    });
+                }
                 let a = self.emit_expr(addr)?;
-                let atomic_ty = if is64 { "atomic_ulong" } else { "atomic_uint" };
-                let val_ty = if is64 { "uint64_t" } else { "uint32_t" };
-                let ptr_expr = format!("reinterpret_cast<device {atomic_ty}*>({a})");
+                let ptr_expr = format!("reinterpret_cast<device atomic_uint*>({a})");
                 self.emit_atomic_op(
                     *op,
                     "device",
-                    atomic_ty,
-                    val_ty,
-                    is64,
+                    "atomic_uint",
+                    "uint32_t",
+                    false,
                     &ptr_expr,
                     val.as_ref(),
                     replacement.as_ref(),
