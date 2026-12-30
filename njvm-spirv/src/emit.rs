@@ -248,6 +248,151 @@ impl FeatureFlags {
     }
 }
 
+/// Extract a kernel parameter base index from an address expression (e.g. ParamGet(p) + off).
+fn extract_param_base(expr: &GpuExpr) -> Option<u32> {
+    match expr {
+        GpuExpr::ParamGet(p) => Some(*p),
+        GpuExpr::Binary {
+            op: BinaryOp::Add,
+            lhs,
+            rhs,
+            op_ty: GpuScalarType::U64,
+            res_ty: GpuScalarType::U64,
+        } => extract_param_base(lhs).or_else(|| extract_param_base(rhs)),
+        _ => None,
+    }
+}
+
+/// Determine which U64 kernel parameters are strictly read-only (never stored or atomically accessed).
+fn analyze_ro_params(k: &GpuKernelFn) -> Vec<bool> {
+    let mut loaded = vec![false; k.params.len()];
+    let mut written = vec![false; k.params.len()];
+
+    fn scan_expr(e: &GpuExpr, loaded: &mut [bool]) {
+        match e {
+            GpuExpr::GlobalLoad { addr, .. } => {
+                if let Some(p) = extract_param_base(addr) {
+                    if let Some(s) = loaded.get_mut(p as usize) {
+                        *s = true;
+                    }
+                }
+                scan_expr(addr, loaded);
+            }
+            GpuExpr::CallStackLoad { index } => scan_expr(index, loaded),
+            GpuExpr::SharedLoad { byte_offset, .. } => scan_expr(byte_offset, loaded),
+            GpuExpr::Binary { lhs, rhs, .. } => {
+                scan_expr(lhs, loaded);
+                scan_expr(rhs, loaded);
+            }
+            GpuExpr::Unary { val, .. }
+            | GpuExpr::Convert { val, .. }
+            | GpuExpr::Bitcast { val, .. } => scan_expr(val, loaded),
+            GpuExpr::Select {
+                cond,
+                then_val,
+                else_val,
+                ..
+            } => {
+                scan_expr(cond, loaded);
+                scan_expr(then_val, loaded);
+                scan_expr(else_val, loaded);
+            }
+            _ => {}
+        }
+    }
+
+    fn scan_stmts(stmts: &[GpuStmt], loaded: &mut [bool], written: &mut [bool]) {
+        for s in stmts {
+            match s {
+                GpuStmt::LocalSet { val, .. } | GpuStmt::ArgRegStore { val, .. } => {
+                    scan_expr(val, loaded);
+                }
+                GpuStmt::CallStackStore { index, val } => {
+                    scan_expr(index, loaded);
+                    scan_expr(val, loaded);
+                }
+                GpuStmt::GlobalStore { addr, val, .. } => {
+                    if let Some(p) = extract_param_base(addr) {
+                        if let Some(w) = written.get_mut(p as usize) {
+                            *w = true;
+                        }
+                    }
+                    scan_expr(addr, loaded);
+                    scan_expr(val, loaded);
+                }
+                GpuStmt::SharedStore {
+                    byte_offset, val, ..
+                } => {
+                    scan_expr(byte_offset, loaded);
+                    scan_expr(val, loaded);
+                }
+                GpuStmt::GlobalAtomic {
+                    addr,
+                    val,
+                    replacement,
+                    ..
+                } => {
+                    if let Some(p) = extract_param_base(addr) {
+                        if let Some(w) = written.get_mut(p as usize) {
+                            *w = true;
+                        }
+                    }
+                    scan_expr(addr, loaded);
+                    if let Some(v) = val {
+                        scan_expr(v, loaded);
+                    }
+                    if let Some(r) = replacement {
+                        scan_expr(r, loaded);
+                    }
+                }
+                GpuStmt::SharedAtomic {
+                    byte_offset,
+                    val,
+                    replacement,
+                    ..
+                } => {
+                    scan_expr(byte_offset, loaded);
+                    if let Some(v) = val {
+                        scan_expr(v, loaded);
+                    }
+                    if let Some(r) = replacement {
+                        scan_expr(r, loaded);
+                    }
+                }
+                GpuStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    scan_expr(cond, loaded);
+                    scan_stmts(then_body, loaded, written);
+                    scan_stmts(else_body, loaded, written);
+                }
+                GpuStmt::Switch {
+                    scrutinee,
+                    cases,
+                    default,
+                } => {
+                    scan_expr(scrutinee, loaded);
+                    for (_, b) in cases {
+                        scan_stmts(b, loaded, written);
+                    }
+                    scan_stmts(default, loaded, written);
+                }
+                GpuStmt::Loop { body, .. } => scan_stmts(body, loaded, written),
+                _ => {}
+            }
+        }
+    }
+
+    scan_stmts(&k.body, &mut loaded, &mut written);
+    k.params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| p.ty == GpuScalarType::U64 && loaded[i] && !written[i])
+        .collect()
+}
+
 struct SpirvBuilder<'a> {
     module: &'a GpuModule,
     kernel: &'a GpuKernelFn,
@@ -295,6 +440,10 @@ struct SpirvBuilder<'a> {
 
     // PhysicalStorageBuffer wrapper structs: elem_ty_id -> (struct_ty, ptr_psb_struct, ptr_psb_elem)
     psb_wrappers: HashMap<u32, (u32, u32, u32)>,
+    psb_ro_wrappers: HashMap<u32, (u32, u32, u32)>,
+    ro_params: Vec<bool>,
+    param_vals: Vec<u32>,
+    builtin_vals: HashMap<GpuBuiltin, u32>,
 
     // Interface & variables
     interface_vars: Vec<u32>,
@@ -313,6 +462,7 @@ struct SpirvBuilder<'a> {
 impl<'a> SpirvBuilder<'a> {
     fn new(module: &'a GpuModule, kernel: &'a GpuKernelFn) -> Self {
         let features = FeatureFlags::scan(module, kernel);
+        let ro_params = analyze_ro_params(kernel);
         Self {
             module,
             kernel,
@@ -352,6 +502,10 @@ impl<'a> SpirvBuilder<'a> {
             const_true: None,
             const_false: None,
             psb_wrappers: HashMap::new(),
+            psb_ro_wrappers: HashMap::new(),
+            ro_params,
+            param_vals: Vec::new(),
+            builtin_vals: HashMap::new(),
             interface_vars: Vec::new(),
             builtin_vars: BTreeMap::new(),
             pc_var: None,
@@ -532,6 +686,34 @@ impl<'a> SpirvBuilder<'a> {
         let ptr_el = self.ptr_type(SC_PHYSICAL_STORAGE_BUFFER, elem_ty);
         let res = (st_ty, ptr_st, ptr_el);
         self.psb_wrappers.insert(elem_ty, res);
+        res
+    }
+
+    fn psb_ro_wrapper(&mut self, elem_ty: u32) -> (u32, u32, u32) {
+        if let Some(&v) = self.psb_ro_wrappers.get(&elem_ty) {
+            return v;
+        }
+        let st_ty = self.alloc_id();
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_STRUCT,
+            &[st_ty, elem_ty],
+        );
+        push_inst(&mut self.annotations, OP_DECORATE, &[st_ty, DEC_BLOCK]);
+        push_inst(
+            &mut self.annotations,
+            OP_MEMBER_DECORATE,
+            &[st_ty, 0, DEC_OFFSET, 0],
+        );
+        push_inst(
+            &mut self.annotations,
+            OP_MEMBER_DECORATE,
+            &[st_ty, 0, DEC_NON_WRITABLE],
+        );
+        let ptr_st = self.ptr_type(SC_PHYSICAL_STORAGE_BUFFER, st_ty);
+        let ptr_el = self.ptr_type(SC_PHYSICAL_STORAGE_BUFFER, elem_ty);
+        let res = (st_ty, ptr_st, ptr_el);
+        self.psb_ro_wrappers.insert(elem_ty, res);
         res
     }
 
@@ -784,6 +966,72 @@ impl<'a> SpirvBuilder<'a> {
                 &[ptr_fn, var_id, SC_FUNCTION],
             );
             self.arg_reg_var = Some(var_id);
+        }
+
+        // Preload push-constant parameters and GPU builtins in the entry block so loops reuse SSA values.
+        if let Some(pc_var) = self.pc_var {
+            for i in 0..self.kernel.params.len() {
+                let p_ty = self.kernel.params[i].ty;
+                let ty_id = self.scalar_ty_id(p_ty);
+                let ptr_ty = self.ptr_type(SC_PUSH_CONSTANT, ty_id);
+                let member_idx = self.const_u32(i as u32);
+                let ptr = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_ty, ptr, pc_var, member_idx],
+                );
+                let val = self.alloc_id();
+                push_inst(&mut self.func_body, OP_LOAD, &[ty_id, val, ptr]);
+                self.param_vals.push(val);
+            }
+        }
+        let mut loaded_vec3: HashMap<u32, u32> = HashMap::new();
+        let mut bi_list: Vec<GpuBuiltin> = self.features.builtins.iter().copied().collect();
+        bi_list.sort_by_key(|b| *b as u32);
+        for b in bi_list {
+            let (spv_bi, comp): (u32, Option<u32>) = match b {
+                GpuBuiltin::GlobalInvocationIdX => (BUILTIN_GLOBAL_INVOCATION_ID, Some(0)),
+                GpuBuiltin::GlobalInvocationIdY => (BUILTIN_GLOBAL_INVOCATION_ID, Some(1)),
+                GpuBuiltin::GlobalInvocationIdZ => (BUILTIN_GLOBAL_INVOCATION_ID, Some(2)),
+                GpuBuiltin::LocalInvocationIdX => (BUILTIN_LOCAL_INVOCATION_ID, Some(0)),
+                GpuBuiltin::LocalInvocationIdY => (BUILTIN_LOCAL_INVOCATION_ID, Some(1)),
+                GpuBuiltin::LocalInvocationIdZ => (BUILTIN_LOCAL_INVOCATION_ID, Some(2)),
+                GpuBuiltin::WorkgroupIdX => (BUILTIN_WORKGROUP_ID, Some(0)),
+                GpuBuiltin::WorkgroupIdY => (BUILTIN_WORKGROUP_ID, Some(1)),
+                GpuBuiltin::WorkgroupIdZ => (BUILTIN_WORKGROUP_ID, Some(2)),
+                GpuBuiltin::NumWorkgroupsX => (BUILTIN_NUM_WORKGROUPS, Some(0)),
+                GpuBuiltin::NumWorkgroupsY => (BUILTIN_NUM_WORKGROUPS, Some(1)),
+                GpuBuiltin::NumWorkgroupsZ => (BUILTIN_NUM_WORKGROUPS, Some(2)),
+                GpuBuiltin::SubgroupId => (BUILTIN_SUBGROUP_ID, None),
+                GpuBuiltin::SubgroupLocalInvocationId => {
+                    (BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID, None)
+                }
+                GpuBuiltin::SubgroupSize => (BUILTIN_SUBGROUP_SIZE, None),
+                GpuBuiltin::WorkgroupSizeX
+                | GpuBuiltin::WorkgroupSizeY
+                | GpuBuiltin::WorkgroupSizeZ => continue,
+            };
+            let var = self.builtin_vars[&spv_bi];
+            let val = if let Some(c) = comp {
+                let vec_val = *loaded_vec3.entry(spv_bi).or_insert_with(|| {
+                    let v = self.alloc_id();
+                    push_inst(&mut self.func_body, OP_LOAD, &[self.ty_uvec3, v, var]);
+                    v
+                });
+                let res = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_COMPOSITE_EXTRACT,
+                    &[self.ty_u32, res, vec_val, c],
+                );
+                res
+            } else {
+                let res = self.alloc_id();
+                push_inst(&mut self.func_body, OP_LOAD, &[self.ty_u32, res, var]);
+                res
+            };
+            self.builtin_vals.insert(b, val);
         }
 
         // Emit function body
@@ -1113,17 +1361,46 @@ impl<'a> SpirvBuilder<'a> {
 
                 push_inst(&mut self.func_body, OP_BRANCH, &[header_lbl]);
                 push_inst(&mut self.func_body, OP_LABEL, &[header_lbl]);
-                push_inst(
-                    &mut self.func_body,
-                    OP_LOOP_MERGE,
-                    &[merge_lbl, cont_lbl, CONTROL_NONE],
-                );
-                push_inst(&mut self.func_body, OP_BRANCH, &[body_lbl]);
+                let head_exit = match body.first() {
+                    Some(GpuStmt::If {
+                        cond,
+                        then_body,
+                        else_body,
+                    }) if else_body.is_empty()
+                        && then_body.len() == 1
+                        && matches!(then_body[0], GpuStmt::Break) =>
+                    {
+                        Some(cond)
+                    }
+                    _ => None,
+                };
+                let body_slice = if let Some(exit_cond) = head_exit {
+                    let cond_id = self.emit_expr(exit_cond)?;
+                    push_inst(
+                        &mut self.func_body,
+                        OP_LOOP_MERGE,
+                        &[merge_lbl, cont_lbl, CONTROL_NONE],
+                    );
+                    push_inst(
+                        &mut self.func_body,
+                        OP_BRANCH_CONDITIONAL,
+                        &[cond_id, merge_lbl, body_lbl],
+                    );
+                    &body[1..]
+                } else {
+                    push_inst(
+                        &mut self.func_body,
+                        OP_LOOP_MERGE,
+                        &[merge_lbl, cont_lbl, CONTROL_NONE],
+                    );
+                    push_inst(&mut self.func_body, OP_BRANCH, &[body_lbl]);
+                    body.as_slice()
+                };
 
                 push_inst(&mut self.func_body, OP_LABEL, &[body_lbl]);
                 self.loop_stack.push((merge_lbl, cont_lbl));
                 self.terminated = false;
-                self.emit_stmts(body)?;
+                self.emit_stmts(body_slice)?;
                 self.loop_stack.pop();
                 if !self.terminated {
                     push_inst(&mut self.func_body, OP_BRANCH, &[cont_lbl]);
@@ -1389,22 +1666,12 @@ impl<'a> SpirvBuilder<'a> {
                 Ok(res)
             }
             GpuExpr::ParamGet(idx) => {
-                let pc_var = self.pc_var.ok_or_else(|| SpirvError {
-                    message: "ParamGet with no kernel params".into(),
-                })?;
-                let p = &self.kernel.params[*idx as usize];
-                let ty_id = self.scalar_ty_id(p.ty);
-                let ptr_ty = self.ptr_type(SC_PUSH_CONSTANT, ty_id);
-                let member_idx = self.const_u32(*idx);
-                let ptr = self.alloc_id();
-                push_inst(
-                    &mut self.func_body,
-                    OP_ACCESS_CHAIN,
-                    &[ptr_ty, ptr, pc_var, member_idx],
-                );
-                let res = self.alloc_id();
-                push_inst(&mut self.func_body, OP_LOAD, &[ty_id, res, ptr]);
-                Ok(res)
+                self.param_vals
+                    .get(*idx as usize)
+                    .copied()
+                    .ok_or_else(|| SpirvError {
+                        message: "ParamGet with no kernel params".into(),
+                    })
             }
             GpuExpr::Builtin(b) => {
                 match b {
@@ -1439,6 +1706,9 @@ impl<'a> SpirvBuilder<'a> {
                     GpuBuiltin::SubgroupSize => (BUILTIN_SUBGROUP_SIZE, None),
                     _ => unreachable!(),
                 };
+                if let Some(&cached) = self.builtin_vals.get(b) {
+                    return Ok(cached);
+                }
                 let var = self.builtin_vars[&spv_bi];
                 if let Some(c) = comp {
                     let vec_val = self.alloc_id();
@@ -1491,7 +1761,14 @@ impl<'a> SpirvBuilder<'a> {
             GpuExpr::GlobalLoad { addr, width, align } => {
                 let addr_id = self.emit_expr(addr)?;
                 let mem_ty = self.mem_width_ty(*width);
-                let (_, ptr_st, ptr_el) = self.psb_wrapper(mem_ty);
+                let is_ro = extract_param_base(addr)
+                    .and_then(|p| self.ro_params.get(p as usize).copied())
+                    .unwrap_or(false);
+                let (_, ptr_st, ptr_el) = if is_ro {
+                    self.psb_ro_wrapper(mem_ty)
+                } else {
+                    self.psb_wrapper(mem_ty)
+                };
                 let st_ptr = self.alloc_id();
                 push_inst(
                     &mut self.func_body,

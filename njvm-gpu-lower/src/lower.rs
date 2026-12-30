@@ -48,7 +48,7 @@ impl std::fmt::Display for LowerError {
 impl std::error::Error for LowerError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PtrOrigin {
+pub(crate) enum PtrOrigin {
     Unknown,
     Shared(u32),
     Global,
@@ -70,14 +70,25 @@ fn analyze_shared_origins_bb(flat: &FlatFunction) -> Vec<Vec<PtrOrigin>> {
     let nbb = flat.blocks.len();
     let nloc = flat.local_types.len();
     let mut in_states: Vec<Vec<PtrOrigin>> = vec![vec![PtrOrigin::Unknown; nloc]; nbb];
+    let mut visited = vec![false; nbb];
     if nbb > 0 {
-        for state in in_states[0].iter_mut().take(flat.params.len().min(nloc)) {
-            *state = PtrOrigin::Global;
+        let entry = flat.entry_bb as usize;
+        if entry < nbb {
+            visited[entry] = true;
+            for state in in_states[entry]
+                .iter_mut()
+                .take(flat.params.len().min(nloc))
+            {
+                *state = PtrOrigin::Global;
+            }
         }
     }
-    for _ in 0..32 {
+    for _ in 0..64 {
         let mut changed = false;
         for bi in 0..nbb {
+            if !visited[bi] {
+                continue;
+            }
             let mut cur = in_states[bi].clone();
             for op in &flat.blocks[bi].ops {
                 if let FlatOp::LocalSet { idx, val } = op {
@@ -91,6 +102,10 @@ fn analyze_shared_origins_bb(flat: &FlatFunction) -> Vec<Vec<PtrOrigin>> {
                 let si = succ as usize;
                 if si >= nbb {
                     continue;
+                }
+                if !visited[si] {
+                    visited[si] = true;
+                    changed = true;
                 }
                 for li in 0..nloc {
                     let joined = in_states[si][li].join(cur[li]);
@@ -108,9 +123,10 @@ fn analyze_shared_origins_bb(flat: &FlatFunction) -> Vec<Vec<PtrOrigin>> {
     in_states
 }
 
-fn expr_origin(e: &Expr, origins: &[PtrOrigin]) -> PtrOrigin {
+pub(crate) fn expr_origin(e: &Expr, origins: &[PtrOrigin]) -> PtrOrigin {
     match e {
         Expr::GpuSharedAddr(idx) => PtrOrigin::Shared(*idx),
+        Expr::Const { .. } | Expr::GpuBuiltin(_) => PtrOrigin::Unknown,
         Expr::LocalGet(idx) => origins
             .get(*idx as usize)
             .copied()
@@ -120,10 +136,13 @@ fn expr_origin(e: &Expr, origins: &[PtrOrigin]) -> PtrOrigin {
             let r = expr_origin(rhs, origins);
             match (l, r) {
                 (PtrOrigin::Shared(v), _) | (_, PtrOrigin::Shared(v)) => PtrOrigin::Shared(v),
-                _ => PtrOrigin::Global,
+                (PtrOrigin::Global, _) | (_, PtrOrigin::Global) => PtrOrigin::Global,
+                _ => PtrOrigin::Unknown,
             }
         }
-        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => expr_origin(val, origins),
+        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } | Expr::Unary { val, .. } => {
+            expr_origin(val, origins)
+        }
         Expr::Select {
             then_val, else_val, ..
         } => expr_origin(then_val, origins).join(expr_origin(else_val, origins)),
@@ -251,7 +270,7 @@ fn unpack_from_u64(val: GpuExpr, ty: GpuScalarType) -> GpuExpr {
     }
 }
 
-fn coerce_expr(expr: GpuExpr, from: GpuScalarType, to: GpuScalarType) -> GpuExpr {
+pub(crate) fn coerce_expr(expr: GpuExpr, from: GpuScalarType, to: GpuScalarType) -> GpuExpr {
     if from == to {
         return expr;
     }
@@ -378,6 +397,56 @@ fn lower_kernel(
             offset: pc_offset,
         });
         pc_offset += gty.byte_size();
+    }
+
+    // Fast path: reducible, call-free kernel -> native structured control flow
+    // (no top-level while(true){switch(state)} state machine, no barrier ring buffer).
+    if !cg.has_calls && !had_irreducible_cfg {
+        let ff = &flat_funcs[&k_fid];
+        let origins = &shared_origins[&k_fid];
+        if let Some(structured_body) =
+            crate::structurize::try_structurize_kernel(ff, origins, 0, &cg.fn_table)
+        {
+            let locals: Vec<GpuScalarType> = ff
+                .local_types
+                .iter()
+                .map(|&ty| GpuScalarType::from_ir(ty))
+                .collect();
+            let mut body: Vec<GpuStmt> =
+                Vec::with_capacity(params.len() + structured_body.len() + 1);
+            for (pi, _) in params.iter().enumerate() {
+                body.push(GpuStmt::LocalSet {
+                    idx: pi as u32,
+                    val: GpuExpr::ParamGet(pi as u32),
+                });
+            }
+            body.extend(structured_body);
+            if !matches!(body.last(), Some(GpuStmt::Return)) {
+                body.push(GpuStmt::Return);
+            }
+            let stats = LoweredKernelStats {
+                had_irreducible_cfg: false,
+                had_recursion: false,
+                had_indirect_calls: false,
+                had_divergent_barriers: false,
+                uses_call_stack: false,
+                uses_barrier_reconvergence: false,
+                fn_table_entries: cg.fn_table.len(),
+                state_count: 0,
+            };
+            let mut kfn = GpuKernelFn {
+                name: kernel.name.clone(),
+                workgroup_size: kernel.workgroup_size,
+                params,
+                locals,
+                call_stack_slots: 0,
+                arg_reg_slots: 0,
+                body,
+                stats,
+            };
+            crate::opt::optimize_kernel(&mut kfn);
+            return Ok(kfn);
+        }
     }
 
     // Allocate unified private locals array.
@@ -1090,15 +1159,15 @@ fn lower_kernel(
     })
 }
 
-struct ExprLowerCtx<'a> {
-    local_base: u32,
-    local_types: &'a [Type],
-    origins: &'a [PtrOrigin],
-    fn_table: &'a BTreeMap<u32, u32>,
+pub(crate) struct ExprLowerCtx<'a> {
+    pub(crate) local_base: u32,
+    pub(crate) local_types: &'a [Type],
+    pub(crate) origins: &'a [PtrOrigin],
+    pub(crate) fn_table: &'a BTreeMap<u32, u32>,
 }
 
 impl<'a> ExprLowerCtx<'a> {
-    fn lower_expr(&self, e: &Expr) -> (GpuExpr, GpuScalarType) {
+    pub(crate) fn lower_expr(&self, e: &Expr) -> (GpuExpr, GpuScalarType) {
         match e {
             Expr::Const { ty, val } => {
                 let gty = GpuScalarType::from_ir(*ty);
@@ -1243,7 +1312,7 @@ impl<'a> ExprLowerCtx<'a> {
     }
 }
 
-fn lower_flat_op(op: &FlatOp, ctx: &ExprLowerCtx<'_>, out: &mut Vec<GpuStmt>) {
+pub(crate) fn lower_flat_op(op: &FlatOp, ctx: &ExprLowerCtx<'_>, out: &mut Vec<GpuStmt>) {
     match op {
         FlatOp::Nop | FlatOp::Drop(_) => {}
         FlatOp::LocalSet { idx, val } => {

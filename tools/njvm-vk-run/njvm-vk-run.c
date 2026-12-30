@@ -273,6 +273,7 @@ int main(int argc, char **argv) {
   const char *spv_path = NULL;
   const char *entry = "main";
   uint32_t gx = 1, gy = 1, gz = 1;
+  int warmup = 0, iters = 1;
   NamedBuf bufs[32]; int nbufs = 0;
   ArgSpec args[32]; int nargs = 0;
 
@@ -284,6 +285,10 @@ int main(int argc, char **argv) {
       gx = (uint32_t)strtoul(argv[++i], NULL, 0);
       if (i + 1 < argc && argv[i + 1][0] != '-') gy = (uint32_t)strtoul(argv[++i], NULL, 0);
       if (i + 1 < argc && argv[i + 1][0] != '-') gz = (uint32_t)strtoul(argv[++i], NULL, 0);
+    } else if (strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
+      warmup = atoi(argv[++i]);
+    } else if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
+      iters = atoi(argv[++i]); if (iters < 1) iters = 1;
     } else if (strcmp(argv[i], "--buf") == 0 && i + 1 < argc) {
       if (nbufs >= 32 || !parse_buf_spec(argv[++i], &bufs[nbufs])) { fprintf(stderr, "bad --buf\n"); return 2; }
       nbufs++;
@@ -500,7 +505,7 @@ int main(int argc, char **argv) {
   VkCommandBufferAllocateInfo cbai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
   VkCommandBuffer cb = NULL;
   VK_CHECK(vkAllocateCommandBuffers(dev, &cbai, &cb));
-  VkCommandBufferBeginInfo cbbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
+  VkCommandBufferBeginInfo cbbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL };
   VK_CHECK(vkBeginCommandBuffer(cb, &cbbi));
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
   if (pc_size > 0) vkCmdPushConstants(cb, playout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pc_size, pc_bytes);
@@ -508,8 +513,32 @@ int main(int argc, char **argv) {
   VK_CHECK(vkEndCommandBuffer(cb));
 
   VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cb, 0, NULL };
-  VK_CHECK(vkQueueSubmit(queue, 1, &si, 0));
-  VK_CHECK(vkQueueWaitIdle(queue));
+  LARGE_INTEGER qpf;
+  QueryPerformanceFrequency(&qpf);
+  double *times_ms = (double *)calloc((size_t)iters, sizeof(double));
+  for (int run = -warmup; run < iters; run++) {
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    VK_CHECK(vkQueueSubmit(queue, 1, &si, 0));
+    VK_CHECK(vkQueueWaitIdle(queue));
+    QueryPerformanceCounter(&t1);
+    if (run >= 0) {
+      times_ms[run] = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)qpf.QuadPart;
+    }
+  }
+  if (warmup > 0 || iters > 1) {
+    double sum = 0.0;
+    for (int i = 0; i < iters; i++) sum += times_ms[i];
+    for (int i = 0; i < iters; i++) {
+      for (int j = i + 1; j < iters; j++) {
+        if (times_ms[j] < times_ms[i]) { double tmp = times_ms[i]; times_ms[i] = times_ms[j]; times_ms[j] = tmp; }
+      }
+    }
+    double med = (iters % 2 == 1) ? times_ms[iters / 2] : 0.5 * (times_ms[iters / 2 - 1] + times_ms[iters / 2]);
+    printf("TIMING min_ms=%.4f median_ms=%.4f avg_ms=%.4f iters=%d warmup=%d\n",
+           times_ms[0], med, sum / (double)iters, iters, warmup);
+  }
+  free(times_ms);
 
   // Read back output buffers
   for (int i = 0; i < nbufs; i++) {

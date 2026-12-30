@@ -32,6 +32,7 @@ pub const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
 // Decorations
 pub const DEC_BLOCK: u32 = 2;
 pub const DEC_BUILTIN: u32 = 11;
+pub const DEC_NON_WRITABLE: u32 = 24;
 pub const DEC_OFFSET: u32 = 35;
 
 // BuiltIns

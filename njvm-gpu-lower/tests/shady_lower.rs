@@ -531,3 +531,285 @@ fn shady_rejects_unsupported_gpu_ops() {
         );
     }
 }
+
+#[test]
+fn reducible_loop_emits_native_structured_control_flow() {
+    // Reducible counted loop: sum = 0; for (i = 0; i < n; i++) sum += a[i]; *out = sum;
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    // params: 0=a_ptr, 1=out_ptr, 2=n (u32)
+    // locals: 3=i (u32), 4=sum (f32), 5=dead_copy (u32)
+    let mut f = Function::new(
+        vec![Type::Ptr, Type::Ptr, Type::U32],
+        vec![],
+        vec![Type::U32, Type::F32, Type::U32],
+    );
+    f.body = vec![
+        Op::LocalSet {
+            idx: 3,
+            val: Expr::Const {
+                ty: Type::U32,
+                val: ConstVal::I32(0),
+            },
+        },
+        Op::LocalSet {
+            idx: 4,
+            val: Expr::Const {
+                ty: Type::F32,
+                val: ConstVal::F32(0.0f32.to_bits()),
+            },
+        },
+        // Dead local copy that opt pass should eliminate.
+        Op::LocalSet {
+            idx: 5,
+            val: Expr::LocalGet(2),
+        },
+        Op::Label {
+            id: 1,
+            params: vec![],
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Ge,
+                Expr::LocalGet(3),
+                Expr::LocalGet(2),
+                Type::U32,
+            ),
+            target: 2,
+        },
+        Op::LocalSet {
+            idx: 4,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(4),
+                Expr::Load {
+                    ty: MemType::F32,
+                    ptr: Box::new(Expr::binary(
+                        BinaryOp::Add,
+                        Expr::LocalGet(0),
+                        Expr::Convert {
+                            from: Type::U32,
+                            to: Type::Ptr,
+                            val: Box::new(Expr::binary(
+                                BinaryOp::Mul,
+                                Expr::LocalGet(3),
+                                Expr::Const {
+                                    ty: Type::U32,
+                                    val: ConstVal::I32(4),
+                                },
+                                Type::U32,
+                            )),
+                        },
+                        Type::Ptr,
+                    )),
+                    offset: 0,
+                    align: 4,
+                },
+                Type::F32,
+            ),
+        },
+        Op::LocalSet {
+            idx: 3,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(3),
+                Expr::Const {
+                    ty: Type::U32,
+                    val: ConstVal::I32(1),
+                },
+                Type::U32,
+            ),
+        },
+        Op::Jmp { target: 1 },
+        Op::Label {
+            id: 2,
+            params: vec![],
+        },
+        Op::Store {
+            ty: MemType::F32,
+            ptr: Expr::LocalGet(1),
+            val: Expr::LocalGet(4),
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(f);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "reducible_sum".into(),
+        workgroup_size: [64, 1, 1],
+    });
+
+    njvm_ir::verify_module(&m).expect("ir verifies");
+    let gpu = lower_module_to_gpu(&m, &LowerOptions::default()).expect("lower");
+    verify_gpu_module(&gpu).expect("verify gpu");
+
+    let k = &gpu.kernels[0];
+    assert_eq!(
+        k.stats.state_count, 0,
+        "reducible kernel must not use state-machine switch"
+    );
+    assert!(!k.stats.had_irreducible_cfg);
+    assert!(!k.stats.uses_barrier_reconvergence);
+    // Must have a native Loop and zero Switch statements.
+    fn has_switch(stmts: &[GpuStmt]) -> bool {
+        stmts.iter().any(|s| match s {
+            GpuStmt::Switch { .. } => true,
+            GpuStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => has_switch(then_body) || has_switch(else_body),
+            GpuStmt::Loop { body, .. } => has_switch(body),
+            _ => false,
+        })
+    }
+    fn has_loop(stmts: &[GpuStmt]) -> bool {
+        stmts.iter().any(|s| match s {
+            GpuStmt::Loop { .. } => true,
+            GpuStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => has_loop(then_body) || has_loop(else_body),
+            _ => false,
+        })
+    }
+    assert!(!has_switch(&k.body), "reducible loop must not emit Switch");
+    assert!(has_loop(&k.body), "reducible loop must emit native Loop");
+    // Dead local 5 + parameter copy compaction should reduce local count well below original 6.
+    assert!(
+        k.locals.len() <= 3,
+        "expected compacted locals <= 3, got {}",
+        k.locals.len()
+    );
+}
+
+#[test]
+fn uniform_barrier_inside_reducible_loop_avoids_reconvergence_ring() {
+    // Uniform loop with workgroup barrier (like tiled GEMM / reduction):
+    // for (t = 0; t < tiles; t++) { shared[lid] = ...; barrier(); }
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    m.gpu_shared_vars.push(GpuSharedVar {
+        name: "tile".into(),
+        elem_ty: Type::U32,
+        elem_count: 64,
+        align: 4,
+    });
+    // params: 0=out_ptr, 1=tiles (u32)
+    // locals: 2=t (u32), 3=lid (u32)
+    let mut f = Function::new(
+        vec![Type::Ptr, Type::U32],
+        vec![],
+        vec![Type::U32, Type::U32],
+    );
+    f.body = vec![
+        Op::LocalSet {
+            idx: 3,
+            val: Expr::GpuBuiltin(GpuBuiltin::LocalInvocationIdX),
+        },
+        Op::LocalSet {
+            idx: 2,
+            val: Expr::Const {
+                ty: Type::U32,
+                val: ConstVal::I32(0),
+            },
+        },
+        Op::Label {
+            id: 1,
+            params: vec![],
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Ge,
+                Expr::LocalGet(2),
+                Expr::LocalGet(1),
+                Type::U32,
+            ),
+            target: 2,
+        },
+        Op::Store {
+            ty: MemType::I32,
+            ptr: Expr::binary(
+                BinaryOp::Add,
+                Expr::GpuSharedAddr(0),
+                Expr::Convert {
+                    from: Type::U32,
+                    to: Type::Ptr,
+                    val: Box::new(Expr::binary(
+                        BinaryOp::Mul,
+                        Expr::LocalGet(3),
+                        Expr::Const {
+                            ty: Type::U32,
+                            val: ConstVal::I32(4),
+                        },
+                        Type::U32,
+                    )),
+                },
+                Type::Ptr,
+            ),
+            val: Expr::LocalGet(2),
+            offset: 0,
+            align: 4,
+        },
+        Op::GpuBarrier {
+            kind: GpuBarrierKind::Control,
+            scope: GpuScope::Workgroup,
+        },
+        Op::LocalSet {
+            idx: 2,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(2),
+                Expr::Const {
+                    ty: Type::U32,
+                    val: ConstVal::I32(1),
+                },
+                Type::U32,
+            ),
+        },
+        Op::Jmp { target: 1 },
+        Op::Label {
+            id: 2,
+            params: vec![],
+        },
+        Op::Store {
+            ty: MemType::I32,
+            ptr: Expr::LocalGet(0),
+            val: Expr::Load {
+                ty: MemType::I32,
+                ptr: Box::new(Expr::GpuSharedAddr(0)),
+                offset: 0,
+                align: 4,
+            },
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(f);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "tiled_uniform_barrier".into(),
+        workgroup_size: [64, 1, 1],
+    });
+
+    njvm_ir::verify_module(&m).expect("ir verifies");
+    let gpu = lower_module_to_gpu(&m, &LowerOptions::default()).expect("lower");
+    verify_gpu_module(&gpu).expect("verify gpu");
+
+    let k = &gpu.kernels[0];
+    assert_eq!(
+        k.stats.state_count, 0,
+        "uniform barrier loop should stay structured"
+    );
+    assert!(
+        !k.stats.uses_barrier_reconvergence,
+        "no 3-slot ring buffer needed"
+    );
+    assert_eq!(count_barriers(&k.body), 1);
+    assert!(
+        gpu.shared_vars.iter().all(|s| !s.internal),
+        "no internal barrier ring var"
+    );
+}

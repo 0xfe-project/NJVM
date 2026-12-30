@@ -274,9 +274,7 @@ fn metal_emit_shared_memory_barriers_and_atomics() {
         "shared decl missing:
 {msl}"
     );
-    assert!(
-        msl.contains("threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);")
-    );
+    assert!(msl.contains("threadgroup_barrier(mem_flags::mem_threadgroup);"));
     assert!(msl.contains("reinterpret_cast<device atomic_uint*>"));
     assert!(msl.contains("atomic_fetch_add_explicit("));
     maybe_xcrun_metal_validate("reduce", &msl);
@@ -609,9 +607,7 @@ fn metal_emit_divergent_barrier_reconvergence() {
     njvm_ir::verify_module(&m).unwrap();
     let msl = compile_module_to_metal(&m, Some("div_barrier")).unwrap();
 
-    assert!(
-        msl.contains("threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);")
-    );
+    assert!(msl.contains("threadgroup_barrier(mem_flags::mem_threadgroup);"));
     // Outer uniform reconvergence loop + inner state-machine loop
     assert!(
         msl.matches("while (true) {").count() >= 2,
@@ -762,4 +758,134 @@ fn metal_emit_rejects_64bit_global_atomics() {
             "unexpected error: {err}"
         );
     }
+}
+
+#[test]
+fn metal_emit_reducible_loop_structured_and_restrict() {
+    // Reducible counted loop: sum = 0; for (i = 0; i < n; i++) sum += a[i]; *out = sum;
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    let mut f = Function::new(
+        vec![Type::Ptr, Type::Ptr, Type::U32],
+        vec![],
+        vec![Type::U32, Type::F32],
+    );
+    f.body = vec![
+        Op::LocalSet {
+            idx: 3,
+            val: Expr::Const {
+                ty: Type::U32,
+                val: ConstVal::I32(0),
+            },
+        },
+        Op::LocalSet {
+            idx: 4,
+            val: Expr::Const {
+                ty: Type::F32,
+                val: ConstVal::F32(0.0f32.to_bits()),
+            },
+        },
+        Op::Label {
+            id: 1,
+            params: vec![],
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Ge,
+                Expr::LocalGet(3),
+                Expr::LocalGet(2),
+                Type::U32,
+            ),
+            target: 2,
+        },
+        Op::LocalSet {
+            idx: 4,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(4),
+                Expr::Load {
+                    ty: MemType::F32,
+                    ptr: Box::new(Expr::binary(
+                        BinaryOp::Add,
+                        Expr::LocalGet(0),
+                        Expr::Convert {
+                            from: Type::U32,
+                            to: Type::Ptr,
+                            val: Box::new(Expr::binary(
+                                BinaryOp::Mul,
+                                Expr::LocalGet(3),
+                                Expr::Const {
+                                    ty: Type::U32,
+                                    val: ConstVal::I32(4),
+                                },
+                                Type::U32,
+                            )),
+                        },
+                        Type::Ptr,
+                    )),
+                    offset: 0,
+                    align: 4,
+                },
+                Type::F32,
+            ),
+        },
+        Op::LocalSet {
+            idx: 3,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(3),
+                Expr::Const {
+                    ty: Type::U32,
+                    val: ConstVal::I32(1),
+                },
+                Type::U32,
+            ),
+        },
+        Op::Jmp { target: 1 },
+        Op::Label {
+            id: 2,
+            params: vec![],
+        },
+        Op::Store {
+            ty: MemType::F32,
+            ptr: Expr::LocalGet(1),
+            val: Expr::LocalGet(4),
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(f);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "reducible_dot".into(),
+        workgroup_size: [64, 1, 1],
+    });
+    njvm_ir::verify_module(&m).unwrap();
+    let msl = compile_module_to_metal(&m, Some("reducible_dot")).unwrap();
+    assert!(
+        !msl.contains("switch ("),
+        "reducible loop must not emit switch:
+{msl}"
+    );
+    assert!(
+        !msl.contains("_brk_"),
+        "reducible loop must not emit _brk_ flag:
+{msl}"
+    );
+    assert!(
+        msl.contains("while ("),
+        "reducible loop must emit native while:
+{msl}"
+    );
+    assert!(
+        msl.contains("device const float* __restrict _p0"),
+        "read-only param should get __restrict:
+{msl}"
+    );
+    assert!(
+        msl.contains("device float* __restrict _p1"),
+        "read-write param should get __restrict:
+{msl}"
+    );
+    maybe_xcrun_metal_validate("reducible_dot", &msl);
 }

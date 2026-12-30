@@ -6,7 +6,9 @@
 //! - Every `GpuStmt::Barrier` sits at uniform control-flow depth
 //!   (never inside a divergent `If` or `Switch` or non-uniform `Loop`).
 
-use crate::ir::{GpuKernelFn, GpuModule, GpuStmt};
+use njvm_ir::GpuBuiltin;
+
+use crate::ir::{GpuExpr, GpuKernelFn, GpuModule, GpuStmt};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuVerifyError {
@@ -29,6 +31,104 @@ pub fn verify_gpu_module(module: &GpuModule) -> Result<(), GpuVerifyError> {
     Ok(())
 }
 
+fn expr_is_uniform(e: &GpuExpr, uniform_locals: &[bool]) -> bool {
+    match e {
+        GpuExpr::Const { .. } | GpuExpr::BoolConst(_) | GpuExpr::ParamGet(_) => true,
+        GpuExpr::LocalGet(i) => uniform_locals.get(*i as usize).copied().unwrap_or(false),
+        GpuExpr::Builtin(b) => matches!(
+            b,
+            GpuBuiltin::WorkgroupIdX
+                | GpuBuiltin::WorkgroupIdY
+                | GpuBuiltin::WorkgroupIdZ
+                | GpuBuiltin::NumWorkgroupsX
+                | GpuBuiltin::NumWorkgroupsY
+                | GpuBuiltin::NumWorkgroupsZ
+                | GpuBuiltin::WorkgroupSizeX
+                | GpuBuiltin::WorkgroupSizeY
+                | GpuBuiltin::WorkgroupSizeZ
+        ),
+        GpuExpr::Binary { lhs, rhs, .. } => {
+            expr_is_uniform(lhs, uniform_locals) && expr_is_uniform(rhs, uniform_locals)
+        }
+        GpuExpr::Unary { val, .. }
+        | GpuExpr::Convert { val, .. }
+        | GpuExpr::Bitcast { val, .. } => expr_is_uniform(val, uniform_locals),
+        GpuExpr::Select {
+            cond,
+            then_val,
+            else_val,
+            ..
+        } => {
+            expr_is_uniform(cond, uniform_locals)
+                && expr_is_uniform(then_val, uniform_locals)
+                && expr_is_uniform(else_val, uniform_locals)
+        }
+        GpuExpr::GlobalLoad { .. }
+        | GpuExpr::SharedLoad { .. }
+        | GpuExpr::CallStackLoad { .. }
+        | GpuExpr::ArgRegLoad(_) => false,
+    }
+}
+
+fn compute_uniform_locals(k: &GpuKernelFn) -> Vec<bool> {
+    let mut uniform = vec![true; k.locals.len()];
+    fn walk(stmts: &[GpuStmt], in_uniform: bool, uniform: &mut [bool]) -> bool {
+        let mut changed = false;
+        for s in stmts {
+            match s {
+                GpuStmt::LocalSet { idx, val } => {
+                    let i = *idx as usize;
+                    if i < uniform.len()
+                        && uniform[i]
+                        && (!in_uniform || !expr_is_uniform(val, uniform))
+                    {
+                        uniform[i] = false;
+                        changed = true;
+                    }
+                }
+                GpuStmt::GlobalAtomic { dest: Some(d), .. }
+                | GpuStmt::SharedAtomic { dest: Some(d), .. } => {
+                    let i = *d as usize;
+                    if i < uniform.len() && uniform[i] {
+                        uniform[i] = false;
+                        changed = true;
+                    }
+                }
+                GpuStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    let branch_uniform = in_uniform && expr_is_uniform(cond, uniform);
+                    changed |= walk(then_body, branch_uniform, uniform);
+                    changed |= walk(else_body, branch_uniform, uniform);
+                }
+                GpuStmt::Switch {
+                    scrutinee,
+                    cases,
+                    default,
+                } => {
+                    let branch_uniform = in_uniform && expr_is_uniform(scrutinee, uniform);
+                    for (_, b) in cases {
+                        changed |= walk(b, branch_uniform, uniform);
+                    }
+                    changed |= walk(default, branch_uniform, uniform);
+                }
+                GpuStmt::Loop {
+                    uniform: lp_u,
+                    body,
+                } => {
+                    changed |= walk(body, in_uniform && *lp_u, uniform);
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+    while walk(&k.body, true, &mut uniform) {}
+    uniform
+}
+
 fn verify_kernel(module: &GpuModule, k: &GpuKernelFn) -> Result<(), GpuVerifyError> {
     if k.workgroup_size.contains(&0) {
         return Err(GpuVerifyError {
@@ -36,13 +136,15 @@ fn verify_kernel(module: &GpuModule, k: &GpuKernelFn) -> Result<(), GpuVerifyErr
             message: "workgroup_size must be non-zero".into(),
         });
     }
-    verify_stmts(module, k, &k.body, true, 0)
+    let uniform_locals = compute_uniform_locals(k);
+    verify_stmts(module, k, &k.body, &uniform_locals, true, 0)
 }
 
 fn verify_stmts(
     module: &GpuModule,
     k: &GpuKernelFn,
     stmts: &[GpuStmt],
+    uniform_locals: &[bool],
     is_uniform: bool,
     loop_depth: usize,
 ) -> Result<(), GpuVerifyError> {
@@ -81,23 +183,56 @@ fn verify_stmts(
                 }
             }
             GpuStmt::If {
+                cond,
                 then_body,
                 else_body,
-                ..
             } => {
-                // Inside a conditional branch, control flow is potentially divergent.
-                verify_stmts(module, k, then_body, false, loop_depth)?;
-                verify_stmts(module, k, else_body, false, loop_depth)?;
+                let branch_uniform = is_uniform && expr_is_uniform(cond, uniform_locals);
+                verify_stmts(
+                    module,
+                    k,
+                    then_body,
+                    uniform_locals,
+                    branch_uniform,
+                    loop_depth,
+                )?;
+                verify_stmts(
+                    module,
+                    k,
+                    else_body,
+                    uniform_locals,
+                    branch_uniform,
+                    loop_depth,
+                )?;
             }
-            GpuStmt::Switch { cases, default, .. } => {
+            GpuStmt::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => {
+                let branch_uniform = is_uniform && expr_is_uniform(scrutinee, uniform_locals);
                 for (_, body) in cases {
-                    verify_stmts(module, k, body, false, loop_depth)?;
+                    verify_stmts(module, k, body, uniform_locals, branch_uniform, loop_depth)?;
                 }
-                verify_stmts(module, k, default, false, loop_depth)?;
+                verify_stmts(
+                    module,
+                    k,
+                    default,
+                    uniform_locals,
+                    branch_uniform,
+                    loop_depth,
+                )?;
             }
             GpuStmt::Loop { uniform, body } => {
                 let child_uniform = is_uniform && *uniform;
-                verify_stmts(module, k, body, child_uniform, loop_depth + 1)?;
+                verify_stmts(
+                    module,
+                    k,
+                    body,
+                    uniform_locals,
+                    child_uniform,
+                    loop_depth + 1,
+                )?;
             }
             GpuStmt::Nop
             | GpuStmt::CallStackStore { .. }

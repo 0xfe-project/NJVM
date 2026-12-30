@@ -97,6 +97,8 @@ int main(int argc, char **argv) {
     uint32_t gx = 1, gy = 1, gz = 1;
     NSUInteger wx = 1, wy = 1, wz = 1;
     int wg_override = 0;
+    int warmup = 0;
+    int iters = 1;
     NamedBuf bufs[32]; int nbufs = 0;
     ArgSpec args[32]; int nargs = 0;
 
@@ -112,6 +114,10 @@ int main(int argc, char **argv) {
         if (i + 1 < argc && argv[i + 1][0] != '-') wy = (NSUInteger)strtoul(argv[++i], NULL, 0);
         if (i + 1 < argc && argv[i + 1][0] != '-') wz = (NSUInteger)strtoul(argv[++i], NULL, 0);
         wg_override = 1;
+      } else if (strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
+        warmup = atoi(argv[++i]);
+      } else if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
+        iters = atoi(argv[++i]); if (iters < 1) iters = 1;
       } else if (strcmp(argv[i], "--buf") == 0 && i + 1 < argc) {
         if (nbufs >= 32 || !parse_buf_spec(argv[++i], &bufs[nbufs])) {
           fprintf(stderr, "njvm-metal-run: bad --buf\n"); return 2;
@@ -253,31 +259,52 @@ int main(int argc, char **argv) {
     uint32_t pc_size = (pc_off + 7u) & ~7u;
 
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    id<MTLCommandBuffer> cmd = [queue commandBuffer];
-    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-    [enc setComputePipelineState:pso];
-
-    // Declare indirect gpuAddress buffers resident for Metal 3.
-    for (int i = 0; i < nbufs; i++) {
-      [enc useResource:bufs[i].buf usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
-    }
-
-    if (pc_size > 0) {
-      [enc setBytes:pc_bytes length:pc_size atIndex:0];
-    }
-
     MTLSize tg_count = MTLSizeMake(gx, gy, gz);
     MTLSize tg_size = MTLSizeMake(wx, wy, wz);
-    [enc dispatchThreadgroups:tg_count threadsPerThreadgroup:tg_size];
-    [enc endEncoding];
-
-    [cmd commit];
-    [cmd waitUntilCompleted];
-    if (cmd.status == MTLCommandBufferStatusError) {
-      fprintf(stderr, "njvm-metal-run: GPU execution failed: %s\n",
-              cmd.error ? [[cmd.error localizedDescription] UTF8String] : "unknown error");
-      return 1;
+    double *times_ms = (double *)calloc((size_t)iters, sizeof(double));
+    for (int run = -warmup; run < iters; run++) {
+      @autoreleasepool {
+        id<MTLCommandBuffer> cmd = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pso];
+        for (int i = 0; i < nbufs; i++) {
+          [enc useResource:bufs[i].buf usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
+        }
+        if (pc_size > 0) {
+          [enc setBytes:pc_bytes length:pc_size atIndex:0];
+        }
+        [enc dispatchThreadgroups:tg_count threadsPerThreadgroup:tg_size];
+        [enc endEncoding];
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
+        if (cmd.status == MTLCommandBufferStatusError) {
+          fprintf(stderr, "njvm-metal-run: GPU execution failed: %s\n",
+                  cmd.error ? [[cmd.error localizedDescription] UTF8String] : "unknown error");
+          free(times_ms);
+          return 1;
+        }
+        if (run >= 0) {
+          double gpu_s = cmd.GPUEndTime - cmd.GPUStartTime;
+          times_ms[run] = (gpu_s > 0.0) ? (gpu_s * 1000.0) : ((t1 - t0) * 1000.0);
+        }
+      }
     }
+    if (warmup > 0 || iters > 1) {
+      // Sort copy for min & median
+      double sum = 0.0;
+      for (int i = 0; i < iters; i++) sum += times_ms[i];
+      for (int i = 0; i < iters; i++) {
+        for (int j = i + 1; j < iters; j++) {
+          if (times_ms[j] < times_ms[i]) { double tmp = times_ms[i]; times_ms[i] = times_ms[j]; times_ms[j] = tmp; }
+        }
+      }
+      double med = (iters % 2 == 1) ? times_ms[iters / 2] : 0.5 * (times_ms[iters / 2 - 1] + times_ms[iters / 2]);
+      printf("TIMING min_ms=%.4f median_ms=%.4f avg_ms=%.4f iters=%d warmup=%d\n",
+             times_ms[0], med, sum / (double)iters, iters, warmup);
+    }
+    free(times_ms);
 
     for (int i = 0; i < nbufs; i++) {
       if (bufs[i].out_path[0]) {

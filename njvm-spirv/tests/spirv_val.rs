@@ -569,3 +569,107 @@ fn spirv_val_divergent_barrier() {
     let spv = compile_module_to_spirv(&m, Some("div_barrier")).unwrap();
     validate_spirv("div_barrier", &spv);
 }
+
+#[test]
+fn spirv_val_reducible_loop_structured() {
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    let mut f = Function::new(
+        vec![Type::Ptr, Type::Ptr, Type::U32],
+        vec![],
+        vec![Type::U32, Type::F32],
+    );
+    f.body = vec![
+        Op::LocalSet {
+            idx: 3,
+            val: Expr::Const {
+                ty: Type::U32,
+                val: ConstVal::I32(0),
+            },
+        },
+        Op::LocalSet {
+            idx: 4,
+            val: Expr::Const {
+                ty: Type::F32,
+                val: ConstVal::F32(0.0f32.to_bits()),
+            },
+        },
+        Op::Label {
+            id: 1,
+            params: vec![],
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Ge,
+                Expr::LocalGet(3),
+                Expr::LocalGet(2),
+                Type::U32,
+            ),
+            target: 2,
+        },
+        Op::LocalSet {
+            idx: 4,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(4),
+                Expr::Load {
+                    ty: MemType::F32,
+                    ptr: Box::new(Expr::binary(
+                        BinaryOp::Add,
+                        Expr::LocalGet(0),
+                        Expr::Convert {
+                            from: Type::U32,
+                            to: Type::Ptr,
+                            val: Box::new(Expr::binary(
+                                BinaryOp::Mul,
+                                Expr::LocalGet(3),
+                                Expr::Const {
+                                    ty: Type::U32,
+                                    val: ConstVal::I32(4),
+                                },
+                                Type::U32,
+                            )),
+                        },
+                        Type::Ptr,
+                    )),
+                    offset: 0,
+                    align: 4,
+                },
+                Type::F32,
+            ),
+        },
+        Op::LocalSet {
+            idx: 3,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(3),
+                Expr::Const {
+                    ty: Type::U32,
+                    val: ConstVal::I32(1),
+                },
+                Type::U32,
+            ),
+        },
+        Op::Jmp { target: 1 },
+        Op::Label {
+            id: 2,
+            params: vec![],
+        },
+        Op::Store {
+            ty: MemType::F32,
+            ptr: Expr::LocalGet(1),
+            val: Expr::LocalGet(4),
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(f);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "reducible_dot".into(),
+        workgroup_size: [64, 1, 1],
+    });
+    njvm_ir::verify_module(&m).unwrap();
+    let spv = compile_module_to_spirv(&m, Some("reducible_dot")).unwrap();
+    validate_spirv("reducible_dot", &spv);
+}
