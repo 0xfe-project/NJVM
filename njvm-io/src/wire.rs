@@ -4,8 +4,9 @@
 //! All numeric IDs here are mirrored in `WCC/wcc/njvm.h` and verified by tests.
 
 use njvm_ir::{
-    AbiType, AtomicOp, BinaryOp, Endian, ExportKind, MemType, SimdBinaryOp, SimdLaneShape,
-    SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TargetKind, Type, UnaryOp,
+    AbiType, AtomicOp, BinaryOp, Endian, ExportKind, GpuBarrierKind, GpuBuiltin, GpuScope,
+    MemType, SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp,
+    TargetKind, Type, UnaryOp,
 };
 
 /// File magic: ASCII `"NJIR"` in little-endian (`0x52494E4A`).
@@ -45,6 +46,7 @@ pub const SEC_DATA: u32 = 4;
 pub const SEC_DATA_META: u32 = 5;
 pub const SEC_FUNC_INDEX: u32 = 6;
 pub const SEC_FUNC_BODIES: u32 = 7;
+pub const SEC_GPU_META: u32 = 8;
 
 /// ImportKind tags.
 pub const IMPORT_FUNCTION: u32 = 0;
@@ -112,6 +114,9 @@ pub const EXPR_SIMD_SHUFFLE: u16 = 0x0027;
 pub const EXPR_SIMD_LOAD_EXT: u16 = 0x0028;
 pub const EXPR_SIMD_LOAD_LANE: u16 = 0x0029;
 
+pub const EXPR_GPU_BUILTIN: u16 = 0x0030;
+pub const EXPR_GPU_SHARED_ADDR: u16 = 0x0031;
+
 /// Op opcodes (0x0100..0x01FF).
 pub const OP_NOP: u16 = 0x0100;
 pub const OP_UNREACHABLE: u16 = 0x0101;
@@ -150,6 +155,7 @@ pub const OP_ATOMIC: u16 = 0x0121;
 // 0x0122 reserved (removed non-portable Op::Syscall)
 pub const OP_CONST: u16 = 0x0123;
 pub const OP_DROP: u16 = 0x0124;
+pub const OP_GPU_BARRIER: u16 = 0x0130;
 
 // ---- Enum encoding / decoding ----
 
@@ -177,6 +183,7 @@ pub const fn encode_target_kind(k: TargetKind) -> u32 {
         TargetKind::WindowsX86_64 => 6,
         TargetKind::WindowsArm64 => 7,
         TargetKind::Portable64 => 8,
+        TargetKind::Gpu64 => 9,
     }
 }
 
@@ -191,6 +198,7 @@ pub const fn decode_target_kind(v: u32) -> Option<TargetKind> {
         6 => Some(TargetKind::WindowsX86_64),
         7 => Some(TargetKind::WindowsArm64),
         8 => Some(TargetKind::Portable64),
+        9 => Some(TargetKind::Gpu64),
         _ => None,
     }
 }
@@ -793,6 +801,85 @@ pub const fn decode_simd_load_kind(v: u32) -> Option<SimdLoadKind> {
         9 => Some(SimdLoadKind::Load64Splat),
         10 => Some(SimdLoadKind::Load32Zero),
         11 => Some(SimdLoadKind::Load64Zero),
+        _ => None,
+    }
+}
+
+pub const fn encode_gpu_builtin(b: GpuBuiltin) -> u32 {
+    match b {
+        GpuBuiltin::GlobalInvocationIdX => 0,
+        GpuBuiltin::GlobalInvocationIdY => 1,
+        GpuBuiltin::GlobalInvocationIdZ => 2,
+        GpuBuiltin::LocalInvocationIdX => 3,
+        GpuBuiltin::LocalInvocationIdY => 4,
+        GpuBuiltin::LocalInvocationIdZ => 5,
+        GpuBuiltin::WorkgroupIdX => 6,
+        GpuBuiltin::WorkgroupIdY => 7,
+        GpuBuiltin::WorkgroupIdZ => 8,
+        GpuBuiltin::WorkgroupSizeX => 9,
+        GpuBuiltin::WorkgroupSizeY => 10,
+        GpuBuiltin::WorkgroupSizeZ => 11,
+        GpuBuiltin::NumWorkgroupsX => 12,
+        GpuBuiltin::NumWorkgroupsY => 13,
+        GpuBuiltin::NumWorkgroupsZ => 14,
+        GpuBuiltin::SubgroupId => 15,
+        GpuBuiltin::SubgroupLocalInvocationId => 16,
+        GpuBuiltin::SubgroupSize => 17,
+    }
+}
+
+pub const fn decode_gpu_builtin(v: u32) -> Option<GpuBuiltin> {
+    match v {
+        0 => Some(GpuBuiltin::GlobalInvocationIdX),
+        1 => Some(GpuBuiltin::GlobalInvocationIdY),
+        2 => Some(GpuBuiltin::GlobalInvocationIdZ),
+        3 => Some(GpuBuiltin::LocalInvocationIdX),
+        4 => Some(GpuBuiltin::LocalInvocationIdY),
+        5 => Some(GpuBuiltin::LocalInvocationIdZ),
+        6 => Some(GpuBuiltin::WorkgroupIdX),
+        7 => Some(GpuBuiltin::WorkgroupIdY),
+        8 => Some(GpuBuiltin::WorkgroupIdZ),
+        9 => Some(GpuBuiltin::WorkgroupSizeX),
+        10 => Some(GpuBuiltin::WorkgroupSizeY),
+        11 => Some(GpuBuiltin::WorkgroupSizeZ),
+        12 => Some(GpuBuiltin::NumWorkgroupsX),
+        13 => Some(GpuBuiltin::NumWorkgroupsY),
+        14 => Some(GpuBuiltin::NumWorkgroupsZ),
+        15 => Some(GpuBuiltin::SubgroupId),
+        16 => Some(GpuBuiltin::SubgroupLocalInvocationId),
+        17 => Some(GpuBuiltin::SubgroupSize),
+        _ => None,
+    }
+}
+
+pub const fn encode_gpu_scope(s: GpuScope) -> u32 {
+    match s {
+        GpuScope::Workgroup => 0,
+        GpuScope::Subgroup => 1,
+        GpuScope::Device => 2,
+    }
+}
+
+pub const fn decode_gpu_scope(v: u32) -> Option<GpuScope> {
+    match v {
+        0 => Some(GpuScope::Workgroup),
+        1 => Some(GpuScope::Subgroup),
+        2 => Some(GpuScope::Device),
+        _ => None,
+    }
+}
+
+pub const fn encode_gpu_barrier_kind(k: GpuBarrierKind) -> u32 {
+    match k {
+        GpuBarrierKind::Control => 0,
+        GpuBarrierKind::Memory => 1,
+    }
+}
+
+pub const fn decode_gpu_barrier_kind(v: u32) -> Option<GpuBarrierKind> {
+    match v {
+        0 => Some(GpuBarrierKind::Control),
+        1 => Some(GpuBarrierKind::Memory),
         _ => None,
     }
 }

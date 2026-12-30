@@ -144,7 +144,9 @@ pub(crate) fn is_pure(e: &Expr) -> bool {
         | Expr::MemorySize
         | Expr::LabelAddr(_)
         | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_) => true,
+        | Expr::FuncAddr(_)
+        | Expr::GpuBuiltin(_)
+        | Expr::GpuSharedAddr(_) => true,
         Expr::Binary { lhs, rhs, .. } => is_pure(lhs) && is_pure(rhs),
         Expr::Unary { val, .. } => is_pure(val),
         Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => is_pure(val),
@@ -207,6 +209,7 @@ pub(crate) fn clobbers_memory(o: &Op) -> bool {
             | Op::MemoryInit { .. }
             | Op::MemoryGrow { .. }
             | Op::Atomic { .. }
+            | Op::GpuBarrier { .. }
             | Op::Setjmp { .. }
             | Op::Longjmp { .. }
             | Op::Await { .. }
@@ -229,6 +232,7 @@ fn ends_run(o: &Op) -> bool {
             | Op::Setjmp { .. }
             | Op::Longjmp { .. }
             | Op::Await { .. }
+            | Op::GpuBarrier { .. }
             | Op::Block { .. }
             | Op::Loop { .. }
             | Op::If { .. }
@@ -340,7 +344,9 @@ pub(crate) fn rewrite(e: &mut Expr, env: &Env, types: &[Type]) -> bool {
         | Expr::MemorySize
         | Expr::LabelAddr(_)
         | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_) => {}
+        | Expr::FuncAddr(_)
+        | Expr::GpuBuiltin(_)
+        | Expr::GpuSharedAddr(_) => {}
     }
     changed
 }
@@ -396,7 +402,9 @@ fn expr_reads_local(e: &Expr, target: u32) -> bool {
         | Expr::MemorySize
         | Expr::LabelAddr(_)
         | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_) => false,
+        | Expr::FuncAddr(_)
+        | Expr::GpuBuiltin(_)
+        | Expr::GpuSharedAddr(_) => false,
     }
 }
 

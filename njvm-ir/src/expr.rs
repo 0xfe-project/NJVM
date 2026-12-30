@@ -5,8 +5,8 @@ use alloc::boxed::Box;
 
 use super::op::LabelId;
 use super::types::{
-    BinaryOp, ConstVal, MemType, SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp,
-    SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
+    BinaryOp, ConstVal, GpuBuiltin, MemType, SimdBinaryOp, SimdLaneShape, SimdLoadKind,
+    SimdShiftOp, SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +141,12 @@ pub enum Expr {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+
+    // NJVM GPU/SIMT expressions
+    /// Built-in GPU/SIMT thread/group/subgroup coordinate or dimension, producing `Type::U32`.
+    GpuBuiltin(GpuBuiltin),
+    /// Address of `module.gpu_shared_vars[idx]` in workgroup-shared memory, producing `Type::Ptr`.
+    GpuSharedAddr(u32),
 }
 
 impl Expr {

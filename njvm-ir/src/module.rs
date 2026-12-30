@@ -214,6 +214,30 @@ pub struct ExternFunc {
     pub sig: u32,
 }
 
+/// Compute kernel entry-point metadata for GPU targets.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GpuKernel {
+    /// Index into `module.functions`.
+    pub func_idx: u32,
+    /// Exported kernel entry-point name.
+    pub name: String,
+    /// Compile-time workgroup dimensions `[x, y, z]`.
+    pub workgroup_size: [u32; 3],
+}
+
+/// Workgroup-shared memory allocation for GPU targets.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GpuSharedVar {
+    /// Optional symbol/debug name.
+    pub name: String,
+    /// Element scalar type.
+    pub elem_ty: Type,
+    /// Number of elements (1 for a scalar).
+    pub elem_count: u32,
+    /// Requested alignment in bytes (0 = natural alignment).
+    pub align: u32,
+}
+
 /// An NJVM-IR v2 module.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
@@ -249,6 +273,10 @@ pub struct Module {
     pub tls_data: Vec<u8>,
     /// Optional native thread-local zero-initialized size (`.tbss`) in bytes.
     pub tls_bss_size: u64,
+    /// GPU compute kernel entry points.
+    pub gpu_kernels: Vec<GpuKernel>,
+    /// GPU workgroup-shared memory variables.
+    pub gpu_shared_vars: Vec<GpuSharedVar>,
 }
 
 impl Module {
@@ -284,6 +312,8 @@ impl Module {
             extern_tls_globals: Vec::new(),
             tls_data: Vec::new(),
             tls_bss_size: 0,
+            gpu_kernels: Vec::new(),
+            gpu_shared_vars: Vec::new(),
         }
     }
 

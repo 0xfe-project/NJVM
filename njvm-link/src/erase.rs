@@ -959,6 +959,8 @@ impl Cx<'_, '_> {
             Expr::CallCIndirect { .. } => Err(EraseErrorKind::Unsupported {
                 op: "CallCIndirect",
             }),
+            Expr::GpuBuiltin(_) => Err(EraseErrorKind::Unsupported { op: "GpuBuiltin" }),
+            Expr::GpuSharedAddr(_) => Err(EraseErrorKind::Unsupported { op: "GpuSharedAddr" }),
         }
     }
 
@@ -2462,6 +2464,7 @@ impl Cx<'_, '_> {
             Op::CallC { .. } => return Err(EraseErrorKind::Unsupported { op: "CallC" }),
             Op::CallCIndirect { .. } => return Err(EraseErrorKind::Unsupported { op: "CallCIndirect" }),
             Op::Const { .. } => return Err(EraseErrorKind::Unsupported { op: "Const" }),
+            Op::GpuBarrier { .. } => return Err(EraseErrorKind::Unsupported { op: "GpuBarrier" }),
             Op::Block { .. } => return Err(EraseErrorKind::Unsupported { op: "Block" }),
             Op::Loop { .. } => return Err(EraseErrorKind::Unsupported { op: "Loop" }),
             Op::If { .. } => return Err(EraseErrorKind::Unsupported { op: "If" }),

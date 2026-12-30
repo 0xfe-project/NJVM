@@ -18,6 +18,7 @@ pub enum TargetKind {
     WindowsX86_64,
     WindowsArm64,
     Portable64,
+    Gpu64,
 }
 
 /// Target data layout header for an NJVM-IR v2 module.
@@ -124,6 +125,16 @@ impl TargetLayout {
         }
     }
 
+    pub const fn gpu64() -> Self {
+        TargetLayout {
+            target: TargetKind::Gpu64,
+            ptr_bytes: 8,
+            ptr_align: 8,
+            long_bytes: 8,
+            endian: Endian::Little,
+        }
+    }
+
     pub const fn is_wasm32(&self) -> bool {
         matches!(self.target, TargetKind::Wasm32)
     }
@@ -215,6 +226,46 @@ pub enum UnaryOp {
     Clz,
     Ctz,
     Popcnt,
+}
+
+/// Architecture-independent GPU/SIMT built-in scalar values (all produce `Type::U32`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GpuBuiltin {
+    GlobalInvocationIdX,
+    GlobalInvocationIdY,
+    GlobalInvocationIdZ,
+    LocalInvocationIdX,
+    LocalInvocationIdY,
+    LocalInvocationIdZ,
+    WorkgroupIdX,
+    WorkgroupIdY,
+    WorkgroupIdZ,
+    WorkgroupSizeX,
+    WorkgroupSizeY,
+    WorkgroupSizeZ,
+    NumWorkgroupsX,
+    NumWorkgroupsY,
+    NumWorkgroupsZ,
+    SubgroupId,
+    SubgroupLocalInvocationId,
+    SubgroupSize,
+}
+
+/// Synchronization scope for GPU barriers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GpuScope {
+    Workgroup,
+    Subgroup,
+    Device,
+}
+
+/// Kind of GPU barrier operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GpuBarrierKind {
+    /// Execution + memory barrier across the scope.
+    Control,
+    /// Memory fence only.
+    Memory,
 }
 
 /// Atomic operation kind for Op::Atomic (group G).

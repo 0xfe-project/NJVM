@@ -496,7 +496,9 @@ pub(crate) fn expr(e: &mut Expr) -> bool {
         | Expr::MemorySize
         | Expr::LabelAddr(_)
         | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_) => {}
+        | Expr::FuncAddr(_)
+        | Expr::GpuBuiltin(_)
+        | Expr::GpuSharedAddr(_) => {}
     }
     changed
 }
@@ -631,6 +633,7 @@ pub(crate) fn op(o: &mut Op) -> bool {
         | Op::DataDrop { .. }
         | Op::MemorySize
         | Op::Const { .. }
+        | Op::GpuBarrier { .. }
         | Op::Nop => {}
     }
     changed

@@ -3,7 +3,7 @@
 use crate::collections::Vec;
 
 use super::expr::Expr;
-use super::types::{AtomicOp, ConstVal, MemType, Type};
+use super::types::{AtomicOp, ConstVal, GpuBarrierKind, GpuScope, MemType, Type};
 
 pub type LabelId = u32;
 
@@ -167,6 +167,11 @@ pub enum Op {
     },
     Drop {
         val: Expr,
+    },
+    /// GPU/SIMT execution and/or memory barrier.
+    GpuBarrier {
+        kind: GpuBarrierKind,
+        scope: GpuScope,
     },
     Nop,
 }

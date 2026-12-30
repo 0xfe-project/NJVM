@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use njvm_ir::{
     AbiStructLayout, AbiType, CallCSig, Catch, ConstVal, DataLabelFixup, DataReloc,
     DataRelocTarget, DataSegment, DataSymbol, ElementSegment, Export, Expr, ExternFunc,
-    ExternGlobal, Function, FunctionType, Global, GlobalType, Import, ImportKind, InitExpr,
-    MemoryType, Module, Op, SegmentMode, TableType, Tag, TargetLayout,
+    ExternGlobal, Function, FunctionType, Global, GlobalType, GpuKernel, GpuSharedVar, Import,
+    ImportKind, InitExpr, MemoryType, Module, Op, SegmentMode, TableType, Tag, TargetLayout,
 };
 
 use crate::wire::*;
@@ -291,6 +291,37 @@ pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> V
     out.push(module.extern_tls_globals.len() as u32);
     out.extend_from_slice(&module.extern_tls_globals);
 
+    out
+}
+
+pub(crate) fn encode_gpu_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
+    let mut out = Vec::new();
+    out.push(module.gpu_kernels.len() as u32);
+    for GpuKernel {
+        func_idx,
+        name,
+        workgroup_size,
+    } in &module.gpu_kernels
+    {
+        out.push(*func_idx);
+        out.push(strtab.intern(name));
+        out.push(workgroup_size[0]);
+        out.push(workgroup_size[1]);
+        out.push(workgroup_size[2]);
+    }
+    out.push(module.gpu_shared_vars.len() as u32);
+    for GpuSharedVar {
+        name,
+        elem_ty,
+        elem_count,
+        align,
+    } in &module.gpu_shared_vars
+    {
+        out.push(strtab.intern(name));
+        out.push(encode_type(*elem_ty));
+        out.push(*elem_count);
+        out.push(*align);
+    }
     out
 }
 
@@ -718,6 +749,14 @@ impl FuncExprStream {
                 p.push(*align);
                 EXPR_SIMD_LOAD_LANE
             }
+            Expr::GpuBuiltin(b) => {
+                p.push(encode_gpu_builtin(*b));
+                EXPR_GPU_BUILTIN
+            }
+            Expr::GpuSharedAddr(idx) => {
+                p.push(*idx);
+                EXPR_GPU_SHARED_ADDR
+            }
         };
         let id = self.count;
         self.count += 1;
@@ -1044,6 +1083,11 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             p.push(exprs.emit_expr(val));
             OP_DROP
         }
+        Op::GpuBarrier { kind, scope } => {
+            p.push(encode_gpu_barrier_kind(*kind));
+            p.push(encode_gpu_scope(*scope));
+            OP_GPU_BARRIER
+        }
     };
     push_record(out, opcode, &p);
 }
@@ -1104,9 +1148,15 @@ pub fn encode_module_with_generator(module: &Module, generator: u32) -> Vec<u8> 
         sec_func_bodies.extend_from_slice(&body);
     }
 
+    let sec_gpu_meta = if !module.gpu_kernels.is_empty() || !module.gpu_shared_vars.is_empty() {
+        Some(encode_gpu_meta(module, &mut strtab))
+    } else {
+        None
+    };
+
     let sec_strtab = strtab.encode();
 
-    let sections: [(u32, Vec<u32>); 7] = [
+    let mut sections: Vec<(u32, Vec<u32>)> = vec![
         (SEC_STRTAB, sec_strtab),
         (SEC_MODULE_META, sec_module_meta),
         (SEC_ABI_INFO, sec_abi_info),
@@ -1115,6 +1165,9 @@ pub fn encode_module_with_generator(module: &Module, generator: u32) -> Vec<u8> 
         (SEC_FUNC_INDEX, sec_func_index),
         (SEC_FUNC_BODIES, sec_func_bodies),
     ];
+    if let Some(gpu_meta) = sec_gpu_meta {
+        sections.push((SEC_GPU_META, gpu_meta));
+    }
 
     let dir_words = sections.len() * SECTION_ENTRY_WORDS;
     let total_payload_words: usize = sections.iter().map(|(_, w)| w.len()).sum();

@@ -171,6 +171,7 @@ fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
         | Op::DataDrop { .. }
         | Op::MemorySize
         | Op::Const { .. }
+        | Op::GpuBarrier { .. }
         | Op::Nop => {}
         // A flat body carries none of these; is_flat rejects the function first.
         Op::Block { .. } | Op::Loop { .. } | Op::If { .. } | Op::TryTable { .. } => {}

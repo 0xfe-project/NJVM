@@ -1,0 +1,8 @@
+[package]
+name = "njvm-gpu-lower"
+version.workspace = true
+edition = "2021"
+description = "Shady-style restructurizer and GPU lowering middle-end for NJVM-IR (shared by SPIR-V and Metal)"
+
+[dependencies]
+njvm-ir = { path = "../njvm-ir" }

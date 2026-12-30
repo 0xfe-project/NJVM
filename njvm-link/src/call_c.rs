@@ -152,6 +152,7 @@ fn op_has_call_c(op: &Op) -> bool {
         | Op::DataDrop { .. }
         | Op::MemorySize
         | Op::Const { .. }
+        | Op::GpuBarrier { .. }
         | Op::Nop => false,
     }
 }
@@ -193,7 +194,9 @@ fn expr_has_call_c(expr: &Expr) -> bool {
         | Expr::MemorySize
         | Expr::LabelAddr(_)
         | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_) => false,
+        | Expr::FuncAddr(_)
+        | Expr::GpuBuiltin(_)
+        | Expr::GpuSharedAddr(_) => false,
     }
 }
 

@@ -3,8 +3,8 @@
 use njvm_ir::{
     AbiField, AbiStructId, AbiStructLayout, AbiType, CallCSig, Catch, ConstVal, DataLabelFixup,
     DataReloc, DataRelocTarget, DataSegment, DataSymbol, ElementSegment, Export, Expr, ExternFunc,
-    ExternGlobal, Function, FunctionType, Global, GlobalType, Import, ImportKind, InitExpr,
-    MemoryType, Module, Op, SegmentMode, TableType, Tag, TargetLayout, Type,
+    ExternGlobal, Function, FunctionType, Global, GlobalType, GpuKernel, GpuSharedVar, Import,
+    ImportKind, InitExpr, MemoryType, Module, Op, SegmentMode, TableType, Tag, TargetLayout, Type,
 };
 
 use crate::wire::*;
@@ -492,6 +492,43 @@ pub(crate) fn decode_module_meta(words: &[u32], strtab: &[String], module: &mut 
     Ok(())
 }
 
+pub(crate) fn decode_gpu_meta(
+    words: &[u32],
+    strtab: &[String],
+    module: &mut Module,
+) -> Result<(), Error> {
+    let mut r = WordReader::new(words);
+    let kn = r.read_u32()? as usize;
+    module.gpu_kernels = Vec::with_capacity(kn);
+    for _ in 0..kn {
+        let func_idx = r.read_u32()?;
+        let name = get_str(strtab, r.read_u32()?)?.to_owned();
+        let x = r.read_u32()?;
+        let y = r.read_u32()?;
+        let z = r.read_u32()?;
+        module.gpu_kernels.push(GpuKernel {
+            func_idx,
+            name,
+            workgroup_size: [x, y, z],
+        });
+    }
+    let sn = r.read_u32()? as usize;
+    module.gpu_shared_vars = Vec::with_capacity(sn);
+    for _ in 0..sn {
+        let name = get_str(strtab, r.read_u32()?)?.to_owned();
+        let elem_ty = read_type(&mut r)?;
+        let elem_count = r.read_u32()?;
+        let align = r.read_u32()?;
+        module.gpu_shared_vars.push(GpuSharedVar {
+            name,
+            elem_ty,
+            elem_count,
+            align,
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn decode_abi_info(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
     let mut r = WordReader::new(words);
 
@@ -936,6 +973,13 @@ fn decode_expr_record(
                 align,
             }
         }
+        EXPR_GPU_BUILTIN => {
+            let bw = r.read_u32()?;
+            let b = decode_gpu_builtin(bw)
+                .ok_or_else(|| err(format!("invalid GpuBuiltin: {bw}")))?;
+            Expr::GpuBuiltin(b)
+        }
+        EXPR_GPU_SHARED_ADDR => Expr::GpuSharedAddr(r.read_u32()?),
         other => return Err(err(format!("unknown expr opcode: 0x{other:04x}"))),
     };
     Ok(expr)
@@ -1329,6 +1373,15 @@ fn decode_one_op(r: &mut WordReader<'_>, exprs: &mut [Option<Expr>]) -> Result<O
                 val: take_expr(exprs, v)?,
             }
         }
+        OP_GPU_BARRIER => {
+            let kw = pr.read_u32()?;
+            let kind = decode_gpu_barrier_kind(kw)
+                .ok_or_else(|| err(format!("invalid GpuBarrierKind: {kw}")))?;
+            let sw = pr.read_u32()?;
+            let scope = decode_gpu_scope(sw)
+                .ok_or_else(|| err(format!("invalid GpuScope: {sw}")))?;
+            Op::GpuBarrier { kind, scope }
+        }
         other => return Err(err(format!("unknown op opcode: 0x{other:04x}"))),
     };
     Ok(op)
@@ -1442,6 +1495,9 @@ pub fn decode_module_raw(bytes: &[u8]) -> Result<Module, Error> {
     }
     if let Some(data_meta_sec) = header.find_section(SEC_DATA_META) {
         decode_data_meta(section_slice(&words, data_meta_sec), &strtab, &mut module)?;
+    }
+    if let Some(gpu_meta_sec) = header.find_section(SEC_GPU_META) {
+        decode_gpu_meta(section_slice(&words, gpu_meta_sec), &strtab, &mut module)?;
     }
 
     let idx_words = section_slice(&words, func_idx_sec);

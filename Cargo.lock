@@ -200,6 +200,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "njvm-gpu-lower"
+version = "0.9.3"
+dependencies = [
+ "njvm-ir",
+]
+
+[[package]]
 name = "njvm-io"
 version = "0.9.3"
 dependencies = [
@@ -231,6 +238,15 @@ name = "njvm-memprof-report"
 version = "0.1.0"
 dependencies = [
  "njvm-tracked-alloc",
+]
+
+[[package]]
+name = "njvm-spirv"
+version = "0.9.3"
+dependencies = [
+ "njvm-gpu-lower",
+ "njvm-io",
+ "njvm-ir",
 ]
 
 [[package]]

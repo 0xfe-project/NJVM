@@ -250,6 +250,28 @@ impl Printer {
                 }
             });
         }
+        if !m.gpu_kernels.is_empty() {
+            self.line(format_args!("gpu_kernels:"));
+            self.nested(|p| {
+                for (i, k) in m.gpu_kernels.iter().enumerate() {
+                    p.line(format_args!(
+                        "kernel {i} {:?}: func {} workgroup_size=[{}, {}, {}]",
+                        k.name, k.func_idx, k.workgroup_size[0], k.workgroup_size[1], k.workgroup_size[2]
+                    ));
+                }
+            });
+        }
+        if !m.gpu_shared_vars.is_empty() {
+            self.line(format_args!("gpu_shared_vars:"));
+            self.nested(|p| {
+                for (i, sv) in m.gpu_shared_vars.iter().enumerate() {
+                    p.line(format_args!(
+                        "shared {i} {:?}: {} x {} align={}",
+                        sv.name, ty(sv.elem_ty), sv.elem_count, sv.align
+                    ));
+                }
+            });
+        }
         let first = m.imported_functions();
         for (i, f) in m.functions.iter().enumerate() {
             self.function(first + i as u32, f);
@@ -493,6 +515,9 @@ impl Printer {
                 self.line(format_args!("drop"));
                 self.exprs(&[val]);
             }
+            Op::GpuBarrier { kind, scope } => {
+                self.line(format_args!("gpu.barrier {kind:?} {scope:?}"));
+            }
             Op::SimdStoreLane {
                 width_bits,
                 lane,
@@ -713,6 +738,8 @@ impl Printer {
                 es.extend(args.iter());
                 self.exprs(&es);
             }
+            Expr::GpuBuiltin(b) => self.line(format_args!("gpu.builtin {b:?}")),
+            Expr::GpuSharedAddr(i) => self.line(format_args!("gpu.shared_addr {i}")),
         }
     }
 }

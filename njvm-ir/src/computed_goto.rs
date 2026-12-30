@@ -585,6 +585,7 @@ macro_rules! op_exprs {
             | Op::TryTable { .. }
             | Op::MemorySize
             | Op::Const { .. }
+            | Op::GpuBarrier { .. }
             | Op::Nop => {}
         }
     };
@@ -662,7 +663,9 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | Expr::GlobalGet(_)
         | Expr::LabelAddr(_)
         | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_) => {}
+        | Expr::FuncAddr(_)
+        | Expr::GpuBuiltin(_)
+        | Expr::GpuSharedAddr(_) => {}
     }
 }
 
@@ -746,7 +749,9 @@ impl Expr {
             | Expr::GlobalGet(_)
             | Expr::LabelAddr(_)
             | Expr::ExternGlobalAddr(_)
-            | Expr::FuncAddr(_) => {}
+            | Expr::FuncAddr(_)
+            | Expr::GpuBuiltin(_)
+            | Expr::GpuSharedAddr(_) => {}
         }
     }
 }

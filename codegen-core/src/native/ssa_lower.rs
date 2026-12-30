@@ -730,7 +730,9 @@ impl<'a> FunctionLowerer<'a> {
                 | Expr::MemorySize
                 | Expr::LabelAddr(_)
                 | Expr::ExternGlobalAddr(_)
-                | Expr::FuncAddr(_) => {}
+                | Expr::FuncAddr(_)
+                | Expr::GpuBuiltin(_)
+                | Expr::GpuSharedAddr(_) => {}
                 Expr::Unary { val, .. }
                 | Expr::Convert { val, .. }
                 | Expr::Bitcast { val, .. }
@@ -798,7 +800,8 @@ impl<'a> FunctionLowerer<'a> {
                     | Op::Nop
                     | Op::Const { .. }
                     | Op::MemorySize
-                    | Op::DataDrop { .. } => {}
+                    | Op::DataDrop { .. }
+                    | Op::GpuBarrier { .. } => {}
                     Op::Drop { val }
                     | Op::GlobalSet { val, .. }
                     | Op::MemoryGrow { delta: val }

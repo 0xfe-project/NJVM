@@ -193,6 +193,16 @@ pub enum VerifyErrorKind {
     },
     /// Wasm32 backend requires `target_layout.ptr_bytes == 4`.
     Wasm32TargetRequired,
+    GpuSharedVarOutOfRange {
+        idx: u32,
+        count: u32,
+    },
+    InvalidGpuKernel {
+        reason: &'static str,
+    },
+    InvalidGpuSharedVar {
+        reason: &'static str,
+    },
 }
 
 impl core::fmt::Display for VerifyError {
@@ -220,6 +230,7 @@ pub fn verify_module(module: &Module) -> Result<(), VerifyError> {
     verify_call_c_sigs(module).map_err(mod_err)?;
     verify_extern_funcs(module).map_err(mod_err)?;
     verify_extern_globals(module).map_err(mod_err)?;
+    verify_gpu_metadata(module).map_err(mod_err)?;
 
     if let Some(fixup) = module.data_label_fixups.first() {
         return Err(VerifyError {
@@ -300,22 +311,57 @@ fn verify_target_layout(layout: &TargetLayout) -> Result<(), VerifyErrorKind> {
                 });
             }
         }
-        TargetKind::Portable64 => {
+        TargetKind::Portable64 | TargetKind::Gpu64 => {
             if layout.ptr_bytes != 8 {
                 return Err(VerifyErrorKind::InvalidTargetLayout {
-                    reason: "Portable64 requires ptr_bytes == 8",
+                    reason: "64-bit portable/GPU target requires ptr_bytes == 8",
                 });
             }
             if layout.ptr_align != 8 {
                 return Err(VerifyErrorKind::InvalidTargetLayout {
-                    reason: "Portable64 requires ptr_align == 8",
+                    reason: "64-bit portable/GPU target requires ptr_align == 8",
                 });
             }
             if layout.long_bytes != 8 {
                 return Err(VerifyErrorKind::InvalidTargetLayout {
-                    reason: "Portable64 requires long_bytes == 8",
+                    reason: "64-bit portable/GPU target requires long_bytes == 8",
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+fn verify_gpu_metadata(module: &Module) -> Result<(), VerifyErrorKind> {
+    let func_count = module.functions.len() as u32;
+    for k in &module.gpu_kernels {
+        if k.name.is_empty() {
+            return Err(VerifyErrorKind::InvalidGpuKernel {
+                reason: "kernel name must be non-empty",
+            });
+        }
+        if k.func_idx >= func_count {
+            return Err(VerifyErrorKind::FuncOutOfRange {
+                idx: k.func_idx,
+                count: func_count,
+            });
+        }
+        if k.workgroup_size.iter().any(|&d| d == 0) {
+            return Err(VerifyErrorKind::InvalidGpuKernel {
+                reason: "workgroup_size dimensions must be >= 1",
+            });
+        }
+    }
+    for sv in &module.gpu_shared_vars {
+        if sv.elem_count == 0 {
+            return Err(VerifyErrorKind::InvalidGpuSharedVar {
+                reason: "gpu shared variable elem_count must be >= 1",
+            });
+        }
+        if sv.align != 0 && !sv.align.is_power_of_two() {
+            return Err(VerifyErrorKind::InvalidGpuSharedVar {
+                reason: "gpu shared variable align must be 0 or a power of two",
+            });
         }
     }
     Ok(())
@@ -1376,6 +1422,7 @@ impl FnCx<'_, '_> {
                     return Err(VerifyErrorKind::ConstMismatch { ty: *ty, val: *val });
                 }
             }
+            Op::GpuBarrier { .. } => {}
         }
         Ok(())
     }
@@ -1633,6 +1680,16 @@ impl FnCx<'_, '_> {
                 let sig = self.env.call_c_sig(*sig_idx)?;
                 self.expect(callee, self.env.addr_types())?;
                 self.check_call_c_expr(sig, args)
+            }
+            Expr::GpuBuiltin(_) => Ok(Type::U32),
+            Expr::GpuSharedAddr(idx) => {
+                if *idx as usize >= self.env.module.gpu_shared_vars.len() {
+                    return Err(VerifyErrorKind::GpuSharedVarOutOfRange {
+                        idx: *idx,
+                        count: self.env.module.gpu_shared_vars.len() as u32,
+                    });
+                }
+                Ok(Type::Ptr)
             }
         }
     }

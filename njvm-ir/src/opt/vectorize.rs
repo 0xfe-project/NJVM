@@ -409,7 +409,9 @@ fn subst_expr_local(e: &mut Expr, from: u32, replacement: &Expr) {
         | Expr::MemorySize
         | Expr::LabelAddr(_)
         | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_) => {}
+        | Expr::FuncAddr(_)
+        | Expr::GpuBuiltin(_)
+        | Expr::GpuSharedAddr(_) => {}
     }
 }
 

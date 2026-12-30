@@ -1,0 +1,388 @@
+//! Unit tests for `njvm-gpu-lower` covering all 4 Shady core capabilities:
+//! 1. Irreducible multi-entry loop CFG -> structured state-machine loop + switch
+//! 2. Recursive function call -> explicit private call stack (no recursive calls)
+//! 3. Function pointer indirect call -> 1-based fn_id table + switch dispatch
+//! 4. Divergent workgroup barrier -> uniform top-level reconvergence loop
+
+use njvm_gpu_lower::{lower_module_to_gpu, verify_gpu_module, GpuStmt, LowerOptions};
+use njvm_ir::{
+    AbiType, BinaryOp, CallCSig, ConstVal, Expr, Function, GpuBarrierKind, GpuBuiltin, GpuKernel,
+    GpuScope, GpuSharedVar, MemType, Module, Op, TargetLayout, Type,
+};
+
+fn count_barriers(stmts: &[GpuStmt]) -> usize {
+    let mut n = 0;
+    for s in stmts {
+        match s {
+            GpuStmt::Barrier { .. } => n += 1,
+            GpuStmt::If { then_body, else_body, .. } => {
+                n += count_barriers(then_body) + count_barriers(else_body);
+            }
+            GpuStmt::Switch { cases, default, .. } => {
+                for (_, b) in cases {
+                    n += count_barriers(b);
+                }
+                n += count_barriers(default);
+            }
+            GpuStmt::Loop { body, .. } => n += count_barriers(body),
+            _ => {}
+        }
+    }
+    n
+}
+
+#[test]
+fn shady_irreducible_multi_entry_loop() {
+    // Classic irreducible 2-entry loop:
+    //   entry: if (tid & 1) goto L2 else goto L1
+    //   L1: acc += 1; if (acc < 5) goto L2 else goto Lexit
+    //   L2: acc += 2; if (acc < 5) goto L1 else goto Lexit
+    //   Lexit: *out = acc; return
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    let mut f = Function::new(vec![Type::Ptr], vec![], vec![Type::I32, Type::U32]);
+    f.body = vec![
+        Op::LocalSet {
+            idx: 2,
+            val: Expr::GpuBuiltin(GpuBuiltin::GlobalInvocationIdX),
+        },
+        Op::LocalSet {
+            idx: 1,
+            val: Expr::Const { ty: Type::I32, val: ConstVal::I32(0) },
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::And,
+                Expr::LocalGet(2),
+                Expr::Const { ty: Type::U32, val: ConstVal::I32(1) },
+                Type::U32,
+            ),
+            target: 2,
+        },
+        Op::Label { id: 1, params: vec![] },
+        Op::LocalSet {
+            idx: 1,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(1),
+                Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+                Type::I32,
+            ),
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Lt,
+                Expr::LocalGet(1),
+                Expr::Const { ty: Type::I32, val: ConstVal::I32(5) },
+                Type::I32,
+            ),
+            target: 2,
+        },
+        Op::Jmp { target: 3 },
+        Op::Label { id: 2, params: vec![] },
+        Op::LocalSet {
+            idx: 1,
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(1),
+                Expr::Const { ty: Type::I32, val: ConstVal::I32(2) },
+                Type::I32,
+            ),
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Lt,
+                Expr::LocalGet(1),
+                Expr::Const { ty: Type::I32, val: ConstVal::I32(5) },
+                Type::I32,
+            ),
+            target: 1,
+        },
+        Op::Label { id: 3, params: vec![] },
+        Op::Store {
+            ty: MemType::I32,
+            ptr: Expr::LocalGet(0),
+            val: Expr::LocalGet(1),
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(f);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "irred_kernel".into(),
+        workgroup_size: [32, 1, 1],
+    });
+
+    njvm_ir::verify_module(&m).expect("ir verifies");
+    let gpu = lower_module_to_gpu(&m, &LowerOptions::default()).expect("lower");
+    verify_gpu_module(&gpu).expect("gpu module verifies");
+
+    let k = &gpu.kernels[0];
+    assert!(k.stats.had_irreducible_cfg, "must detect irreducible CFG");
+    assert!(k.stats.state_count >= 4);
+}
+
+#[test]
+fn shady_recursive_function_explicit_call_stack() {
+    // func 0: fib(n: i32) -> i32 { if n <= 1 return n; return fib(n-1) + fib(n-2); }
+    // func 1 (kernel): *out = fib(tid)
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+
+    let mut fib = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32, Type::I32]);
+    fib.body = vec![
+        Op::If {
+            cond: Expr::binary(
+                BinaryOp::Le,
+                Expr::LocalGet(0),
+                Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+                Type::I32,
+            ),
+            then_body: vec![Op::Return { vals: vec![Expr::LocalGet(0)] }],
+            else_body: vec![],
+        },
+        Op::LocalSet {
+            idx: 1,
+            val: Expr::Call {
+                func_idx: 0,
+                args: vec![Expr::binary(
+                    BinaryOp::Sub,
+                    Expr::LocalGet(0),
+                    Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+                    Type::I32,
+                )],
+            },
+        },
+        Op::LocalSet {
+            idx: 2,
+            val: Expr::Call {
+                func_idx: 0,
+                args: vec![Expr::binary(
+                    BinaryOp::Sub,
+                    Expr::LocalGet(0),
+                    Expr::Const { ty: Type::I32, val: ConstVal::I32(2) },
+                    Type::I32,
+                )],
+            },
+        },
+        Op::Return {
+            vals: vec![Expr::binary(BinaryOp::Add, Expr::LocalGet(1), Expr::LocalGet(2), Type::I32)],
+        },
+    ];
+
+    let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![Type::I32]);
+    kernel.body = vec![
+        Op::LocalSet {
+            idx: 1,
+            val: Expr::Call {
+                func_idx: 0,
+                args: vec![Expr::Convert {
+                    from: Type::U32,
+                    to: Type::I32,
+                    val: Box::new(Expr::GpuBuiltin(GpuBuiltin::GlobalInvocationIdX)),
+                }],
+            },
+        },
+        Op::Store {
+            ty: MemType::I32,
+            ptr: Expr::LocalGet(0),
+            val: Expr::LocalGet(1),
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+
+    m.functions.push(fib);
+    m.functions.push(kernel);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 1,
+        name: "fib_kernel".into(),
+        workgroup_size: [16, 1, 1],
+    });
+
+    njvm_ir::verify_module(&m).expect("ir verifies");
+    let gpu = lower_module_to_gpu(&m, &LowerOptions::default()).expect("lower");
+    verify_gpu_module(&gpu).expect("gpu module verifies");
+
+    let k = &gpu.kernels[0];
+    assert!(k.stats.had_recursion, "must detect recursion");
+    assert!(k.stats.uses_call_stack, "must allocate explicit call stack");
+    assert!(k.call_stack_slots >= 256);
+    assert!(k.arg_reg_slots >= 1);
+}
+
+#[test]
+fn shady_function_pointer_switch_dispatch() {
+    // func 0: add1(x) = x + 1
+    // func 1: mul2(x) = x * 2
+    // func 2 (kernel): fp = (tid & 1) ? &mul2 : &add1; *out = fp(tid)
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    m.call_c_sigs.push(CallCSig {
+        params: vec![AbiType::I32],
+        ret: AbiType::I32,
+        fixed_args: None,
+    });
+
+    let mut add1 = Function::new(vec![Type::I32], vec![Type::I32], vec![]);
+    add1.body = vec![Op::Return {
+        vals: vec![Expr::binary(
+            BinaryOp::Add,
+            Expr::LocalGet(0),
+            Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+            Type::I32,
+        )],
+    }];
+
+    let mut mul2 = Function::new(vec![Type::I32], vec![Type::I32], vec![]);
+    mul2.body = vec![Op::Return {
+        vals: vec![Expr::binary(
+            BinaryOp::Mul,
+            Expr::LocalGet(0),
+            Expr::Const { ty: Type::I32, val: ConstVal::I32(2) },
+            Type::I32,
+        )],
+    }];
+
+    let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![Type::Ptr, Type::I32]);
+    kernel.body = vec![
+        Op::LocalSet {
+            idx: 1,
+            val: Expr::Select {
+                cond: Box::new(Expr::binary(
+                    BinaryOp::And,
+                    Expr::GpuBuiltin(GpuBuiltin::GlobalInvocationIdX),
+                    Expr::Const { ty: Type::U32, val: ConstVal::I32(1) },
+                    Type::U32,
+                )),
+                then_val: Box::new(Expr::FuncAddr(1)),
+                else_val: Box::new(Expr::FuncAddr(0)),
+            },
+        },
+        Op::LocalSet {
+            idx: 2,
+            val: Expr::CallCIndirect {
+                sig_idx: 0,
+                callee: Box::new(Expr::LocalGet(1)),
+                args: vec![Expr::Convert {
+                    from: Type::U32,
+                    to: Type::I32,
+                    val: Box::new(Expr::GpuBuiltin(GpuBuiltin::GlobalInvocationIdX)),
+                }],
+            },
+        },
+        Op::Store {
+            ty: MemType::I32,
+            ptr: Expr::LocalGet(0),
+            val: Expr::LocalGet(2),
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+
+    m.functions.push(add1);
+    m.functions.push(mul2);
+    m.functions.push(kernel);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 2,
+        name: "fnptr_kernel".into(),
+        workgroup_size: [32, 1, 1],
+    });
+
+    njvm_ir::verify_module(&m).expect("ir verifies");
+    let gpu = lower_module_to_gpu(&m, &LowerOptions::default()).expect("lower");
+    verify_gpu_module(&gpu).expect("gpu module verifies");
+
+    let k = &gpu.kernels[0];
+    assert!(k.stats.had_indirect_calls, "must detect indirect call");
+    assert_eq!(k.stats.fn_table_entries, 2, "both add1 and mul2 registered");
+    assert!(k.stats.uses_call_stack);
+}
+
+#[test]
+fn shady_divergent_workgroup_barrier_reconvergence() {
+    // Barrier inside a divergent branch:
+    //   if (lid < 16) { shared[lid] = lid; barrier(); }
+    //   *out = shared[0];
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    m.gpu_shared_vars.push(GpuSharedVar {
+        name: "buf".into(),
+        elem_ty: Type::U32,
+        elem_count: 32,
+        align: 4,
+    });
+    let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![Type::U32]);
+    kernel.body = vec![
+        Op::LocalSet {
+            idx: 1,
+            val: Expr::GpuBuiltin(GpuBuiltin::LocalInvocationIdX),
+        },
+        Op::If {
+            cond: Expr::binary(
+                BinaryOp::Lt,
+                Expr::LocalGet(1),
+                Expr::Const { ty: Type::U32, val: ConstVal::I32(16) },
+                Type::U32,
+            ),
+            then_body: vec![
+                Op::Store {
+                    ty: MemType::I32,
+                    ptr: Expr::binary(
+                        BinaryOp::Add,
+                        Expr::GpuSharedAddr(0),
+                        Expr::Convert {
+                            from: Type::U32,
+                            to: Type::Ptr,
+                            val: Box::new(Expr::binary(
+                                BinaryOp::Mul,
+                                Expr::LocalGet(1),
+                                Expr::Const { ty: Type::U32, val: ConstVal::I32(4) },
+                                Type::U32,
+                            )),
+                        },
+                        Type::Ptr,
+                    ),
+                    val: Expr::LocalGet(1),
+                    offset: 0,
+                    align: 4,
+                },
+                Op::GpuBarrier {
+                    kind: GpuBarrierKind::Control,
+                    scope: GpuScope::Workgroup,
+                },
+            ],
+            else_body: vec![],
+        },
+        Op::Store {
+            ty: MemType::I32,
+            ptr: Expr::LocalGet(0),
+            val: Expr::Load {
+                ty: MemType::I32,
+                ptr: Box::new(Expr::GpuSharedAddr(0)),
+                offset: 0,
+                align: 4,
+            },
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(kernel);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "div_barrier_kernel".into(),
+        workgroup_size: [32, 1, 1],
+    });
+
+    njvm_ir::verify_module(&m).expect("ir verifies");
+    let gpu = lower_module_to_gpu(&m, &LowerOptions::default()).expect("lower");
+    // verify_gpu_module strictly enforces that NO Barrier exists inside any divergent If/Switch/Loop!
+    verify_gpu_module(&gpu).expect("all barriers must be uniform after reconvergence");
+
+    let k = &gpu.kernels[0];
+    assert!(k.stats.had_divergent_barriers, "must detect divergent barrier");
+    assert!(k.stats.uses_barrier_reconvergence, "must emit uniform reconvergence loop");
+    assert!(count_barriers(&k.body) >= 2, "init barrier + outer loop uniform barrier");
+    assert!(gpu.shared_vars.iter().any(|sv| sv.internal), "internal ring buffer allocated");
+}
