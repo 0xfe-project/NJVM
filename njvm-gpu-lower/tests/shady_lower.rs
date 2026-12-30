@@ -460,3 +460,74 @@ fn shady_divergent_workgroup_barrier_reconvergence() {
         "internal ring buffer allocated"
     );
 }
+
+#[test]
+fn shady_rejects_unsupported_gpu_ops() {
+    let cases: Vec<(&str, Op)> = vec![
+        (
+            "GotoIndirect",
+            Op::GotoIndirect {
+                target: Expr::Const {
+                    ty: Type::Ptr,
+                    val: ConstVal::I64(0),
+                },
+            },
+        ),
+        (
+            "Setjmp",
+            Op::Setjmp {
+                buf: Expr::LocalGet(0),
+                dest: 1,
+            },
+        ),
+        (
+            "Longjmp",
+            Op::Longjmp {
+                buf: Expr::LocalGet(0),
+                val: Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(1),
+                },
+            },
+        ),
+        (
+            "CallC",
+            Op::CallC {
+                func_idx: 0,
+                sig_override: None,
+                args: vec![],
+                sret_dst: None,
+                ret_local: None,
+            },
+        ),
+        (
+            "MemoryCopy",
+            Op::MemoryCopy {
+                dest: Expr::LocalGet(0),
+                src: Expr::LocalGet(0),
+                len: Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(4),
+                },
+            },
+        ),
+    ];
+
+    for (label, bad_op) in cases {
+        let mut m = Module::with_target_layout(TargetLayout::gpu64());
+        let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![Type::I32]);
+        kernel.body = vec![bad_op, Op::Return { vals: vec![] }];
+        m.functions.push(kernel);
+        m.gpu_kernels.push(GpuKernel {
+            func_idx: 0,
+            name: format!("bad_{label}"),
+            workgroup_size: [32, 1, 1],
+        });
+        let err = lower_module_to_gpu(&m, &LowerOptions::default())
+            .expect_err(&format!("{label} must be rejected by njvm-gpu-lower"));
+        assert!(
+            err.message.contains("unsupported op in GPU kernel") && err.message.contains(label),
+            "unexpected error for {label}: {err}"
+        );
+    }
+}

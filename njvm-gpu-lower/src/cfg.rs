@@ -357,7 +357,7 @@ impl<'a> FlattenCtx<'a> {
         }
     }
 
-    fn flatten_ops(&mut self, ops: &[Op]) {
+    fn flatten_ops(&mut self, ops: &[Op]) -> Result<(), String> {
         for op in ops {
             if self.cur_terminated {
                 if let Op::Label { id, .. } = op {
@@ -417,26 +417,26 @@ impl<'a> FlattenCtx<'a> {
                         else_bb,
                     });
                     self.switch_to_bb(then_bb);
-                    self.flatten_ops(then_body);
+                    self.flatten_ops(then_body)?;
                     if !self.cur_terminated {
                         self.finish_bb(Terminator::Jump(merge_bb));
                     }
                     self.switch_to_bb(else_bb);
-                    self.flatten_ops(else_body);
+                    self.flatten_ops(else_body)?;
                     if !self.cur_terminated {
                         self.finish_bb(Terminator::Jump(merge_bb));
                     }
                     self.switch_to_bb(merge_bb);
                 }
                 Op::Block { body } => {
-                    self.flatten_ops(body);
+                    self.flatten_ops(body)?;
                 }
                 Op::Loop { body } => {
                     let hdr_bb = self.alloc_bb();
                     let exit_bb = self.alloc_bb();
                     self.finish_bb(Terminator::Jump(hdr_bb));
                     self.switch_to_bb(hdr_bb);
-                    self.flatten_ops(body);
+                    self.flatten_ops(body)?;
                     if !self.cur_terminated {
                         self.finish_bb(Terminator::Jump(hdr_bb));
                     }
@@ -478,13 +478,13 @@ impl<'a> FlattenCtx<'a> {
                     }
                     for (body_bb, (_, cbody)) in case_bbs.into_iter().zip(cases.iter()) {
                         self.switch_to_bb(body_bb);
-                        self.flatten_ops(cbody);
+                        self.flatten_ops(cbody)?;
                         if !self.cur_terminated {
                             self.finish_bb(Terminator::Jump(merge_bb));
                         }
                     }
                     self.switch_to_bb(next_test);
-                    self.flatten_ops(default);
+                    self.flatten_ops(default)?;
                     if !self.cur_terminated {
                         self.finish_bb(Terminator::Jump(merge_bb));
                     }
@@ -626,9 +626,57 @@ impl<'a> FlattenCtx<'a> {
                 Op::Unreachable => {
                     self.finish_bb(Terminator::Unreachable);
                 }
-                _ => {}
+                Op::GotoIndirect { .. } => {
+                    return Err("unsupported op in GPU kernel: GotoIndirect (computed goto)".into());
+                }
+                Op::Setjmp { .. } => {
+                    return Err("unsupported op in GPU kernel: Setjmp".into());
+                }
+                Op::Longjmp { .. } => {
+                    return Err("unsupported op in GPU kernel: Longjmp".into());
+                }
+                Op::TryTable { .. } => {
+                    return Err("unsupported op in GPU kernel: TryTable".into());
+                }
+                Op::Throw { .. } => {
+                    return Err("unsupported op in GPU kernel: Throw".into());
+                }
+                Op::Await { .. } => {
+                    return Err("unsupported op in GPU kernel: Await".into());
+                }
+                Op::Yield { .. } => {
+                    return Err("unsupported op in GPU kernel: Yield".into());
+                }
+                Op::TypeSwitch { .. } => {
+                    return Err("unsupported op in GPU kernel: TypeSwitch".into());
+                }
+                Op::CallC { .. } => {
+                    return Err("unsupported op in GPU kernel: CallC".into());
+                }
+                Op::SimdStoreLane { .. } => {
+                    return Err("unsupported op in GPU kernel: SimdStoreLane".into());
+                }
+                Op::MemoryCopy { .. } => {
+                    return Err("unsupported op in GPU kernel: MemoryCopy".into());
+                }
+                Op::MemoryFill { .. } => {
+                    return Err("unsupported op in GPU kernel: MemoryFill".into());
+                }
+                Op::MemoryInit { .. } => {
+                    return Err("unsupported op in GPU kernel: MemoryInit".into());
+                }
+                Op::DataDrop { .. } => {
+                    return Err("unsupported op in GPU kernel: DataDrop".into());
+                }
+                Op::MemorySize => {
+                    return Err("unsupported op in GPU kernel: MemorySize".into());
+                }
+                Op::MemoryGrow { .. } => {
+                    return Err("unsupported op in GPU kernel: MemoryGrow".into());
+                }
             }
         }
+        Ok(())
     }
 }
 
@@ -650,9 +698,13 @@ fn abi_to_ir_type(t: njvm_ir::AbiType) -> Type {
 }
 
 /// Flatten an NJVM-IR function into a basic-block CFG and analyze irreducibility & barriers.
-pub fn flatten_function(module: &Module, func_idx: u32, func: &Function) -> FlatFunction {
+pub fn flatten_function(
+    module: &Module,
+    func_idx: u32,
+    func: &Function,
+) -> Result<FlatFunction, String> {
     let mut ctx = FlattenCtx::new(module, func);
-    ctx.flatten_ops(&func.body);
+    ctx.flatten_ops(&func.body)?;
     if !ctx.cur_terminated {
         ctx.finish_bb(Terminator::Return(None));
     }
@@ -660,7 +712,7 @@ pub fn flatten_function(module: &Module, func_idx: u32, func: &Function) -> Flat
     let is_irreducible = detect_irreducible_cfg(&ctx.blocks, 0);
     let has_divergent_barriers = detect_divergent_barriers(&ctx.blocks, 0);
 
-    FlatFunction {
+    Ok(FlatFunction {
         func_idx,
         params: func.params.clone(),
         results: func.results.clone(),
@@ -670,7 +722,7 @@ pub fn flatten_function(module: &Module, func_idx: u32, func: &Function) -> Flat
         is_irreducible,
         has_barriers: ctx.has_barriers,
         has_divergent_barriers,
-    }
+    })
 }
 
 /// Return successor block IDs of a terminator.

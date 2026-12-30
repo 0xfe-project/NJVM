@@ -354,7 +354,7 @@ fn lower_kernel(
             .ok_or_else(|| LowerError {
                 message: format!("reachable func {fid} out of range"),
             })?;
-        let ff = flatten_function(module, fid, f);
+        let ff = flatten_function(module, fid, f).map_err(|message| LowerError { message })?;
         let orig = analyze_shared_origins_bb(&ff);
         flat_funcs.insert(fid, ff);
         shared_origins.insert(fid, orig);
