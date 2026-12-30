@@ -1,0 +1,10 @@
+[package]
+name = "njvm-metal"
+version.workspace = true
+edition = "2021"
+license = "Apache-2.0"
+description = "Native Metal Shading Language (MSL 3.x) backend for NJVM GPU IR"
+
+[dependencies]
+njvm-ir = { path = "../njvm-ir" }
+njvm-gpu-lower = { path = "../njvm-gpu-lower" }

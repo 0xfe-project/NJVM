@@ -9,6 +9,7 @@ members = [
     "njvm-io",
     "njvm-gpu-lower",
     "njvm-spirv",
+    "njvm-metal",
     "tools/tracked-alloc",
     "tools/memprof-report",
     "tools/foldsim",
