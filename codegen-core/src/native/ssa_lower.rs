@@ -234,13 +234,7 @@ pub fn lower_module_to_ssa(
                                 owned_name.as_str()
                             };
                             out.push(lower_function_to_ssa(
-                                target,
-                                module,
-                                idx as u32,
-                                func,
-                                eff_name,
-                                exported,
-                                level,
+                                target, module, idx as u32, func, eff_name, exported, level,
                             )?);
                         }
                         Ok(out)

@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use njvm_gpu_lower::{
-    GpuExpr, GpuKernelFn, GpuMemWidth, GpuModule, GpuScalarType, GpuStmt,
-};
+use njvm_gpu_lower::{GpuExpr, GpuKernelFn, GpuMemWidth, GpuModule, GpuScalarType, GpuStmt};
 use njvm_ir::{AtomicOp, BinaryOp, ConstVal, GpuBarrierKind, GpuBuiltin, GpuScope, UnaryOp};
 
 use crate::spirv::*;
@@ -25,7 +23,10 @@ impl std::error::Error for SpirvError {}
 /// Emit a single SPIR-V 1.5 binary (little-endian bytes) for `module.kernels[kernel_idx]`.
 pub fn emit_kernel_spirv(module: &GpuModule, kernel_idx: usize) -> Result<Vec<u8>, SpirvError> {
     let kernel = module.kernels.get(kernel_idx).ok_or_else(|| SpirvError {
-        message: format!("kernel index {kernel_idx} out of range (len {})", module.kernels.len()),
+        message: format!(
+            "kernel index {kernel_idx} out of range (len {})",
+            module.kernels.len()
+        ),
     })?;
     let mut b = SpirvBuilder::new(module, kernel);
     b.emit()?;
@@ -84,17 +85,30 @@ impl FeatureFlags {
                     self.scan_expr(val);
                 }
                 GpuStmt::ArgRegStore { val, .. } => self.scan_expr(val),
-                GpuStmt::GlobalStore { addr, val, width, .. } => {
+                GpuStmt::GlobalStore {
+                    addr, val, width, ..
+                } => {
                     self.note_width(*width);
                     self.scan_expr(addr);
                     self.scan_expr(val);
                 }
-                GpuStmt::SharedStore { byte_offset, val, width, .. } => {
+                GpuStmt::SharedStore {
+                    byte_offset,
+                    val,
+                    width,
+                    ..
+                } => {
                     self.note_width(*width);
                     self.scan_expr(byte_offset);
                     self.scan_expr(val);
                 }
-                GpuStmt::GlobalAtomic { width, addr, val, replacement, .. } => {
+                GpuStmt::GlobalAtomic {
+                    width,
+                    addr,
+                    val,
+                    replacement,
+                    ..
+                } => {
                     if *width == 8 {
                         self.uses_i64_atomics = true;
                     }
@@ -106,7 +120,12 @@ impl FeatureFlags {
                         self.scan_expr(r);
                     }
                 }
-                GpuStmt::SharedAtomic { byte_offset, val, replacement, .. } => {
+                GpuStmt::SharedAtomic {
+                    byte_offset,
+                    val,
+                    replacement,
+                    ..
+                } => {
                     self.scan_expr(byte_offset);
                     if let Some(v) = val {
                         self.scan_expr(v);
@@ -115,12 +134,20 @@ impl FeatureFlags {
                         self.scan_expr(r);
                     }
                 }
-                GpuStmt::If { cond, then_body, else_body } => {
+                GpuStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
                     self.scan_expr(cond);
                     self.scan_stmts(then_body);
                     self.scan_stmts(else_body);
                 }
-                GpuStmt::Switch { scrutinee, cases, default } => {
+                GpuStmt::Switch {
+                    scrutinee,
+                    cases,
+                    default,
+                } => {
                     self.scan_expr(scrutinee);
                     for (_, b) in cases {
                         self.scan_stmts(b);
@@ -128,7 +155,11 @@ impl FeatureFlags {
                     self.scan_stmts(default);
                 }
                 GpuStmt::Loop { body, .. } => self.scan_stmts(body),
-                GpuStmt::Nop | GpuStmt::Barrier { .. } | GpuStmt::Break | GpuStmt::Continue | GpuStmt::Return => {}
+                GpuStmt::Nop
+                | GpuStmt::Barrier { .. }
+                | GpuStmt::Break
+                | GpuStmt::Continue
+                | GpuStmt::Return => {}
             }
         }
     }
@@ -165,11 +196,19 @@ impl FeatureFlags {
                 self.note_width(*width);
                 self.scan_expr(addr);
             }
-            GpuExpr::SharedLoad { byte_offset, width, .. } => {
+            GpuExpr::SharedLoad {
+                byte_offset, width, ..
+            } => {
                 self.note_width(*width);
                 self.scan_expr(byte_offset);
             }
-            GpuExpr::Binary { lhs, rhs, op_ty, res_ty, .. } => {
+            GpuExpr::Binary {
+                lhs,
+                rhs,
+                op_ty,
+                res_ty,
+                ..
+            } => {
                 if *op_ty == GpuScalarType::F64 || *res_ty == GpuScalarType::F64 {
                     self.uses_f64 = true;
                 }
@@ -188,7 +227,12 @@ impl FeatureFlags {
                 }
                 self.scan_expr(val);
             }
-            GpuExpr::Select { cond, then_val, else_val, ty } => {
+            GpuExpr::Select {
+                cond,
+                then_val,
+                else_val,
+                ty,
+            } => {
                 if *ty == GpuScalarType::F64 {
                     self.uses_f64 = true;
                 }
@@ -196,7 +240,10 @@ impl FeatureFlags {
                 self.scan_expr(then_val);
                 self.scan_expr(else_val);
             }
-            GpuExpr::BoolConst(_) | GpuExpr::LocalGet(_) | GpuExpr::ParamGet(_) | GpuExpr::ArgRegLoad(_) => {}
+            GpuExpr::BoolConst(_)
+            | GpuExpr::LocalGet(_)
+            | GpuExpr::ParamGet(_)
+            | GpuExpr::ArgRegLoad(_) => {}
         }
     }
 }
@@ -340,7 +387,11 @@ impl<'a> SpirvBuilder<'a> {
             return id;
         }
         let id = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_POINTER, &[id, sc, pointee]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_POINTER,
+            &[id, sc, pointee],
+        );
         self.ptr_types.insert((sc, pointee), id);
         id
     }
@@ -350,7 +401,11 @@ impl<'a> SpirvBuilder<'a> {
             return id;
         }
         let id = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_CONSTANT, &[self.ty_u32, id, v]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_CONSTANT,
+            &[self.ty_u32, id, v],
+        );
         self.const_u32.insert(v, id);
         id
     }
@@ -360,7 +415,11 @@ impl<'a> SpirvBuilder<'a> {
             return id;
         }
         let id = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_CONSTANT, &[self.ty_i32, id, v as u32]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_CONSTANT,
+            &[self.ty_i32, id, v as u32],
+        );
         self.const_i32.insert(v, id);
         id
     }
@@ -372,7 +431,11 @@ impl<'a> SpirvBuilder<'a> {
         let id = self.alloc_id();
         let lo = v as u32;
         let hi = (v >> 32) as u32;
-        push_inst(&mut self.types_consts_globals, OP_CONSTANT, &[self.ty_u64, id, lo, hi]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_CONSTANT,
+            &[self.ty_u64, id, lo, hi],
+        );
         self.const_u64.insert(v, id);
         id
     }
@@ -397,7 +460,11 @@ impl<'a> SpirvBuilder<'a> {
             return id;
         }
         let id = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_CONSTANT, &[self.ty_f32, id, bits]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_CONSTANT,
+            &[self.ty_f32, id, bits],
+        );
         self.const_f32.insert(bits, id);
         id
     }
@@ -423,7 +490,11 @@ impl<'a> SpirvBuilder<'a> {
                 return id;
             }
             let id = self.alloc_id();
-            push_inst(&mut self.types_consts_globals, OP_CONSTANT_TRUE, &[self.ty_bool, id]);
+            push_inst(
+                &mut self.types_consts_globals,
+                OP_CONSTANT_TRUE,
+                &[self.ty_bool, id],
+            );
             self.const_true = Some(id);
             id
         } else {
@@ -431,7 +502,11 @@ impl<'a> SpirvBuilder<'a> {
                 return id;
             }
             let id = self.alloc_id();
-            push_inst(&mut self.types_consts_globals, OP_CONSTANT_FALSE, &[self.ty_bool, id]);
+            push_inst(
+                &mut self.types_consts_globals,
+                OP_CONSTANT_FALSE,
+                &[self.ty_bool, id],
+            );
             self.const_false = Some(id);
             id
         }
@@ -442,9 +517,17 @@ impl<'a> SpirvBuilder<'a> {
             return v;
         }
         let st_ty = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_STRUCT, &[st_ty, elem_ty]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_STRUCT,
+            &[st_ty, elem_ty],
+        );
         push_inst(&mut self.annotations, OP_DECORATE, &[st_ty, DEC_BLOCK]);
-        push_inst(&mut self.annotations, OP_MEMBER_DECORATE, &[st_ty, 0, DEC_OFFSET, 0]);
+        push_inst(
+            &mut self.annotations,
+            OP_MEMBER_DECORATE,
+            &[st_ty, 0, DEC_OFFSET, 0],
+        );
         let ptr_st = self.ptr_type(SC_PHYSICAL_STORAGE_BUFFER, st_ty);
         let ptr_el = self.ptr_type(SC_PHYSICAL_STORAGE_BUFFER, elem_ty);
         let res = (st_ty, ptr_st, ptr_el);
@@ -456,7 +539,11 @@ impl<'a> SpirvBuilder<'a> {
         // Capabilities
         push_inst(&mut self.caps, OP_CAPABILITY, &[CAP_SHADER]);
         push_inst(&mut self.caps, OP_CAPABILITY, &[CAP_INT64]);
-        push_inst(&mut self.caps, OP_CAPABILITY, &[CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES]);
+        push_inst(
+            &mut self.caps,
+            OP_CAPABILITY,
+            &[CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES],
+        );
         if self.features.uses_f64 {
             push_inst(&mut self.caps, OP_CAPABILITY, &[CAP_FLOAT64]);
         }
@@ -488,19 +575,47 @@ impl<'a> SpirvBuilder<'a> {
 
         // Core types
         self.ty_void = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_VOID, &[self.ty_void]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_VOID,
+            &[self.ty_void],
+        );
         self.ty_bool = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_BOOL, &[self.ty_bool]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_BOOL,
+            &[self.ty_bool],
+        );
         self.ty_u32 = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_INT, &[self.ty_u32, 32, 0]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_INT,
+            &[self.ty_u32, 32, 0],
+        );
         self.ty_i32 = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_INT, &[self.ty_i32, 32, 1]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_INT,
+            &[self.ty_i32, 32, 1],
+        );
         self.ty_u64 = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_INT, &[self.ty_u64, 64, 0]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_INT,
+            &[self.ty_u64, 64, 0],
+        );
         self.ty_i64 = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_INT, &[self.ty_i64, 64, 1]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_INT,
+            &[self.ty_i64, 64, 1],
+        );
         self.ty_f32 = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_FLOAT, &[self.ty_f32, 32]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_FLOAT,
+            &[self.ty_f32, 32],
+        );
         if self.features.uses_f64 {
             let id = self.alloc_id();
             push_inst(&mut self.types_consts_globals, OP_TYPE_FLOAT, &[id, 64]);
@@ -517,9 +632,17 @@ impl<'a> SpirvBuilder<'a> {
             self.ty_u16 = Some(id);
         }
         self.ty_uvec3 = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_VECTOR, &[self.ty_uvec3, self.ty_u32, 3]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_VECTOR,
+            &[self.ty_uvec3, self.ty_u32, 3],
+        );
         self.ty_fn_void = self.alloc_id();
-        push_inst(&mut self.types_consts_globals, OP_TYPE_FUNCTION, &[self.ty_fn_void, self.ty_void]);
+        push_inst(
+            &mut self.types_consts_globals,
+            OP_TYPE_FUNCTION,
+            &[self.ty_fn_void, self.ty_void],
+        );
 
         // Push constant block for kernel parameters
         if !self.kernel.params.is_empty() {
@@ -553,7 +676,11 @@ impl<'a> SpirvBuilder<'a> {
             let elem_ty = self.scalar_ty_id(sv.elem_ty);
             let len_c = self.const_u32(sv.elem_count);
             let arr_ty = self.alloc_id();
-            push_inst(&mut self.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, elem_ty, len_c]);
+            push_inst(
+                &mut self.types_consts_globals,
+                OP_TYPE_ARRAY,
+                &[arr_ty, elem_ty, len_c],
+            );
             let ptr_wg = self.ptr_type(SC_WORKGROUP, arr_ty);
             let var_id = self.alloc_id();
             push_inst(
@@ -582,7 +709,9 @@ impl<'a> SpirvBuilder<'a> {
                 | GpuBuiltin::NumWorkgroupsY
                 | GpuBuiltin::NumWorkgroupsZ => (BUILTIN_NUM_WORKGROUPS, true),
                 GpuBuiltin::SubgroupId => (BUILTIN_SUBGROUP_ID, false),
-                GpuBuiltin::SubgroupLocalInvocationId => (BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID, false),
+                GpuBuiltin::SubgroupLocalInvocationId => {
+                    (BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID, false)
+                }
                 GpuBuiltin::SubgroupSize => (BUILTIN_SUBGROUP_SIZE, false),
                 GpuBuiltin::WorkgroupSizeX
                 | GpuBuiltin::WorkgroupSizeY
@@ -597,7 +726,11 @@ impl<'a> SpirvBuilder<'a> {
                     OP_VARIABLE,
                     &[ptr_in, var_id, SC_INPUT],
                 );
-                push_inst(&mut self.annotations, OP_DECORATE, &[var_id, DEC_BUILTIN, spv_bi]);
+                push_inst(
+                    &mut self.annotations,
+                    OP_DECORATE,
+                    &[var_id, DEC_BUILTIN, spv_bi],
+                );
                 self.builtin_vars.insert(spv_bi, var_id);
                 self.interface_vars.push(var_id);
             }
@@ -611,25 +744,45 @@ impl<'a> SpirvBuilder<'a> {
             let ty_id = self.scalar_ty_id(lty);
             let ptr_fn = self.ptr_type(SC_FUNCTION, ty_id);
             let var_id = self.alloc_id();
-            push_inst(&mut self.func_vars, OP_VARIABLE, &[ptr_fn, var_id, SC_FUNCTION]);
+            push_inst(
+                &mut self.func_vars,
+                OP_VARIABLE,
+                &[ptr_fn, var_id, SC_FUNCTION],
+            );
             self.local_vars.push(var_id);
         }
         if self.kernel.call_stack_slots > 0 {
             let len_c = self.const_u32(self.kernel.call_stack_slots);
             let arr_ty = self.alloc_id();
-            push_inst(&mut self.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, self.ty_u64, len_c]);
+            push_inst(
+                &mut self.types_consts_globals,
+                OP_TYPE_ARRAY,
+                &[arr_ty, self.ty_u64, len_c],
+            );
             let ptr_fn = self.ptr_type(SC_FUNCTION, arr_ty);
             let var_id = self.alloc_id();
-            push_inst(&mut self.func_vars, OP_VARIABLE, &[ptr_fn, var_id, SC_FUNCTION]);
+            push_inst(
+                &mut self.func_vars,
+                OP_VARIABLE,
+                &[ptr_fn, var_id, SC_FUNCTION],
+            );
             self.call_stack_var = Some(var_id);
         }
         if self.kernel.arg_reg_slots > 0 {
             let len_c = self.const_u32(self.kernel.arg_reg_slots);
             let arr_ty = self.alloc_id();
-            push_inst(&mut self.types_consts_globals, OP_TYPE_ARRAY, &[arr_ty, self.ty_u64, len_c]);
+            push_inst(
+                &mut self.types_consts_globals,
+                OP_TYPE_ARRAY,
+                &[arr_ty, self.ty_u64, len_c],
+            );
             let ptr_fn = self.ptr_type(SC_FUNCTION, arr_ty);
             let var_id = self.alloc_id();
-            push_inst(&mut self.func_vars, OP_VARIABLE, &[ptr_fn, var_id, SC_FUNCTION]);
+            push_inst(
+                &mut self.func_vars,
+                OP_VARIABLE,
+                &[ptr_fn, var_id, SC_FUNCTION],
+            );
             self.arg_reg_var = Some(var_id);
         }
 
@@ -708,17 +861,30 @@ impl<'a> SpirvBuilder<'a> {
                 );
                 push_inst(&mut self.func_body, OP_STORE, &[elem_ptr, val_id]);
             }
-            GpuStmt::GlobalStore { addr, val, width, align } => {
+            GpuStmt::GlobalStore {
+                addr,
+                val,
+                width,
+                align,
+            } => {
                 let addr_id = self.emit_expr(addr)?;
                 let mut val_id = self.emit_expr(val)?;
                 let mem_ty = self.mem_width_ty(*width);
                 val_id = self.narrow_for_store(val_id, *width);
                 let (_, ptr_st, ptr_el) = self.psb_wrapper(mem_ty);
                 let st_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_CONVERT_U_TO_PTR, &[ptr_st, st_ptr, addr_id]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_CONVERT_U_TO_PTR,
+                    &[ptr_st, st_ptr, addr_id],
+                );
                 let zero = self.const_u32(0);
                 let el_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_el, el_ptr, st_ptr, zero]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_el, el_ptr, st_ptr, zero],
+                );
                 let eff_align = (*align).max(width.byte_size());
                 push_inst(
                     &mut self.func_body,
@@ -726,14 +892,23 @@ impl<'a> SpirvBuilder<'a> {
                     &[el_ptr, val_id, MEM_ACCESS_ALIGNED, eff_align],
                 );
             }
-            GpuStmt::SharedStore { var_idx, byte_offset, val, width } => {
+            GpuStmt::SharedStore {
+                var_idx,
+                byte_offset,
+                val,
+                width,
+            } => {
                 let (wg_var, wg_elem_ty) = self.shared_vars[*var_idx as usize];
                 let sv_decl = &self.module.shared_vars[*var_idx as usize];
                 let off_u64 = self.emit_expr(byte_offset)?;
                 let elem_idx = self.shared_elem_index(off_u64, sv_decl.elem_ty.byte_size());
                 let ptr_wg_el = self.ptr_type(SC_WORKGROUP, wg_elem_ty);
                 let el_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_wg_el, el_ptr, wg_var, elem_idx]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_wg_el, el_ptr, wg_var, elem_idx],
+                );
                 let mut val_id = self.emit_expr(val)?;
                 let val_ty = width.scalar_type();
                 if val_ty != sv_decl.elem_ty {
@@ -741,21 +916,53 @@ impl<'a> SpirvBuilder<'a> {
                 }
                 push_inst(&mut self.func_body, OP_STORE, &[el_ptr, val_id]);
             }
-            GpuStmt::GlobalAtomic { op, width, addr, val, replacement, dest } => {
+            GpuStmt::GlobalAtomic {
+                op,
+                width,
+                addr,
+                val,
+                replacement,
+                dest,
+            } => {
                 let is64 = *width == 8;
                 let elem_ty = if is64 { self.ty_u64 } else { self.ty_u32 };
                 let addr_id = self.emit_expr(addr)?;
                 let (_, ptr_st, ptr_el) = self.psb_wrapper(elem_ty);
                 let st_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_CONVERT_U_TO_PTR, &[ptr_st, st_ptr, addr_id]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_CONVERT_U_TO_PTR,
+                    &[ptr_st, st_ptr, addr_id],
+                );
                 let zero = self.const_u32(0);
                 let el_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_el, el_ptr, st_ptr, zero]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_el, el_ptr, st_ptr, zero],
+                );
                 let scope = self.const_u32(SCOPE_DEVICE);
                 let sem = self.const_u32(SEM_NONE);
-                self.emit_atomic_op(*op, elem_ty, is64, el_ptr, scope, sem, val.as_ref(), replacement.as_ref(), *dest)?;
+                self.emit_atomic_op(
+                    *op,
+                    elem_ty,
+                    is64,
+                    el_ptr,
+                    scope,
+                    sem,
+                    val.as_ref(),
+                    replacement.as_ref(),
+                    *dest,
+                )?;
             }
-            GpuStmt::SharedAtomic { op, var_idx, byte_offset, val, replacement, dest } => {
+            GpuStmt::SharedAtomic {
+                op,
+                var_idx,
+                byte_offset,
+                val,
+                replacement,
+                dest,
+            } => {
                 let (wg_var, wg_elem_ty) = self.shared_vars[*var_idx as usize];
                 let sv_decl = &self.module.shared_vars[*var_idx as usize];
                 let is64 = sv_decl.elem_ty.is_64();
@@ -763,10 +970,24 @@ impl<'a> SpirvBuilder<'a> {
                 let elem_idx = self.shared_elem_index(off_u64, sv_decl.elem_ty.byte_size());
                 let ptr_wg_el = self.ptr_type(SC_WORKGROUP, wg_elem_ty);
                 let el_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_wg_el, el_ptr, wg_var, elem_idx]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_wg_el, el_ptr, wg_var, elem_idx],
+                );
                 let scope = self.const_u32(SCOPE_WORKGROUP);
                 let sem = self.const_u32(SEM_NONE);
-                self.emit_atomic_op(*op, wg_elem_ty, is64, el_ptr, scope, sem, val.as_ref(), replacement.as_ref(), *dest)?;
+                self.emit_atomic_op(
+                    *op,
+                    wg_elem_ty,
+                    is64,
+                    el_ptr,
+                    scope,
+                    sem,
+                    val.as_ref(),
+                    replacement.as_ref(),
+                    *dest,
+                )?;
             }
             GpuStmt::Barrier { kind, scope } => {
                 let (exec_sc, mem_sc, sem) = match scope {
@@ -791,21 +1012,33 @@ impl<'a> SpirvBuilder<'a> {
                 let sem_c = self.const_u32(sem);
                 match kind {
                     GpuBarrierKind::Control => {
-                        push_inst(&mut self.func_body, OP_CONTROL_BARRIER, &[exec_c, mem_c, sem_c]);
+                        push_inst(
+                            &mut self.func_body,
+                            OP_CONTROL_BARRIER,
+                            &[exec_c, mem_c, sem_c],
+                        );
                     }
                     GpuBarrierKind::Memory => {
                         push_inst(&mut self.func_body, OP_MEMORY_BARRIER, &[mem_c, sem_c]);
                     }
                 }
             }
-            GpuStmt::If { cond, then_body, else_body } => {
+            GpuStmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
                 let cond_id = self.emit_expr(cond)?;
                 let merge_lbl = self.alloc_id();
                 let then_lbl = self.alloc_id();
                 let has_else = !else_body.is_empty();
                 let else_lbl = if has_else { self.alloc_id() } else { merge_lbl };
 
-                push_inst(&mut self.func_body, OP_SELECTION_MERGE, &[merge_lbl, CONTROL_NONE]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_SELECTION_MERGE,
+                    &[merge_lbl, CONTROL_NONE],
+                );
                 push_inst(
                     &mut self.func_body,
                     OP_BRANCH_CONDITIONAL,
@@ -831,13 +1064,21 @@ impl<'a> SpirvBuilder<'a> {
                 push_inst(&mut self.func_body, OP_LABEL, &[merge_lbl]);
                 self.terminated = false;
             }
-            GpuStmt::Switch { scrutinee, cases, default } => {
+            GpuStmt::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => {
                 let scr_id = self.emit_expr(scrutinee)?;
                 let merge_lbl = self.alloc_id();
                 let default_lbl = self.alloc_id();
                 let case_lbls: Vec<u32> = cases.iter().map(|_| self.alloc_id()).collect();
 
-                push_inst(&mut self.func_body, OP_SELECTION_MERGE, &[merge_lbl, CONTROL_NONE]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_SELECTION_MERGE,
+                    &[merge_lbl, CONTROL_NONE],
+                );
                 let mut sw_ops = vec![scr_id, default_lbl];
                 for ((val, _), &lbl) in cases.iter().zip(&case_lbls) {
                     sw_ops.push(*val);
@@ -872,7 +1113,11 @@ impl<'a> SpirvBuilder<'a> {
 
                 push_inst(&mut self.func_body, OP_BRANCH, &[header_lbl]);
                 push_inst(&mut self.func_body, OP_LABEL, &[header_lbl]);
-                push_inst(&mut self.func_body, OP_LOOP_MERGE, &[merge_lbl, cont_lbl, CONTROL_NONE]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_LOOP_MERGE,
+                    &[merge_lbl, cont_lbl, CONTROL_NONE],
+                );
                 push_inst(&mut self.func_body, OP_BRANCH, &[body_lbl]);
 
                 push_inst(&mut self.func_body, OP_LABEL, &[body_lbl]);
@@ -928,7 +1173,11 @@ impl<'a> SpirvBuilder<'a> {
         let res_id = match op {
             AtomicOp::Load => {
                 let r = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ATOMIC_LOAD, &[elem_ty, r, ptr, scope, sem]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ATOMIC_LOAD,
+                    &[elem_ty, r, ptr, scope, sem],
+                );
                 Some(r)
             }
             AtomicOp::Store => {
@@ -936,7 +1185,12 @@ impl<'a> SpirvBuilder<'a> {
                 push_inst(&mut self.func_body, OP_ATOMIC_STORE, &[ptr, scope, sem, v]);
                 None
             }
-            AtomicOp::Add | AtomicOp::Sub | AtomicOp::And | AtomicOp::Or | AtomicOp::Xor | AtomicOp::Xchg => {
+            AtomicOp::Add
+            | AtomicOp::Sub
+            | AtomicOp::And
+            | AtomicOp::Or
+            | AtomicOp::Xor
+            | AtomicOp::Xchg => {
                 let v = self.emit_expr(val.unwrap())?;
                 let spv_op = match op {
                     AtomicOp::Add => OP_ATOMIC_I_ADD,
@@ -948,7 +1202,11 @@ impl<'a> SpirvBuilder<'a> {
                     _ => unreachable!(),
                 };
                 let r = self.alloc_id();
-                push_inst(&mut self.func_body, spv_op, &[elem_ty, r, ptr, scope, sem, v]);
+                push_inst(
+                    &mut self.func_body,
+                    spv_op,
+                    &[elem_ty, r, ptr, scope, sem, v],
+                );
                 Some(r)
             }
             AtomicOp::Cmpxchg => {
@@ -963,7 +1221,8 @@ impl<'a> SpirvBuilder<'a> {
                 Some(r)
             }
             AtomicOp::Fence => {
-                let fsem = self.const_u32(SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY | SEM_UNIFORM_MEMORY);
+                let fsem =
+                    self.const_u32(SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY | SEM_UNIFORM_MEMORY);
                 push_inst(&mut self.func_body, OP_MEMORY_BARRIER, &[scope, fsem]);
                 None
             }
@@ -971,7 +1230,11 @@ impl<'a> SpirvBuilder<'a> {
         };
         if let (Some(d), Some(mut r)) = (dest, res_id) {
             let dst_ty = self.kernel.locals[d as usize];
-            let src_ty = if is64 { GpuScalarType::U64 } else { GpuScalarType::U32 };
+            let src_ty = if is64 {
+                GpuScalarType::U64
+            } else {
+                GpuScalarType::U32
+            };
             if src_ty != dst_ty {
                 r = self.cast_scalar(r, src_ty, dst_ty);
             }
@@ -1029,14 +1292,22 @@ impl<'a> SpirvBuilder<'a> {
 
     fn shared_elem_index(&mut self, off_u64: u32, elem_bytes: u32) -> u32 {
         let off_u32 = self.alloc_id();
-        push_inst(&mut self.func_body, OP_U_CONVERT, &[self.ty_u32, off_u32, off_u64]);
+        push_inst(
+            &mut self.func_body,
+            OP_U_CONVERT,
+            &[self.ty_u32, off_u32, off_u64],
+        );
         let shift = elem_bytes.trailing_zeros();
         if shift == 0 {
             off_u32
         } else {
             let sc = self.const_u32(shift);
             let idx = self.alloc_id();
-            push_inst(&mut self.func_body, OP_SHIFT_RIGHT_LOGICAL, &[self.ty_u32, idx, off_u32, sc]);
+            push_inst(
+                &mut self.func_body,
+                OP_SHIFT_RIGHT_LOGICAL,
+                &[self.ty_u32, idx, off_u32, sc],
+            );
             idx
         }
     }
@@ -1126,16 +1397,26 @@ impl<'a> SpirvBuilder<'a> {
                 let ptr_ty = self.ptr_type(SC_PUSH_CONSTANT, ty_id);
                 let member_idx = self.const_u32(*idx);
                 let ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_ty, ptr, pc_var, member_idx]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_ty, ptr, pc_var, member_idx],
+                );
                 let res = self.alloc_id();
                 push_inst(&mut self.func_body, OP_LOAD, &[ty_id, res, ptr]);
                 Ok(res)
             }
             GpuExpr::Builtin(b) => {
                 match b {
-                    GpuBuiltin::WorkgroupSizeX => return Ok(self.const_u32(self.kernel.workgroup_size[0])),
-                    GpuBuiltin::WorkgroupSizeY => return Ok(self.const_u32(self.kernel.workgroup_size[1])),
-                    GpuBuiltin::WorkgroupSizeZ => return Ok(self.const_u32(self.kernel.workgroup_size[2])),
+                    GpuBuiltin::WorkgroupSizeX => {
+                        return Ok(self.const_u32(self.kernel.workgroup_size[0]))
+                    }
+                    GpuBuiltin::WorkgroupSizeY => {
+                        return Ok(self.const_u32(self.kernel.workgroup_size[1]))
+                    }
+                    GpuBuiltin::WorkgroupSizeZ => {
+                        return Ok(self.const_u32(self.kernel.workgroup_size[2]))
+                    }
                     _ => {}
                 }
                 let (spv_bi, comp): (u32, Option<u32>) = match b {
@@ -1152,7 +1433,9 @@ impl<'a> SpirvBuilder<'a> {
                     GpuBuiltin::NumWorkgroupsY => (BUILTIN_NUM_WORKGROUPS, Some(1)),
                     GpuBuiltin::NumWorkgroupsZ => (BUILTIN_NUM_WORKGROUPS, Some(2)),
                     GpuBuiltin::SubgroupId => (BUILTIN_SUBGROUP_ID, None),
-                    GpuBuiltin::SubgroupLocalInvocationId => (BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID, None),
+                    GpuBuiltin::SubgroupLocalInvocationId => {
+                        (BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID, None)
+                    }
                     GpuBuiltin::SubgroupSize => (BUILTIN_SUBGROUP_SIZE, None),
                     _ => unreachable!(),
                 };
@@ -1161,7 +1444,11 @@ impl<'a> SpirvBuilder<'a> {
                     let vec_val = self.alloc_id();
                     push_inst(&mut self.func_body, OP_LOAD, &[self.ty_uvec3, vec_val, var]);
                     let res = self.alloc_id();
-                    push_inst(&mut self.func_body, OP_COMPOSITE_EXTRACT, &[self.ty_u32, res, vec_val, c]);
+                    push_inst(
+                        &mut self.func_body,
+                        OP_COMPOSITE_EXTRACT,
+                        &[self.ty_u32, res, vec_val, c],
+                    );
                     Ok(res)
                 } else {
                     let res = self.alloc_id();
@@ -1176,7 +1463,11 @@ impl<'a> SpirvBuilder<'a> {
                 let idx_id = self.emit_expr(index)?;
                 let ptr_u64 = self.ptr_type(SC_FUNCTION, self.ty_u64);
                 let elem_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_u64, elem_ptr, arr_var, idx_id]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_u64, elem_ptr, arr_var, idx_id],
+                );
                 let res = self.alloc_id();
                 push_inst(&mut self.func_body, OP_LOAD, &[self.ty_u64, res, elem_ptr]);
                 Ok(res)
@@ -1188,7 +1479,11 @@ impl<'a> SpirvBuilder<'a> {
                 let idx_id = self.const_u32(*slot);
                 let ptr_u64 = self.ptr_type(SC_FUNCTION, self.ty_u64);
                 let elem_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_u64, elem_ptr, arr_var, idx_id]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_u64, elem_ptr, arr_var, idx_id],
+                );
                 let res = self.alloc_id();
                 push_inst(&mut self.func_body, OP_LOAD, &[self.ty_u64, res, elem_ptr]);
                 Ok(res)
@@ -1198,10 +1493,18 @@ impl<'a> SpirvBuilder<'a> {
                 let mem_ty = self.mem_width_ty(*width);
                 let (_, ptr_st, ptr_el) = self.psb_wrapper(mem_ty);
                 let st_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_CONVERT_U_TO_PTR, &[ptr_st, st_ptr, addr_id]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_CONVERT_U_TO_PTR,
+                    &[ptr_st, st_ptr, addr_id],
+                );
                 let zero = self.const_u32(0);
                 let el_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_el, el_ptr, st_ptr, zero]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_el, el_ptr, st_ptr, zero],
+                );
                 let raw = self.alloc_id();
                 let eff_align = (*align).max(width.byte_size());
                 push_inst(
@@ -1211,14 +1514,22 @@ impl<'a> SpirvBuilder<'a> {
                 );
                 Ok(self.widen_after_load(raw, *width))
             }
-            GpuExpr::SharedLoad { var_idx, byte_offset, width } => {
+            GpuExpr::SharedLoad {
+                var_idx,
+                byte_offset,
+                width,
+            } => {
                 let (wg_var, wg_elem_ty) = self.shared_vars[*var_idx as usize];
                 let sv_decl = &self.module.shared_vars[*var_idx as usize];
                 let off_u64 = self.emit_expr(byte_offset)?;
                 let elem_idx = self.shared_elem_index(off_u64, sv_decl.elem_ty.byte_size());
                 let ptr_wg_el = self.ptr_type(SC_WORKGROUP, wg_elem_ty);
                 let el_ptr = self.alloc_id();
-                push_inst(&mut self.func_body, OP_ACCESS_CHAIN, &[ptr_wg_el, el_ptr, wg_var, elem_idx]);
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_wg_el, el_ptr, wg_var, elem_idx],
+                );
                 let raw = self.alloc_id();
                 push_inst(&mut self.func_body, OP_LOAD, &[wg_elem_ty, raw, el_ptr]);
                 let want = width.scalar_type();
@@ -1228,12 +1539,23 @@ impl<'a> SpirvBuilder<'a> {
                     raw
                 })
             }
-            GpuExpr::Binary { op, lhs, rhs, op_ty, res_ty } => {
+            GpuExpr::Binary {
+                op,
+                lhs,
+                rhs,
+                op_ty,
+                res_ty,
+            } => {
                 let l = self.emit_expr(lhs)?;
                 let r = self.emit_expr(rhs)?;
                 let is_cmp = matches!(
                     op,
-                    BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    BinaryOp::Eq
+                        | BinaryOp::Ne
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
                 );
                 if is_cmp {
                     let spv_op = match (op, op_ty.is_float(), op_ty.is_signed_int()) {
@@ -1263,7 +1585,11 @@ impl<'a> SpirvBuilder<'a> {
                     let one = self.const_i32(1);
                     let zero = self.const_i32(0);
                     let sel = self.alloc_id();
-                    push_inst(&mut self.func_body, OP_SELECT, &[self.ty_i32, sel, cmp_b, one, zero]);
+                    push_inst(
+                        &mut self.func_body,
+                        OP_SELECT,
+                        &[self.ty_i32, sel, cmp_b, one, zero],
+                    );
                     return Ok(sel);
                 }
                 let ty_id = self.scalar_ty_id(*op_ty);
@@ -1322,7 +1648,11 @@ impl<'a> SpirvBuilder<'a> {
                 let res = self.alloc_id();
                 match op {
                     UnaryOp::Neg => {
-                        let spv_op = if ty.is_float() { OP_F_NEGATE } else { OP_S_NEGATE };
+                        let spv_op = if ty.is_float() {
+                            OP_F_NEGATE
+                        } else {
+                            OP_S_NEGATE
+                        };
                         push_inst(&mut self.func_body, spv_op, &[ty_id, res, v]);
                     }
                     UnaryOp::Not => {
@@ -1330,22 +1660,46 @@ impl<'a> SpirvBuilder<'a> {
                     }
                     UnaryOp::Abs => {
                         let gop = if ty.is_float() { GLSL_FABS } else { GLSL_SABS };
-                        push_inst(&mut self.func_body, OP_EXT_INST, &[ty_id, res, self.glsl_ext_id, gop, v]);
+                        push_inst(
+                            &mut self.func_body,
+                            OP_EXT_INST,
+                            &[ty_id, res, self.glsl_ext_id, gop, v],
+                        );
                     }
                     UnaryOp::Sqrt => {
-                        push_inst(&mut self.func_body, OP_EXT_INST, &[ty_id, res, self.glsl_ext_id, GLSL_SQRT, v]);
+                        push_inst(
+                            &mut self.func_body,
+                            OP_EXT_INST,
+                            &[ty_id, res, self.glsl_ext_id, GLSL_SQRT, v],
+                        );
                     }
                     UnaryOp::Ceil => {
-                        push_inst(&mut self.func_body, OP_EXT_INST, &[ty_id, res, self.glsl_ext_id, GLSL_CEIL, v]);
+                        push_inst(
+                            &mut self.func_body,
+                            OP_EXT_INST,
+                            &[ty_id, res, self.glsl_ext_id, GLSL_CEIL, v],
+                        );
                     }
                     UnaryOp::Floor => {
-                        push_inst(&mut self.func_body, OP_EXT_INST, &[ty_id, res, self.glsl_ext_id, GLSL_FLOOR, v]);
+                        push_inst(
+                            &mut self.func_body,
+                            OP_EXT_INST,
+                            &[ty_id, res, self.glsl_ext_id, GLSL_FLOOR, v],
+                        );
                     }
                     UnaryOp::Trunc => {
-                        push_inst(&mut self.func_body, OP_EXT_INST, &[ty_id, res, self.glsl_ext_id, GLSL_TRUNC, v]);
+                        push_inst(
+                            &mut self.func_body,
+                            OP_EXT_INST,
+                            &[ty_id, res, self.glsl_ext_id, GLSL_TRUNC, v],
+                        );
                     }
                     UnaryOp::Nearest => {
-                        push_inst(&mut self.func_body, OP_EXT_INST, &[ty_id, res, self.glsl_ext_id, GLSL_ROUND_EVEN, v]);
+                        push_inst(
+                            &mut self.func_body,
+                            OP_EXT_INST,
+                            &[ty_id, res, self.glsl_ext_id, GLSL_ROUND_EVEN, v],
+                        );
                     }
                     UnaryOp::Popcnt => {
                         push_inst(&mut self.func_body, OP_BIT_COUNT, &[ty_id, res, v]);
@@ -1366,19 +1720,32 @@ impl<'a> SpirvBuilder<'a> {
                 let dst_ty = self.scalar_ty_id(*to);
                 let res = self.alloc_id();
                 match (from, to) {
-                    (GpuScalarType::F32, GpuScalarType::F64) | (GpuScalarType::F64, GpuScalarType::F32) => {
+                    (GpuScalarType::F32, GpuScalarType::F64)
+                    | (GpuScalarType::F64, GpuScalarType::F32) => {
                         push_inst(&mut self.func_body, OP_F_CONVERT, &[dst_ty, res, v]);
                     }
-                    (GpuScalarType::I32 | GpuScalarType::I64, GpuScalarType::F32 | GpuScalarType::F64) => {
+                    (
+                        GpuScalarType::I32 | GpuScalarType::I64,
+                        GpuScalarType::F32 | GpuScalarType::F64,
+                    ) => {
                         push_inst(&mut self.func_body, OP_CONVERT_S_TO_F, &[dst_ty, res, v]);
                     }
-                    (GpuScalarType::U32 | GpuScalarType::U64, GpuScalarType::F32 | GpuScalarType::F64) => {
+                    (
+                        GpuScalarType::U32 | GpuScalarType::U64,
+                        GpuScalarType::F32 | GpuScalarType::F64,
+                    ) => {
                         push_inst(&mut self.func_body, OP_CONVERT_U_TO_F, &[dst_ty, res, v]);
                     }
-                    (GpuScalarType::F32 | GpuScalarType::F64, GpuScalarType::I32 | GpuScalarType::I64) => {
+                    (
+                        GpuScalarType::F32 | GpuScalarType::F64,
+                        GpuScalarType::I32 | GpuScalarType::I64,
+                    ) => {
                         push_inst(&mut self.func_body, OP_CONVERT_F_TO_S, &[dst_ty, res, v]);
                     }
-                    (GpuScalarType::F32 | GpuScalarType::F64, GpuScalarType::U32 | GpuScalarType::U64) => {
+                    (
+                        GpuScalarType::F32 | GpuScalarType::F64,
+                        GpuScalarType::U32 | GpuScalarType::U64,
+                    ) => {
                         push_inst(&mut self.func_body, OP_CONVERT_F_TO_U, &[dst_ty, res, v]);
                     }
                     _ => {
@@ -1391,7 +1758,12 @@ impl<'a> SpirvBuilder<'a> {
                 let v = self.emit_expr(val)?;
                 Ok(self.cast_scalar(v, *from, *to))
             }
-            GpuExpr::Select { cond, then_val, else_val, ty } => {
+            GpuExpr::Select {
+                cond,
+                then_val,
+                else_val,
+                ty,
+            } => {
                 let c = self.emit_expr(cond)?;
                 let t = self.emit_expr(then_val)?;
                 let f = self.emit_expr(else_val)?;
@@ -1428,7 +1800,12 @@ impl<'a> SpirvBuilder<'a> {
         push_inst(
             &mut words,
             OP_FUNCTION,
-            &[self.ty_void, self.main_fn_id, FN_CONTROL_NONE, self.ty_fn_void],
+            &[
+                self.ty_void,
+                self.main_fn_id,
+                FN_CONTROL_NONE,
+                self.ty_fn_void,
+            ],
         );
         push_inst(&mut words, OP_LABEL, &[entry_lbl]);
         words.extend_from_slice(&self.func_vars);

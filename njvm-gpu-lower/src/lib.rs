@@ -9,8 +9,8 @@ pub mod lower;
 pub mod verify;
 
 pub use ir::{
-    GpuExpr, GpuKernelFn, GpuMemWidth, GpuModule, GpuParam, GpuScalarType, GpuSharedDecl,
-    GpuStmt, LoweredKernelStats,
+    GpuExpr, GpuKernelFn, GpuMemWidth, GpuModule, GpuParam, GpuScalarType, GpuSharedDecl, GpuStmt,
+    LoweredKernelStats,
 };
 pub use lower::{lower_module_to_gpu, LowerError, LowerOptions};
 pub use verify::{verify_gpu_module, GpuVerifyError};

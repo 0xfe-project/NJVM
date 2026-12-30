@@ -18,8 +18,14 @@ pub struct BasicBlock {
 pub enum FlatOp {
     Nop,
     Drop(Expr),
-    LocalSet { idx: u32, val: Expr },
-    GlobalSet { idx: u32, val: Expr },
+    LocalSet {
+        idx: u32,
+        val: Expr,
+    },
+    GlobalSet {
+        idx: u32,
+        val: Expr,
+    },
     Store {
         ty: njvm_ir::MemType,
         ptr: Expr,
@@ -185,9 +191,11 @@ impl<'a> FlattenCtx<'a> {
                 njvm_ir::MemType::Ptr => Type::Ptr,
                 njvm_ir::MemType::V128 => Type::V128,
             },
-            Expr::LocalGet(idx) | Expr::LocalTee { idx, .. } => {
-                self.local_types.get(*idx as usize).copied().unwrap_or(Type::I32)
-            }
+            Expr::LocalGet(idx) | Expr::LocalTee { idx, .. } => self
+                .local_types
+                .get(*idx as usize)
+                .copied()
+                .unwrap_or(Type::I32),
             Expr::GlobalGet(idx) => self
                 .module
                 .globals
@@ -213,9 +221,16 @@ impl<'a> FlattenCtx<'a> {
                 .get(*type_idx as usize)
                 .and_then(|t| t.results.first().copied())
                 .unwrap_or(Type::I32),
-            Expr::CallC { func_idx, sig_override, .. } => {
+            Expr::CallC {
+                func_idx,
+                sig_override,
+                ..
+            } => {
                 let sig_idx = sig_override.or_else(|| {
-                    self.module.extern_funcs.get(*func_idx as usize).map(|ef| ef.sig)
+                    self.module
+                        .extern_funcs
+                        .get(*func_idx as usize)
+                        .map(|ef| ef.sig)
                 });
                 sig_idx
                     .and_then(|s| self.module.call_c_sigs.get(s as usize))
@@ -228,7 +243,10 @@ impl<'a> FlattenCtx<'a> {
                 .get(*sig_idx as usize)
                 .map(|s| abi_to_ir_type(s.ret))
                 .unwrap_or(Type::I32),
-            Expr::LabelAddr(_) | Expr::ExternGlobalAddr(_) | Expr::FuncAddr(_) | Expr::GpuSharedAddr(_) => Type::Ptr,
+            Expr::LabelAddr(_)
+            | Expr::ExternGlobalAddr(_)
+            | Expr::FuncAddr(_)
+            | Expr::GpuSharedAddr(_) => Type::Ptr,
             Expr::GpuBuiltin(_) => Type::U32,
             _ => Type::I32,
         }
@@ -307,7 +325,11 @@ impl<'a> FlattenCtx<'a> {
                     val: Box::new(v),
                 }
             }
-            Expr::Select { cond, then_val, else_val } => {
+            Expr::Select {
+                cond,
+                then_val,
+                else_val,
+            } => {
                 let c = self.purify_expr(cond);
                 let t = self.purify_expr(then_val);
                 let f = self.purify_expr(else_val);
@@ -317,7 +339,12 @@ impl<'a> FlattenCtx<'a> {
                     else_val: Box::new(f),
                 }
             }
-            Expr::Load { ty, ptr, offset, align } => {
+            Expr::Load {
+                ty,
+                ptr,
+                offset,
+                align,
+            } => {
                 let p = self.purify_expr(ptr);
                 Expr::Load {
                     ty: *ty,
@@ -361,7 +388,11 @@ impl<'a> FlattenCtx<'a> {
                     });
                     self.switch_to_bb(else_bb);
                 }
-                Op::BrTable { index, targets, default } => {
+                Op::BrTable {
+                    index,
+                    targets,
+                    default,
+                } => {
                     let idx = self.purify_expr(index);
                     let t_bbs: Vec<u32> = targets.iter().map(|t| self.bb_for_label(*t)).collect();
                     let def_bb = self.bb_for_label(*default);
@@ -371,7 +402,11 @@ impl<'a> FlattenCtx<'a> {
                         default: def_bb,
                     });
                 }
-                Op::If { cond, then_body, else_body } => {
+                Op::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
                     let c = self.purify_expr(cond);
                     let then_bb = self.alloc_bb();
                     let else_bb = self.alloc_bb();
@@ -407,7 +442,11 @@ impl<'a> FlattenCtx<'a> {
                     }
                     self.switch_to_bb(exit_bb);
                 }
-                Op::Switch { scrutinee, cases, default } => {
+                Op::Switch {
+                    scrutinee,
+                    cases,
+                    default,
+                } => {
                     let scr = self.purify_expr(scrutinee);
                     let scr_ty = self.infer_expr_type(&scr);
                     let tmp = self.alloc_temp(scr_ty);
@@ -421,7 +460,10 @@ impl<'a> FlattenCtx<'a> {
                         let cond = Expr::Binary {
                             op: njvm_ir::BinaryOp::Eq,
                             lhs: Box::new(Expr::LocalGet(tmp)),
-                            rhs: Box::new(Expr::Const { ty: scr_ty, val: *cv }),
+                            rhs: Box::new(Expr::Const {
+                                ty: scr_ty,
+                                val: *cv,
+                            }),
                             ty: scr_ty,
                         };
                         self.cur_bb = next_test;
@@ -448,42 +490,49 @@ impl<'a> FlattenCtx<'a> {
                     }
                     self.switch_to_bb(merge_bb);
                 }
-                Op::LocalSet { idx, val } => {
-                    match val {
-                        Expr::Call { func_idx, args } => {
-                            let pure_args: Vec<Expr> = args.iter().map(|a| self.purify_expr(a)).collect();
-                            let cont_bb = self.alloc_bb();
-                            self.finish_bb(Terminator::Call {
-                                func_idx: *func_idx,
-                                args: pure_args,
-                                ret_local: Some(*idx),
-                                cont_bb,
-                            });
-                            self.switch_to_bb(cont_bb);
-                        }
-                        Expr::CallIndirect { callee, args, .. } | Expr::CallCIndirect { callee, args, .. } => {
-                            let pure_callee = self.purify_expr(callee);
-                            let pure_args: Vec<Expr> = args.iter().map(|a| self.purify_expr(a)).collect();
-                            let cont_bb = self.alloc_bb();
-                            self.finish_bb(Terminator::CallIndirect {
-                                callee: pure_callee,
-                                args: pure_args,
-                                ret_local: Some(*idx),
-                                cont_bb,
-                            });
-                            self.switch_to_bb(cont_bb);
-                        }
-                        _ => {
-                            let v = self.purify_expr(val);
-                            self.cur_ops.push(FlatOp::LocalSet { idx: *idx, val: v });
-                        }
+                Op::LocalSet { idx, val } => match val {
+                    Expr::Call { func_idx, args } => {
+                        let pure_args: Vec<Expr> =
+                            args.iter().map(|a| self.purify_expr(a)).collect();
+                        let cont_bb = self.alloc_bb();
+                        self.finish_bb(Terminator::Call {
+                            func_idx: *func_idx,
+                            args: pure_args,
+                            ret_local: Some(*idx),
+                            cont_bb,
+                        });
+                        self.switch_to_bb(cont_bb);
                     }
-                }
+                    Expr::CallIndirect { callee, args, .. }
+                    | Expr::CallCIndirect { callee, args, .. } => {
+                        let pure_callee = self.purify_expr(callee);
+                        let pure_args: Vec<Expr> =
+                            args.iter().map(|a| self.purify_expr(a)).collect();
+                        let cont_bb = self.alloc_bb();
+                        self.finish_bb(Terminator::CallIndirect {
+                            callee: pure_callee,
+                            args: pure_args,
+                            ret_local: Some(*idx),
+                            cont_bb,
+                        });
+                        self.switch_to_bb(cont_bb);
+                    }
+                    _ => {
+                        let v = self.purify_expr(val);
+                        self.cur_ops.push(FlatOp::LocalSet { idx: *idx, val: v });
+                    }
+                },
                 Op::GlobalSet { idx, val } => {
                     let v = self.purify_expr(val);
                     self.cur_ops.push(FlatOp::GlobalSet { idx: *idx, val: v });
                 }
-                Op::Store { ty, ptr, val, offset, align } => {
+                Op::Store {
+                    ty,
+                    ptr,
+                    val,
+                    offset,
+                    align,
+                } => {
                     let p = self.purify_expr(ptr);
                     let v = self.purify_expr(val);
                     self.cur_ops.push(FlatOp::Store {
@@ -494,7 +543,15 @@ impl<'a> FlattenCtx<'a> {
                         align: *align,
                     });
                 }
-                Op::Atomic { op, width, offset, ptr, val, replacement, dest } => {
+                Op::Atomic {
+                    op,
+                    width,
+                    offset,
+                    ptr,
+                    val,
+                    replacement,
+                    dest,
+                } => {
                     let p = ptr.as_ref().map(|e| self.purify_expr(e));
                     let v = val.as_ref().map(|e| self.purify_expr(e));
                     let r = replacement.as_ref().map(|e| self.purify_expr(e));
@@ -531,7 +588,12 @@ impl<'a> FlattenCtx<'a> {
                     });
                     self.switch_to_bb(cont_bb);
                 }
-                Op::CallCIndirect { callee, args, ret_local, .. } => {
+                Op::CallCIndirect {
+                    callee,
+                    args,
+                    ret_local,
+                    ..
+                } => {
                     let pure_callee = self.purify_expr(callee);
                     let pure_args: Vec<Expr> = args.iter().map(|a| self.purify_expr(a)).collect();
                     let cont_bb = self.alloc_bb();
@@ -615,8 +677,12 @@ pub fn flatten_function(module: &Module, func_idx: u32, func: &Function) -> Flat
 pub fn succs(term: &Terminator) -> Vec<u32> {
     match term {
         Terminator::Jump(t) => vec![*t],
-        Terminator::Branch { then_bb, else_bb, .. } => vec![*then_bb, *else_bb],
-        Terminator::BrTable { targets, default, .. } => {
+        Terminator::Branch {
+            then_bb, else_bb, ..
+        } => vec![*then_bb, *else_bb],
+        Terminator::BrTable {
+            targets, default, ..
+        } => {
             let mut out = targets.clone();
             out.push(*default);
             out
@@ -678,7 +744,9 @@ pub fn detect_irreducible_cfg(blocks: &[BasicBlock], entry: u32) -> bool {
                 continue;
             }
             if indices[w].is_none() {
-                strongconnect(w, blocks, reachable, index, indices, lowlink, on_stack, st, sccs);
+                strongconnect(
+                    w, blocks, reachable, index, indices, lowlink, on_stack, st, sccs,
+                );
                 lowlink[v] = lowlink[v].min(lowlink[w]);
             } else if on_stack[w] {
                 lowlink[v] = lowlink[v].min(indices[w].unwrap());
@@ -734,8 +802,8 @@ pub fn detect_irreducible_cfg(blocks: &[BasicBlock], entry: u32) -> bool {
         let members: HashSet<usize> = comp.iter().copied().collect();
         let mut entries = 0usize;
         for &node in comp {
-            let is_entry = node == entry as usize
-                || preds[node].iter().any(|p| !members.contains(p));
+            let is_entry =
+                node == entry as usize || preds[node].iter().any(|p| !members.contains(p));
             if is_entry {
                 entries += 1;
             }
@@ -767,7 +835,10 @@ fn detect_divergent_barriers(blocks: &[BasicBlock], entry: u32) -> bool {
                 continue;
             }
             vis[u] = true;
-            if matches!(blocks[u].term, Terminator::Return(_) | Terminator::Unreachable) {
+            if matches!(
+                blocks[u].term,
+                Terminator::Return(_) | Terminator::Unreachable
+            ) {
                 return true;
             }
             for v in succs(&blocks[u].term) {
@@ -905,36 +976,143 @@ fn scan_ops_for_calls(
                     callees.push(*func_idx - imp);
                 }
                 for a in args {
-                    scan_expr_for_calls(a, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                    scan_expr_for_calls(
+                        a,
+                        imp,
+                        callees,
+                        addr_taken,
+                        has_calls,
+                        has_indirect_calls,
+                        callers_of_indirect,
+                        cur_fid,
+                    );
                 }
             }
             Op::CallIndirect { callee, args, .. } | Op::CallCIndirect { callee, args, .. } => {
                 *has_calls = true;
                 *has_indirect_calls = true;
                 callers_of_indirect.push(cur_fid);
-                scan_expr_for_calls(callee, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                scan_expr_for_calls(
+                    callee,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
                 for a in args {
-                    scan_expr_for_calls(a, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                    scan_expr_for_calls(
+                        a,
+                        imp,
+                        callees,
+                        addr_taken,
+                        has_calls,
+                        has_indirect_calls,
+                        callers_of_indirect,
+                        cur_fid,
+                    );
                 }
             }
             Op::Block { body } | Op::Loop { body } => {
-                scan_ops_for_calls(body, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                scan_ops_for_calls(
+                    body,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
             }
-            Op::If { cond, then_body, else_body } => {
-                scan_expr_for_calls(cond, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
-                scan_ops_for_calls(then_body, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
-                scan_ops_for_calls(else_body, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+            Op::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                scan_expr_for_calls(
+                    cond,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
+                scan_ops_for_calls(
+                    then_body,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
+                scan_ops_for_calls(
+                    else_body,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
             }
-            Op::Switch { scrutinee, cases, default } => {
-                scan_expr_for_calls(scrutinee, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+            Op::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => {
+                scan_expr_for_calls(
+                    scrutinee,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
                 for (_, b) in cases {
-                    scan_ops_for_calls(b, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                    scan_ops_for_calls(
+                        b,
+                        imp,
+                        callees,
+                        addr_taken,
+                        has_calls,
+                        has_indirect_calls,
+                        callers_of_indirect,
+                        cur_fid,
+                    );
                 }
-                scan_ops_for_calls(default, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                scan_ops_for_calls(
+                    default,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
             }
             _ => {
                 njvm_ir::computed_goto::for_each_expr_mut(&mut op.clone(), &mut |e| {
-                    scan_expr_for_calls(e, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                    scan_expr_for_calls(
+                        e,
+                        imp,
+                        callees,
+                        addr_taken,
+                        has_calls,
+                        has_indirect_calls,
+                        callers_of_indirect,
+                        cur_fid,
+                    );
                 });
             }
         }
@@ -962,32 +1140,129 @@ fn scan_expr_for_calls(
                 callees.push(*func_idx - imp);
             }
             for a in args {
-                scan_expr_for_calls(a, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                scan_expr_for_calls(
+                    a,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
             }
         }
         Expr::CallIndirect { callee, args, .. } | Expr::CallCIndirect { callee, args, .. } => {
             *has_calls = true;
             *has_indirect_calls = true;
             callers_of_indirect.push(cur_fid);
-            scan_expr_for_calls(callee, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+            scan_expr_for_calls(
+                callee,
+                imp,
+                callees,
+                addr_taken,
+                has_calls,
+                has_indirect_calls,
+                callers_of_indirect,
+                cur_fid,
+            );
             for a in args {
-                scan_expr_for_calls(a, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+                scan_expr_for_calls(
+                    a,
+                    imp,
+                    callees,
+                    addr_taken,
+                    has_calls,
+                    has_indirect_calls,
+                    callers_of_indirect,
+                    cur_fid,
+                );
             }
         }
         Expr::Binary { lhs, rhs, .. } => {
-            scan_expr_for_calls(lhs, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
-            scan_expr_for_calls(rhs, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+            scan_expr_for_calls(
+                lhs,
+                imp,
+                callees,
+                addr_taken,
+                has_calls,
+                has_indirect_calls,
+                callers_of_indirect,
+                cur_fid,
+            );
+            scan_expr_for_calls(
+                rhs,
+                imp,
+                callees,
+                addr_taken,
+                has_calls,
+                has_indirect_calls,
+                callers_of_indirect,
+                cur_fid,
+            );
         }
-        Expr::Unary { val, .. } | Expr::Convert { val, .. } | Expr::Bitcast { val, .. } | Expr::LocalTee { val, .. } => {
-            scan_expr_for_calls(val, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+        Expr::Unary { val, .. }
+        | Expr::Convert { val, .. }
+        | Expr::Bitcast { val, .. }
+        | Expr::LocalTee { val, .. } => {
+            scan_expr_for_calls(
+                val,
+                imp,
+                callees,
+                addr_taken,
+                has_calls,
+                has_indirect_calls,
+                callers_of_indirect,
+                cur_fid,
+            );
         }
         Expr::Load { ptr, .. } => {
-            scan_expr_for_calls(ptr, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+            scan_expr_for_calls(
+                ptr,
+                imp,
+                callees,
+                addr_taken,
+                has_calls,
+                has_indirect_calls,
+                callers_of_indirect,
+                cur_fid,
+            );
         }
-        Expr::Select { cond, then_val, else_val } => {
-            scan_expr_for_calls(cond, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
-            scan_expr_for_calls(then_val, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
-            scan_expr_for_calls(else_val, imp, callees, addr_taken, has_calls, has_indirect_calls, callers_of_indirect, cur_fid);
+        Expr::Select {
+            cond,
+            then_val,
+            else_val,
+        } => {
+            scan_expr_for_calls(
+                cond,
+                imp,
+                callees,
+                addr_taken,
+                has_calls,
+                has_indirect_calls,
+                callers_of_indirect,
+                cur_fid,
+            );
+            scan_expr_for_calls(
+                then_val,
+                imp,
+                callees,
+                addr_taken,
+                has_calls,
+                has_indirect_calls,
+                callers_of_indirect,
+                cur_fid,
+            );
+            scan_expr_for_calls(
+                else_val,
+                imp,
+                callees,
+                addr_taken,
+                has_calls,
+                has_indirect_calls,
+                callers_of_indirect,
+                cur_fid,
+            );
         }
         _ => {}
     }

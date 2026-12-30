@@ -15,7 +15,11 @@ fn count_barriers(stmts: &[GpuStmt]) -> usize {
     for s in stmts {
         match s {
             GpuStmt::Barrier { .. } => n += 1,
-            GpuStmt::If { then_body, else_body, .. } => {
+            GpuStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
                 n += count_barriers(then_body) + count_barriers(else_body);
             }
             GpuStmt::Switch { cases, default, .. } => {
@@ -47,24 +51,36 @@ fn shady_irreducible_multi_entry_loop() {
         },
         Op::LocalSet {
             idx: 1,
-            val: Expr::Const { ty: Type::I32, val: ConstVal::I32(0) },
+            val: Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(0),
+            },
         },
         Op::JmpIf {
             cond: Expr::binary(
                 BinaryOp::And,
                 Expr::LocalGet(2),
-                Expr::Const { ty: Type::U32, val: ConstVal::I32(1) },
+                Expr::Const {
+                    ty: Type::U32,
+                    val: ConstVal::I32(1),
+                },
                 Type::U32,
             ),
             target: 2,
         },
-        Op::Label { id: 1, params: vec![] },
+        Op::Label {
+            id: 1,
+            params: vec![],
+        },
         Op::LocalSet {
             idx: 1,
             val: Expr::binary(
                 BinaryOp::Add,
                 Expr::LocalGet(1),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(1),
+                },
                 Type::I32,
             ),
         },
@@ -72,19 +88,28 @@ fn shady_irreducible_multi_entry_loop() {
             cond: Expr::binary(
                 BinaryOp::Lt,
                 Expr::LocalGet(1),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(5) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(5),
+                },
                 Type::I32,
             ),
             target: 2,
         },
         Op::Jmp { target: 3 },
-        Op::Label { id: 2, params: vec![] },
+        Op::Label {
+            id: 2,
+            params: vec![],
+        },
         Op::LocalSet {
             idx: 1,
             val: Expr::binary(
                 BinaryOp::Add,
                 Expr::LocalGet(1),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(2) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(2),
+                },
                 Type::I32,
             ),
         },
@@ -92,12 +117,18 @@ fn shady_irreducible_multi_entry_loop() {
             cond: Expr::binary(
                 BinaryOp::Lt,
                 Expr::LocalGet(1),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(5) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(5),
+                },
                 Type::I32,
             ),
             target: 1,
         },
-        Op::Label { id: 3, params: vec![] },
+        Op::Label {
+            id: 3,
+            params: vec![],
+        },
         Op::Store {
             ty: MemType::I32,
             ptr: Expr::LocalGet(0),
@@ -135,10 +166,15 @@ fn shady_recursive_function_explicit_call_stack() {
             cond: Expr::binary(
                 BinaryOp::Le,
                 Expr::LocalGet(0),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(1),
+                },
                 Type::I32,
             ),
-            then_body: vec![Op::Return { vals: vec![Expr::LocalGet(0)] }],
+            then_body: vec![Op::Return {
+                vals: vec![Expr::LocalGet(0)],
+            }],
             else_body: vec![],
         },
         Op::LocalSet {
@@ -148,7 +184,10 @@ fn shady_recursive_function_explicit_call_stack() {
                 args: vec![Expr::binary(
                     BinaryOp::Sub,
                     Expr::LocalGet(0),
-                    Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+                    Expr::Const {
+                        ty: Type::I32,
+                        val: ConstVal::I32(1),
+                    },
                     Type::I32,
                 )],
             },
@@ -160,13 +199,21 @@ fn shady_recursive_function_explicit_call_stack() {
                 args: vec![Expr::binary(
                     BinaryOp::Sub,
                     Expr::LocalGet(0),
-                    Expr::Const { ty: Type::I32, val: ConstVal::I32(2) },
+                    Expr::Const {
+                        ty: Type::I32,
+                        val: ConstVal::I32(2),
+                    },
                     Type::I32,
                 )],
             },
         },
         Op::Return {
-            vals: vec![Expr::binary(BinaryOp::Add, Expr::LocalGet(1), Expr::LocalGet(2), Type::I32)],
+            vals: vec![Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(1),
+                Expr::LocalGet(2),
+                Type::I32,
+            )],
         },
     ];
 
@@ -229,7 +276,10 @@ fn shady_function_pointer_switch_dispatch() {
         vals: vec![Expr::binary(
             BinaryOp::Add,
             Expr::LocalGet(0),
-            Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(1),
+            },
             Type::I32,
         )],
     }];
@@ -239,7 +289,10 @@ fn shady_function_pointer_switch_dispatch() {
         vals: vec![Expr::binary(
             BinaryOp::Mul,
             Expr::LocalGet(0),
-            Expr::Const { ty: Type::I32, val: ConstVal::I32(2) },
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(2),
+            },
             Type::I32,
         )],
     }];
@@ -252,7 +305,10 @@ fn shady_function_pointer_switch_dispatch() {
                 cond: Box::new(Expr::binary(
                     BinaryOp::And,
                     Expr::GpuBuiltin(GpuBuiltin::GlobalInvocationIdX),
-                    Expr::Const { ty: Type::U32, val: ConstVal::I32(1) },
+                    Expr::Const {
+                        ty: Type::U32,
+                        val: ConstVal::I32(1),
+                    },
                     Type::U32,
                 )),
                 then_val: Box::new(Expr::FuncAddr(1)),
@@ -322,7 +378,10 @@ fn shady_divergent_workgroup_barrier_reconvergence() {
             cond: Expr::binary(
                 BinaryOp::Lt,
                 Expr::LocalGet(1),
-                Expr::Const { ty: Type::U32, val: ConstVal::I32(16) },
+                Expr::Const {
+                    ty: Type::U32,
+                    val: ConstVal::I32(16),
+                },
                 Type::U32,
             ),
             then_body: vec![
@@ -337,7 +396,10 @@ fn shady_divergent_workgroup_barrier_reconvergence() {
                             val: Box::new(Expr::binary(
                                 BinaryOp::Mul,
                                 Expr::LocalGet(1),
-                                Expr::Const { ty: Type::U32, val: ConstVal::I32(4) },
+                                Expr::Const {
+                                    ty: Type::U32,
+                                    val: ConstVal::I32(4),
+                                },
                                 Type::U32,
                             )),
                         },
@@ -381,8 +443,20 @@ fn shady_divergent_workgroup_barrier_reconvergence() {
     verify_gpu_module(&gpu).expect("all barriers must be uniform after reconvergence");
 
     let k = &gpu.kernels[0];
-    assert!(k.stats.had_divergent_barriers, "must detect divergent barrier");
-    assert!(k.stats.uses_barrier_reconvergence, "must emit uniform reconvergence loop");
-    assert!(count_barriers(&k.body) >= 2, "init barrier + outer loop uniform barrier");
-    assert!(gpu.shared_vars.iter().any(|sv| sv.internal), "internal ring buffer allocated");
+    assert!(
+        k.stats.had_divergent_barriers,
+        "must detect divergent barrier"
+    );
+    assert!(
+        k.stats.uses_barrier_reconvergence,
+        "must emit uniform reconvergence loop"
+    );
+    assert!(
+        count_barriers(&k.body) >= 2,
+        "init barrier + outer loop uniform barrier"
+    );
+    assert!(
+        gpu.shared_vars.iter().any(|sv| sv.internal),
+        "internal ring buffer allocated"
+    );
 }

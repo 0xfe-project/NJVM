@@ -6,16 +6,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use njvm_ir::{
-    BinaryOp, ConstVal, Expr, GpuBarrierKind, GpuBuiltin, GpuScope, Module, Type,
-};
+use njvm_ir::{BinaryOp, ConstVal, Expr, GpuBarrierKind, GpuBuiltin, GpuScope, Module, Type};
 
 use crate::cfg::{
     analyze_call_graph, flatten_function, FlatFunction, FlatOp, KernelCallGraph, Terminator,
 };
 use crate::ir::{
-    GpuExpr, GpuKernelFn, GpuMemWidth, GpuModule, GpuParam, GpuScalarType, GpuSharedDecl,
-    GpuStmt, LoweredKernelStats,
+    GpuExpr, GpuKernelFn, GpuMemWidth, GpuModule, GpuParam, GpuScalarType, GpuSharedDecl, GpuStmt,
+    LoweredKernelStats,
 };
 
 /// Options controlling GPU lowering.
@@ -73,8 +71,8 @@ fn analyze_shared_origins_bb(flat: &FlatFunction) -> Vec<Vec<PtrOrigin>> {
     let nloc = flat.local_types.len();
     let mut in_states: Vec<Vec<PtrOrigin>> = vec![vec![PtrOrigin::Unknown; nloc]; nbb];
     if nbb > 0 {
-        for i in 0..flat.params.len().min(nloc) {
-            in_states[0][i] = PtrOrigin::Global;
+        for state in in_states[0].iter_mut().take(flat.params.len().min(nloc)) {
+            *state = PtrOrigin::Global;
         }
     }
     for _ in 0..32 {
@@ -113,7 +111,10 @@ fn analyze_shared_origins_bb(flat: &FlatFunction) -> Vec<Vec<PtrOrigin>> {
 fn expr_origin(e: &Expr, origins: &[PtrOrigin]) -> PtrOrigin {
     match e {
         Expr::GpuSharedAddr(idx) => PtrOrigin::Shared(*idx),
-        Expr::LocalGet(idx) => origins.get(*idx as usize).copied().unwrap_or(PtrOrigin::Global),
+        Expr::LocalGet(idx) => origins
+            .get(*idx as usize)
+            .copied()
+            .unwrap_or(PtrOrigin::Global),
         Expr::Binary { lhs, rhs, .. } => {
             let l = expr_origin(lhs, origins);
             let r = expr_origin(rhs, origins);
@@ -123,9 +124,9 @@ fn expr_origin(e: &Expr, origins: &[PtrOrigin]) -> PtrOrigin {
             }
         }
         Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => expr_origin(val, origins),
-        Expr::Select { then_val, else_val, .. } => {
-            expr_origin(then_val, origins).join(expr_origin(else_val, origins))
-        }
+        Expr::Select {
+            then_val, else_val, ..
+        } => expr_origin(then_val, origins).join(expr_origin(else_val, origins)),
         _ => PtrOrigin::Global,
     }
 }
@@ -330,9 +331,15 @@ fn lower_kernel(
     opts: &LowerOptions,
 ) -> Result<GpuKernelFn, LowerError> {
     let k_fid = kernel.func_idx;
-    let k_func = module.functions.get(k_fid as usize).ok_or_else(|| LowerError {
-        message: format!("kernel '{}' references invalid func_idx {k_fid}", kernel.name),
-    })?;
+    let k_func = module
+        .functions
+        .get(k_fid as usize)
+        .ok_or_else(|| LowerError {
+            message: format!(
+                "kernel '{}' references invalid func_idx {k_fid}",
+                kernel.name
+            ),
+        })?;
 
     let cg: KernelCallGraph = analyze_call_graph(module, k_fid);
     let imp = module.imported_functions();
@@ -341,9 +348,12 @@ fn lower_kernel(
     let mut flat_funcs: BTreeMap<u32, FlatFunction> = BTreeMap::new();
     let mut shared_origins: BTreeMap<u32, Vec<Vec<PtrOrigin>>> = BTreeMap::new();
     for &fid in &cg.reachable_funcs {
-        let f = module.functions.get(fid as usize).ok_or_else(|| LowerError {
-            message: format!("reachable func {fid} out of range"),
-        })?;
+        let f = module
+            .functions
+            .get(fid as usize)
+            .ok_or_else(|| LowerError {
+                message: format!("reachable func {fid} out of range"),
+            })?;
         let ff = flatten_function(module, fid, f);
         let orig = analyze_shared_origins_bb(&ff);
         flat_funcs.insert(fid, ff);
@@ -435,8 +445,12 @@ fn lower_kernel(
         let is_rec = cg.recursive_funcs.contains(&fid);
         for bb in &ff.blocks {
             match &bb.term {
-                Terminator::Call { ret_local, cont_bb, .. }
-                | Terminator::CallIndirect { ret_local, cont_bb, .. } => {
+                Terminator::Call {
+                    ret_local, cont_bb, ..
+                }
+                | Terminator::CallIndirect {
+                    ret_local, cont_bb, ..
+                } => {
                     cont_restore.insert((fid, *cont_bb), (is_rec, *ret_local));
                 }
                 _ => {}
@@ -454,7 +468,7 @@ fn lower_kernel(
     let arg_reg_slots = if cg.has_calls {
         cg.reachable_funcs
             .iter()
-            .map(|fid| flat_funcs[&fid].params.len() as u32)
+            .map(|fid| flat_funcs[fid].params.len() as u32)
             .max()
             .unwrap_or(1)
             .max(1)
@@ -640,8 +654,8 @@ fn lower_kernel(
                     }
                     // 2. If caller is recursive, push its locals onto call_stack.
                     if cg.recursive_funcs.contains(&fid) {
-                        for li in 0..ff.local_types.len() {
-                            let gty = GpuScalarType::from_ir(ff.local_types[li]);
+                        for (li, &lty) in ff.local_types.iter().enumerate() {
+                            let gty = GpuScalarType::from_ir(lty);
                             stmts.push(GpuStmt::CallStackStore {
                                 index: GpuExpr::LocalGet(sp),
                                 val: pack_to_u64(GpuExpr::LocalGet(local_base + li as u32), gty),
@@ -703,8 +717,8 @@ fn lower_kernel(
                     }
                     // 2. Save caller frame if recursive.
                     if cg.recursive_funcs.contains(&fid) {
-                        for li in 0..ff.local_types.len() {
-                            let gty = GpuScalarType::from_ir(ff.local_types[li]);
+                        for (li, &lty) in ff.local_types.iter().enumerate() {
+                            let gty = GpuScalarType::from_ir(lty);
                             stmts.push(GpuStmt::CallStackStore {
                                 index: GpuExpr::LocalGet(sp),
                                 val: pack_to_u64(GpuExpr::LocalGet(local_base + li as u32), gty),
@@ -1118,7 +1132,12 @@ impl<'a> ExprLowerCtx<'a> {
                 let re = coerce_expr(re, rty, op_ty);
                 let is_cmp = matches!(
                     op,
-                    BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    BinaryOp::Eq
+                        | BinaryOp::Ne
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
                 );
                 let res_ty = if is_cmp { GpuScalarType::I32 } else { op_ty };
                 (

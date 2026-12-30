@@ -9,15 +9,45 @@ use njvm_ir::{
 };
 use njvm_spirv::compile_module_to_spirv;
 
+fn find_tool(name: &str) -> Option<String> {
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+            #[cfg(windows)]
+            {
+                let exe = dir.join(format!("{name}.exe"));
+                if exe.is_file() {
+                    return Some(exe.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let fallback = format!("/usr/sbin/{name}");
+    if std::path::Path::new(&fallback).is_file() {
+        return Some(fallback);
+    }
+    None
+}
+
 fn validate_spirv(name: &str, spv: &[u8]) {
-    assert!(spv.len() >= 20 && spv.len() % 4 == 0, "{name}: invalid spv size");
-    let mut child = Command::new("/usr/sbin/spirv-val")
+    assert!(
+        spv.len() >= 20 && spv.len().is_multiple_of(4),
+        "{name}: invalid spv size"
+    );
+    let Some(spirv_val) = find_tool("spirv-val") else {
+        eprintln!("skipping spirv-val for {name}: spirv-val not found in PATH or /usr/sbin");
+        return;
+    };
+    let mut child = Command::new(&spirv_val)
         .args(["--target-env", "vulkan1.2", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn /usr/sbin/spirv-val");
+        .unwrap_or_else(|e| panic!("spawn {spirv_val}: {e}"));
     child
         .stdin
         .as_mut()
@@ -26,19 +56,22 @@ fn validate_spirv(name: &str, spv: &[u8]) {
         .expect("write spv to spirv-val stdin");
     let out = child.wait_with_output().expect("wait spirv-val");
     if !out.status.success() {
-        // Also disassemble for diagnostics
-        let dis = Command::new("/usr/sbin/spirv-dis")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .ok();
-        let dis_text = if let Some(mut d) = dis {
-            let _ = d.stdin.as_mut().unwrap().write_all(spv);
-            d.wait_with_output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default()
+        let dis_text = if let Some(spirv_dis) = find_tool("spirv-dis") {
+            let dis = Command::new(&spirv_dis)
+                .arg("-")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .ok();
+            if let Some(mut d) = dis {
+                let _ = d.stdin.as_mut().unwrap().write_all(spv);
+                d.wait_with_output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         };
@@ -69,7 +102,12 @@ fn spirv_val_saxpy_psb64() {
             val: Expr::GpuBuiltin(GpuBuiltin::GlobalInvocationIdX),
         },
         Op::If {
-            cond: Expr::binary(BinaryOp::Ge, Expr::LocalGet(5), Expr::LocalGet(4), Type::U32),
+            cond: Expr::binary(
+                BinaryOp::Ge,
+                Expr::LocalGet(5),
+                Expr::LocalGet(4),
+                Type::U32,
+            ),
             then_body: vec![Op::Return { vals: vec![] }],
             else_body: vec![],
         },
@@ -81,7 +119,10 @@ fn spirv_val_saxpy_psb64() {
                 val: Box::new(Expr::binary(
                     BinaryOp::Mul,
                     Expr::LocalGet(5),
-                    Expr::Const { ty: Type::U32, val: ConstVal::I32(4) },
+                    Expr::Const {
+                        ty: Type::U32,
+                        val: ConstVal::I32(4),
+                    },
                     Type::U32,
                 )),
             },
@@ -90,7 +131,12 @@ fn spirv_val_saxpy_psb64() {
             idx: 7,
             val: Expr::Load {
                 ty: MemType::F32,
-                ptr: Box::new(Expr::binary(BinaryOp::Add, Expr::LocalGet(1), Expr::LocalGet(6), Type::Ptr)),
+                ptr: Box::new(Expr::binary(
+                    BinaryOp::Add,
+                    Expr::LocalGet(1),
+                    Expr::LocalGet(6),
+                    Type::Ptr,
+                )),
                 offset: 0,
                 align: 4,
             },
@@ -99,17 +145,32 @@ fn spirv_val_saxpy_psb64() {
             idx: 8,
             val: Expr::Load {
                 ty: MemType::F32,
-                ptr: Box::new(Expr::binary(BinaryOp::Add, Expr::LocalGet(2), Expr::LocalGet(6), Type::Ptr)),
+                ptr: Box::new(Expr::binary(
+                    BinaryOp::Add,
+                    Expr::LocalGet(2),
+                    Expr::LocalGet(6),
+                    Type::Ptr,
+                )),
                 offset: 0,
                 align: 4,
             },
         },
         Op::Store {
             ty: MemType::F32,
-            ptr: Expr::binary(BinaryOp::Add, Expr::LocalGet(3), Expr::LocalGet(6), Type::Ptr),
+            ptr: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(3),
+                Expr::LocalGet(6),
+                Type::Ptr,
+            ),
             val: Expr::binary(
                 BinaryOp::Add,
-                Expr::binary(BinaryOp::Mul, Expr::LocalGet(0), Expr::LocalGet(7), Type::F32),
+                Expr::binary(
+                    BinaryOp::Mul,
+                    Expr::LocalGet(0),
+                    Expr::LocalGet(7),
+                    Type::F32,
+                ),
                 Expr::LocalGet(8),
                 Type::F32,
             ),
@@ -138,7 +199,11 @@ fn spirv_val_shared_memory_barrier_and_atomics() {
         elem_count: 64,
         align: 4,
     });
-    let mut f = Function::new(vec![Type::Ptr], vec![], vec![Type::U32, Type::Ptr, Type::U32]);
+    let mut f = Function::new(
+        vec![Type::Ptr],
+        vec![],
+        vec![Type::U32, Type::Ptr, Type::U32],
+    );
     f.body = vec![
         Op::LocalSet {
             idx: 1,
@@ -155,7 +220,10 @@ fn spirv_val_shared_memory_barrier_and_atomics() {
                     val: Box::new(Expr::binary(
                         BinaryOp::Mul,
                         Expr::LocalGet(1),
-                        Expr::Const { ty: Type::U32, val: ConstVal::I32(4) },
+                        Expr::Const {
+                            ty: Type::U32,
+                            val: ConstVal::I32(4),
+                        },
                         Type::U32,
                     )),
                 },
@@ -209,10 +277,15 @@ fn spirv_val_recursive_fib_no_recursive_call() {
             cond: Expr::binary(
                 BinaryOp::Le,
                 Expr::LocalGet(0),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(1),
+                },
                 Type::I32,
             ),
-            then_body: vec![Op::Return { vals: vec![Expr::LocalGet(0)] }],
+            then_body: vec![Op::Return {
+                vals: vec![Expr::LocalGet(0)],
+            }],
             else_body: vec![],
         },
         Op::LocalSet {
@@ -222,7 +295,10 @@ fn spirv_val_recursive_fib_no_recursive_call() {
                 args: vec![Expr::binary(
                     BinaryOp::Sub,
                     Expr::LocalGet(0),
-                    Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+                    Expr::Const {
+                        ty: Type::I32,
+                        val: ConstVal::I32(1),
+                    },
                     Type::I32,
                 )],
             },
@@ -234,13 +310,21 @@ fn spirv_val_recursive_fib_no_recursive_call() {
                 args: vec![Expr::binary(
                     BinaryOp::Sub,
                     Expr::LocalGet(0),
-                    Expr::Const { ty: Type::I32, val: ConstVal::I32(2) },
+                    Expr::Const {
+                        ty: Type::I32,
+                        val: ConstVal::I32(2),
+                    },
                     Type::I32,
                 )],
             },
         },
         Op::Return {
-            vals: vec![Expr::binary(BinaryOp::Add, Expr::LocalGet(1), Expr::LocalGet(2), Type::I32)],
+            vals: vec![Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(1),
+                Expr::LocalGet(2),
+                Type::I32,
+            )],
         },
     ];
     let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![Type::I32]);
@@ -290,7 +374,10 @@ fn spirv_val_fnptr_and_irreducible_loop() {
         vals: vec![Expr::binary(
             BinaryOp::Add,
             Expr::LocalGet(0),
-            Expr::Const { ty: Type::I32, val: ConstVal::I32(1) },
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(1),
+            },
             Type::I32,
         )],
     }];
@@ -299,11 +386,18 @@ fn spirv_val_fnptr_and_irreducible_loop() {
         vals: vec![Expr::binary(
             BinaryOp::Mul,
             Expr::LocalGet(0),
-            Expr::Const { ty: Type::I32, val: ConstVal::I32(2) },
+            Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(2),
+            },
             Type::I32,
         )],
     }];
-    let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![Type::Ptr, Type::I32, Type::U32]);
+    let mut kernel = Function::new(
+        vec![Type::Ptr],
+        vec![],
+        vec![Type::Ptr, Type::I32, Type::U32],
+    );
     kernel.body = vec![
         Op::LocalSet {
             idx: 3,
@@ -311,18 +405,27 @@ fn spirv_val_fnptr_and_irreducible_loop() {
         },
         Op::LocalSet {
             idx: 2,
-            val: Expr::Const { ty: Type::I32, val: ConstVal::I32(0) },
+            val: Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(0),
+            },
         },
         Op::JmpIf {
             cond: Expr::binary(
                 BinaryOp::And,
                 Expr::LocalGet(3),
-                Expr::Const { ty: Type::U32, val: ConstVal::I32(1) },
+                Expr::Const {
+                    ty: Type::U32,
+                    val: ConstVal::I32(1),
+                },
                 Type::U32,
             ),
             target: 2,
         },
-        Op::Label { id: 1, params: vec![] },
+        Op::Label {
+            id: 1,
+            params: vec![],
+        },
         Op::LocalSet {
             idx: 1,
             val: Expr::FuncAddr(0),
@@ -339,13 +442,19 @@ fn spirv_val_fnptr_and_irreducible_loop() {
             cond: Expr::binary(
                 BinaryOp::Lt,
                 Expr::LocalGet(2),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(10) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(10),
+                },
                 Type::I32,
             ),
             target: 2,
         },
         Op::Jmp { target: 3 },
-        Op::Label { id: 2, params: vec![] },
+        Op::Label {
+            id: 2,
+            params: vec![],
+        },
         Op::LocalSet {
             idx: 1,
             val: Expr::FuncAddr(1),
@@ -362,12 +471,18 @@ fn spirv_val_fnptr_and_irreducible_loop() {
             cond: Expr::binary(
                 BinaryOp::Lt,
                 Expr::LocalGet(2),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(10) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(10),
+                },
                 Type::I32,
             ),
             target: 1,
         },
-        Op::Label { id: 3, params: vec![] },
+        Op::Label {
+            id: 3,
+            params: vec![],
+        },
         Op::Store {
             ty: MemType::I32,
             ptr: Expr::LocalGet(0),
@@ -409,7 +524,10 @@ fn spirv_val_divergent_barrier() {
             cond: Expr::binary(
                 BinaryOp::Lt,
                 Expr::LocalGet(1),
-                Expr::Const { ty: Type::U32, val: ConstVal::I32(16) },
+                Expr::Const {
+                    ty: Type::U32,
+                    val: ConstVal::I32(16),
+                },
                 Type::U32,
             ),
             then_body: vec![

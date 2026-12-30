@@ -353,7 +353,11 @@ fn read_abi_type(r: &mut WordReader<'_>) -> Result<AbiType, Error> {
     }
 }
 
-pub(crate) fn decode_module_meta(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
+pub(crate) fn decode_module_meta(
+    words: &[u32],
+    strtab: &[String],
+    module: &mut Module,
+) -> Result<(), Error> {
     let mut r = WordReader::new(words);
     let tk_word = r.read_u32()?;
     let target =
@@ -529,7 +533,11 @@ pub(crate) fn decode_gpu_meta(
     Ok(())
 }
 
-pub(crate) fn decode_abi_info(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
+pub(crate) fn decode_abi_info(
+    words: &[u32],
+    strtab: &[String],
+    module: &mut Module,
+) -> Result<(), Error> {
     let mut r = WordReader::new(words);
 
     // abi_structs
@@ -613,7 +621,11 @@ pub(crate) fn decode_data(words: &[u32], module: &mut Module) -> Result<(), Erro
     Ok(())
 }
 
-pub(crate) fn decode_data_meta(words: &[u32], strtab: &[String], module: &mut Module) -> Result<(), Error> {
+pub(crate) fn decode_data_meta(
+    words: &[u32],
+    strtab: &[String],
+    module: &mut Module,
+) -> Result<(), Error> {
     let mut r = WordReader::new(words);
 
     // data_label_fixups
@@ -975,8 +987,8 @@ fn decode_expr_record(
         }
         EXPR_GPU_BUILTIN => {
             let bw = r.read_u32()?;
-            let b = decode_gpu_builtin(bw)
-                .ok_or_else(|| err(format!("invalid GpuBuiltin: {bw}")))?;
+            let b =
+                decode_gpu_builtin(bw).ok_or_else(|| err(format!("invalid GpuBuiltin: {bw}")))?;
             Expr::GpuBuiltin(b)
         }
         EXPR_GPU_SHARED_ADDR => Expr::GpuSharedAddr(r.read_u32()?),
@@ -1378,8 +1390,8 @@ fn decode_one_op(r: &mut WordReader<'_>, exprs: &mut [Option<Expr>]) -> Result<O
             let kind = decode_gpu_barrier_kind(kw)
                 .ok_or_else(|| err(format!("invalid GpuBarrierKind: {kw}")))?;
             let sw = pr.read_u32()?;
-            let scope = decode_gpu_scope(sw)
-                .ok_or_else(|| err(format!("invalid GpuScope: {sw}")))?;
+            let scope =
+                decode_gpu_scope(sw).ok_or_else(|| err(format!("invalid GpuScope: {sw}")))?;
             Op::GpuBarrier { kind, scope }
         }
         other => return Err(err(format!("unknown op opcode: 0x{other:04x}"))),

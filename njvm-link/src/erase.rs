@@ -960,7 +960,9 @@ impl Cx<'_, '_> {
                 op: "CallCIndirect",
             }),
             Expr::GpuBuiltin(_) => Err(EraseErrorKind::Unsupported { op: "GpuBuiltin" }),
-            Expr::GpuSharedAddr(_) => Err(EraseErrorKind::Unsupported { op: "GpuSharedAddr" }),
+            Expr::GpuSharedAddr(_) => Err(EraseErrorKind::Unsupported {
+                op: "GpuSharedAddr",
+            }),
         }
     }
 

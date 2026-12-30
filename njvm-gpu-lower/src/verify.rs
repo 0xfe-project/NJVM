@@ -30,7 +30,7 @@ pub fn verify_gpu_module(module: &GpuModule) -> Result<(), GpuVerifyError> {
 }
 
 fn verify_kernel(module: &GpuModule, k: &GpuKernelFn) -> Result<(), GpuVerifyError> {
-    if k.workgroup_size.iter().any(|&d| d == 0) {
+    if k.workgroup_size.contains(&0) {
         return Err(GpuVerifyError {
             kernel: k.name.clone(),
             message: "workgroup_size must be non-zero".into(),

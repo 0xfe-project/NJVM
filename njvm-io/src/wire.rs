@@ -4,9 +4,9 @@
 //! All numeric IDs here are mirrored in `WCC/wcc/njvm.h` and verified by tests.
 
 use njvm_ir::{
-    AbiType, AtomicOp, BinaryOp, Endian, ExportKind, GpuBarrierKind, GpuBuiltin, GpuScope,
-    MemType, SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp,
-    TargetKind, Type, UnaryOp,
+    AbiType, AtomicOp, BinaryOp, Endian, ExportKind, GpuBarrierKind, GpuBuiltin, GpuScope, MemType,
+    SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TargetKind,
+    Type, UnaryOp,
 };
 
 /// File magic: ASCII `"NJIR"` in little-endian (`0x52494E4A`).

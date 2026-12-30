@@ -256,7 +256,11 @@ impl Printer {
                 for (i, k) in m.gpu_kernels.iter().enumerate() {
                     p.line(format_args!(
                         "kernel {i} {:?}: func {} workgroup_size=[{}, {}, {}]",
-                        k.name, k.func_idx, k.workgroup_size[0], k.workgroup_size[1], k.workgroup_size[2]
+                        k.name,
+                        k.func_idx,
+                        k.workgroup_size[0],
+                        k.workgroup_size[1],
+                        k.workgroup_size[2]
                     ));
                 }
             });
@@ -267,7 +271,10 @@ impl Printer {
                 for (i, sv) in m.gpu_shared_vars.iter().enumerate() {
                     p.line(format_args!(
                         "shared {i} {:?}: {} x {} align={}",
-                        sv.name, ty(sv.elem_ty), sv.elem_count, sv.align
+                        sv.name,
+                        ty(sv.elem_ty),
+                        sv.elem_count,
+                        sv.align
                     ));
                 }
             });
