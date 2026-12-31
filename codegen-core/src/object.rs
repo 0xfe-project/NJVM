@@ -150,7 +150,9 @@ pub enum RelocKind {
     /// ARM64 ADD: 12-bit page offset (local symbol/section).
     Arm64AddPageOff12,
     /// ARM64 scaled LDR/STR: 12-bit page offset; shift in {0, 1, 2, 3, 4}.
-    Arm64LdStPageOff12 { shift: u8 },
+    Arm64LdStPageOff12 {
+        shift: u8,
+    },
     /// ARM64 ADRP: 21-bit PC-relative GOT page address (extern symbol / ExternGlobal).
     Arm64GotAdrpPage21,
     /// ARM64 LDR Xd, [Xn, #off]: 12-bit scaled GOT page offset (8-byte extern symbol address).
@@ -159,6 +161,8 @@ pub enum RelocKind {
     Arm64TlsIeAdrpPage21,
     /// ARM64 LDR Xd, [Xn, #off]: 12-bit scaled Initial-Exec TLS GOT page offset (R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC).
     Arm64TlsIeLdPageOff12,
+    Arm64TlvpAdrpPage21,
+    Arm64TlvpLdPageOff12,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

@@ -189,6 +189,7 @@ impl<'a> Arm64Backend<'a> {
                     inst.kind,
                     MachineInstKind::NativeCallC { is_tail: false, .. }
                         | MachineInstKind::CallRuntime(_)
+                        | MachineInstKind::NativeThreadLocalLookup { .. }
                 );
             }
         }
@@ -438,6 +439,50 @@ impl<'a> Arm64Backend<'a> {
     ) -> Result<(), WasmError> {
         let dst_gp = self.map_gp_reg(dst)?;
         emit_add_sub_imm64(&mut self.core.text, dst_gp, FRAME_BASE, offset, false);
+        Ok(())
+    }
+
+    pub(super) fn lower_native_thread_local_lookup_arm64(
+        &mut self,
+        dst: MachineReg,
+        global_idx: u32,
+    ) -> Result<(), WasmError> {
+        let sp = abi::stack_reg();
+        let dst = self.map_gp_reg(dst)?;
+        let descriptor = Arm64Reg::from_raw(0);
+        let keeps_registers = !self.native_ctx()?.meta.regalloc_handled_call_clobbers;
+        if keeps_registers {
+            let push = enc::stp_64_pre_index(descriptor, LINK_REGISTER, sp, -16);
+            self.core.text.emit_u32(push);
+        }
+        let mut emit_at_symbol = |inst: u32, kind: RelocKind| {
+            let offset = self.core.text.emit_u32(inst);
+            self.core.native_relocs.push(NativeRelocPatch {
+                offset,
+                kind,
+                target: NativeRelocTarget::ExternGlobal(global_idx),
+                addend: 0,
+            });
+        };
+        emit_at_symbol(enc::adrp_zero(descriptor), RelocKind::Arm64TlvpAdrpPage21);
+        emit_at_symbol(
+            enc::ldr_64_zero_offset(descriptor, descriptor),
+            RelocKind::Arm64TlvpLdPageOff12,
+        );
+        let thunk = *self.gp_scratch.scoped_alloc();
+        let text = &mut self.core.text;
+        text.emit_u32(enc::ldr_64_zero_offset(thunk, descriptor));
+        text.emit_u32(enc::blr(thunk));
+        let address = if keeps_registers {
+            text.emit_u32(enc::mov_reg_64(TEMPORARY, descriptor));
+            text.emit_u32(enc::ldp_64_post_index(descriptor, LINK_REGISTER, sp, 16));
+            TEMPORARY
+        } else {
+            descriptor
+        };
+        if dst != address {
+            text.emit_u32(enc::mov_reg_64(dst, address));
+        }
         Ok(())
     }
 

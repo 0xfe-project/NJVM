@@ -31,8 +31,8 @@ use crate::simd_op::OpcodeFD;
 use crate::sir::primitive_op::PrimitiveOpKind as P;
 use alloc::{collections::BTreeMap, format};
 use njvm_ir::{
-    AbiType, BinaryOp, CallCSig, ConstVal, Expr, Function, MemType, Module, Op, OverflowOp, SimdBinaryOp,
-    SimdLaneShape, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
+    AbiType, BinaryOp, CallCSig, ConstVal, Expr, Function, MemType, Module, Op, OverflowOp,
+    SimdBinaryOp, SimdLaneShape, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
 };
 
 /// One lowered Native64 function in shared SSA-IR, ready for shared middle
@@ -1683,11 +1683,12 @@ impl<'a> FunctionLowerer<'a> {
                 if self.module.extern_globals.get(*idx as usize).is_none() {
                     return Err(bad("unknown external global"));
                 }
-                let ptr = self.emit_prim(
-                    P::NativeExternGlobalAddr { global_idx: *idx },
-                    &[],
-                    native_ptr_type(),
-                )?;
+                let address = if self.module.extern_tls_globals.contains(idx) {
+                    self.thread_local_address(*idx)?
+                } else {
+                    P::NativeExternGlobalAddr { global_idx: *idx }
+                };
+                let ptr = self.emit_prim(address, &[], native_ptr_type())?;
                 Ok((ptr, native_ptr_type()))
             }
             Expr::FuncAddr(idx) => {
@@ -1924,6 +1925,18 @@ impl<'a> FunctionLowerer<'a> {
                 Ok((val, ty))
             }
             _ => Err(bad("unsupported native operand")),
+        }
+    }
+
+    fn thread_local_address(&self, global_idx: u32) -> Result<P> {
+        match (self.target.os, self.target.arch) {
+            (TargetOs::Linux, _) => Ok(P::NativeExternGlobalAddr { global_idx }),
+            (TargetOs::Darwin | TargetOs::Ios, TargetArch::AArch64) => {
+                Ok(P::NativeThreadLocalLookup { global_idx })
+            }
+            _ => Err(bad(
+                "thread-local variables are not supported on this target",
+            )),
         }
     }
 

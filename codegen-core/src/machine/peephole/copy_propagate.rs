@@ -594,6 +594,7 @@ fn rewrite_sources(kind: &mut MachineInstKind, aliases: &[Option<MachineReg>]) {
         | MachineInstKind::ElemDrop { .. }
         | MachineInstKind::NativeFrameAddr { .. }
         | MachineInstKind::NativeExternGlobalAddr { .. }
+        | MachineInstKind::NativeThreadLocalLookup { .. }
         | MachineInstKind::NativeLocalFuncAddr { .. } => {}
         MachineInstKind::NativeMemcpy {
             dst_ptr, src_ptr, ..

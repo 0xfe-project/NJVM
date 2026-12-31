@@ -1049,6 +1049,16 @@ impl<'a> BlockLowerContext<'a> {
                 });
                 LeafLowering::InPlace
             }
+            P::NativeThreadLocalLookup { global_idx } => {
+                let dst = self.alloc_result_value(single_result(results)?)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::NativeThreadLocalLookup {
+                        dst,
+                        global_idx: *global_idx,
+                    },
+                });
+                LeafLowering::InPlace
+            }
             P::NativeLocalFuncAddr { func_idx } => {
                 let dst = self.alloc_result_value(single_result(results)?)?;
                 self.emit_machine_inst(MachineInst {

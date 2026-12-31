@@ -30,7 +30,7 @@ fn words(n: usize) -> usize {
     n.div_ceil(64)
 }
 
-fn has(set: &[u64], i: usize) -> bool {
+pub(super) fn has(set: &[u64], i: usize) -> bool {
     set[i / 64] >> (i % 64) & 1 == 1
 }
 
@@ -38,7 +38,7 @@ fn add(set: &mut [u64], i: usize) {
     set[i / 64] |= 1 << (i % 64);
 }
 
-fn predecessors(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(super) fn predecessors(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut pred: Vec<Vec<usize>> = vec![Vec::new(); successors.len()];
     for (i, out) in successors.iter().enumerate() {
         for s in out.iter() {
@@ -51,7 +51,7 @@ fn predecessors(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
 }
 
 /// Dominators of every block, as a bit set per block.
-fn dominators(pred: &[Vec<usize>], n: usize) -> Vec<Vec<u64>> {
+pub(super) fn dominators(pred: &[Vec<usize>], n: usize) -> Vec<Vec<u64>> {
     let w = words(n);
     let mut all = vec![0u64; w];
     for i in 0..n {
@@ -271,6 +271,18 @@ fn uses_under(
     ok
 }
 
+pub(super) fn loop_body(header: usize, latch: usize, predecessors: &[Vec<usize>]) -> Vec<bool> {
+    let mut body = vec![false; predecessors.len()];
+    body[header] = true;
+    let mut pending = vec![latch];
+    while let Some(b) = pending.pop() {
+        if !core::mem::replace(&mut body[b], true) {
+            pending.extend(predecessors[b].iter().copied());
+        }
+    }
+    body
+}
+
 pub(crate) fn body(f: &mut Function) -> bool {
     let ops = &mut f.body;
     if ops.is_empty() || !cfg::is_flat(ops) {
@@ -290,17 +302,7 @@ pub(crate) fn body(f: &mut Function) -> bool {
             if !has(&dom[latch], header) {
                 continue;
             }
-            let mut inloop = vec![false; n];
-            inloop[header] = true;
-            let mut stack = vec![latch];
-            while let Some(x) = stack.pop() {
-                if core::mem::replace(&mut inloop[x], true) {
-                    continue;
-                }
-                for p in pred[x].iter() {
-                    stack.push(*p);
-                }
-            }
+            let inloop = loop_body(header, latch, &pred);
             let members: Vec<usize> = (0..n).filter(|i| inloop[*i]).collect();
             match loops.iter_mut().find(|(h, _)| *h == header) {
                 Some((_, have)) => {

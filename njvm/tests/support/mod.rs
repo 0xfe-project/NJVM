@@ -108,6 +108,10 @@ impl Runner {
         let object = self
             .compile(module, level)
             .unwrap_or_else(|error| panic!("{name} {self:?} {level:?}: {error:?}"));
+        self.run_object(name, &object, level, driver);
+    }
+
+    pub fn run_object(self, name: &str, object: &[u8], level: OptimizationLevel, driver: &str) {
         let directory = scratch_directory(name);
         let path = |file: &str| directory.join(file);
         std::fs::write(path("module.o"), object).unwrap();

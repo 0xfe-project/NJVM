@@ -29,6 +29,7 @@ const PLATFORM_IOS: u32 = 2;
 // Section types & attributes
 const S_REGULAR: u32 = 0x0;
 const S_ZEROFILL: u32 = 0x1;
+const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 
@@ -37,6 +38,7 @@ const N_UNDF: u8 = 0x0;
 const N_SECT: u8 = 0xE;
 const N_EXT: u8 = 0x1;
 const N_WEAK_DEF: u16 = 0x0080;
+const N_ALT_ENTRY: u16 = 0x0200;
 
 // x86_64 Mach-O relocation types
 const X86_64_RELOC_UNSIGNED: u8 = 0;
@@ -51,6 +53,8 @@ const ARM64_RELOC_PAGE21: u8 = 3;
 const ARM64_RELOC_PAGEOFF12: u8 = 4;
 const ARM64_RELOC_GOT_LOAD_PAGE21: u8 = 5;
 const ARM64_RELOC_GOT_LOAD_PAGEOFF12: u8 = 6;
+const ARM64_RELOC_TLVP_LOAD_PAGE21: u8 = 8;
+const ARM64_RELOC_TLVP_LOAD_PAGEOFF12: u8 = 9;
 const ARM64_RELOC_ADDEND: u8 = 10;
 
 const MACH_HEADER_64_SIZE: usize = 32;
@@ -126,6 +130,39 @@ struct MachoSection {
     relocs: Vec<(i32, u32)>,
 }
 
+const THREAD_LOCAL_DESCRIPTOR_SIZE: u64 = 24;
+
+struct ThreadLocalDescriptors<'o> {
+    section: usize,
+    symbols: Vec<&'o SymbolDef>,
+    position: BTreeMap<u32, u64>,
+}
+
+impl<'o> ThreadLocalDescriptors<'o> {
+    fn of(obj: &'o CompiledObject) -> Self {
+        let is_thread_local = |s: &&SymbolDef| s.kind == SymbolKind::TlsData;
+        let symbols: Vec<_> = obj.symbols.iter().filter(is_thread_local).collect();
+        Self {
+            section: 0,
+            position: symbols.iter().map(|s| s.id.0).zip(0..).collect(),
+            symbols,
+        }
+    }
+
+    fn place(&self, s: &SymbolDef, sec_i: usize, sections: &[MachoSection]) -> (u8, u64) {
+        match self.position.get(&s.id.0) {
+            Some(i) => {
+                let offset = i * THREAD_LOCAL_DESCRIPTOR_SIZE;
+                (
+                    (self.section + 1) as u8,
+                    sections[self.section].addr + offset,
+                )
+            }
+            None => ((sec_i + 1) as u8, sections[sec_i].addr + s.offset),
+        }
+    }
+}
+
 struct MachoSym {
     strx: u32,
     n_type: u8,
@@ -183,11 +220,12 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
     for s in &obj.sections {
         let align_pow2 = log2_align(s.align)?;
         let align_bytes = s.align as usize;
-        if s.kind == SectionKind::Bss && !s.bytes.is_empty() {
+        let is_bss = matches!(s.kind, SectionKind::Bss | SectionKind::TlsBss);
+        if is_bss && !s.bytes.is_empty() {
             return Err("initialized BSS");
         }
         let (seg, sect, flags) = macho_sect_names(s.kind);
-        let size = if s.kind == SectionKind::Bss {
+        let size = if is_bss {
             s.bss_size
         } else {
             s.bytes.len() as u64
@@ -207,7 +245,7 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
             flags,
             align_pow2,
             align_bytes,
-            is_bss: s.kind == SectionKind::Bss,
+            is_bss,
             addr: aligned_vm,
             size,
             file_offset: 0,
@@ -220,6 +258,30 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
         vm_cursor = aligned_vm
             .checked_add(size)
             .ok_or("Mach-O VM address overflow")?;
+    }
+
+    let mut descriptors = ThreadLocalDescriptors::of(obj);
+    if !descriptors.symbols.is_empty() {
+        if sections.len() >= 255 {
+            return Err("too many Mach-O sections");
+        }
+        let addr = vm_cursor.next_multiple_of(8);
+        let size = descriptors.symbols.len() as u64 * THREAD_LOCAL_DESCRIPTOR_SIZE;
+        descriptors.section = sections.len();
+        sections.push(MachoSection {
+            segname: fixed16("__DATA")?,
+            sectname: fixed16("__thread_vars")?,
+            flags: S_THREAD_LOCAL_VARIABLES,
+            align_pow2: 3,
+            align_bytes: 8,
+            is_bss: false,
+            addr,
+            size,
+            file_offset: 0,
+            data: vec![0; size as usize],
+            relocs: Vec::new(),
+        });
+        vm_cursor = addr + size;
     }
 
     // String table starts with a leading NUL byte.
@@ -248,16 +310,34 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
         let prefixed = prefix_symbol(&s.name, t.symbol_prefix)?;
         let strx = add_string(&mut strtab, &prefixed)?;
         let sym_i = u32::try_from(syms.len()).map_err(|_| "too many symbols")?;
+        let (n_sect, n_value) = descriptors.place(s, sec_i, &sections);
         syms.push(MachoSym {
             strx,
             n_type: N_SECT,
-            n_sect: (sec_i + 1) as u8,
+            n_sect,
             n_desc: 0,
-            n_value: sections[sec_i].addr + s.offset,
+            n_value,
         });
         if local_sym_idx.insert(s.id.0, sym_i).is_some() {
             return Err("duplicate symbol ID");
         }
+    }
+    let mut initial_values: BTreeMap<(u32, u64), u32> = BTreeMap::new();
+    for s in &descriptors.symbols {
+        initial_values.insert((s.section.0, 0), 0);
+        initial_values.insert((s.section.0, s.offset), 0);
+    }
+    for (&(section, offset), symbol) in &mut initial_values {
+        let &sec_i = sec_map.get(&section).ok_or("unknown section")?;
+        *symbol = u32::try_from(syms.len()).map_err(|_| "too many symbols")?;
+        let name = format!("__thread_initial_value_{sec_i}_{offset}");
+        syms.push(MachoSym {
+            strx: add_string(&mut strtab, &name)?,
+            n_type: N_SECT,
+            n_sect: (sec_i + 1) as u8,
+            n_desc: if offset == 0 { 0 } else { N_ALT_ENTRY },
+            n_value: sections[sec_i].addr + offset,
+        });
     }
     let nlocalsym = syms.len() as u32;
 
@@ -277,6 +357,7 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
         let prefixed = prefix_symbol(&s.name, t.symbol_prefix)?;
         let strx = add_string(&mut strtab, &prefixed)?;
         let sym_i = u32::try_from(syms.len()).map_err(|_| "too many symbols")?;
+        let (n_sect, n_value) = descriptors.place(s, sec_i, &sections);
         let n_desc = if s.linkage == SymbolLinkage::Weak {
             N_WEAK_DEF
         } else {
@@ -285,9 +366,9 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
         syms.push(MachoSym {
             strx,
             n_type: N_SECT | N_EXT,
-            n_sect: (sec_i + 1) as u8,
+            n_sect,
             n_desc,
-            n_value: sections[sec_i].addr + s.offset,
+            n_value,
         });
         if local_sym_idx.insert(s.id.0, sym_i).is_some() {
             return Err("duplicate symbol ID");
@@ -309,6 +390,28 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
         });
         if extern_sym_idx.insert(s.id.0, sym_i).is_some() {
             return Err("duplicate external ID");
+        }
+    }
+    if !descriptors.symbols.is_empty() {
+        let thunk = u32::try_from(syms.len()).map_err(|_| "too many symbols")?;
+        syms.push(MachoSym {
+            strx: add_string(&mut strtab, "__tlv_bootstrap")?,
+            n_type: N_UNDF | N_EXT,
+            n_sect: 0,
+            n_desc: 0,
+            n_value: 0,
+        });
+        let vars = &mut sections[descriptors.section];
+        for (i, s) in descriptors.symbols.iter().enumerate() {
+            let start = i * THREAD_LOCAL_DESCRIPTOR_SIZE as usize;
+            for (at, symbol) in [
+                (start, thunk),
+                (start + 16, initial_values[&(s.section.0, s.offset)]),
+            ] {
+                let r_addr = i32::try_from(at).map_err(|_| "Mach-O relocation offset overflow")?;
+                let word = encode_reloc_word(symbol, false, 3, true, ARM64_RELOC_UNSIGNED);
+                vars.relocs.push((r_addr, word));
+            }
         }
     }
     let nundefsym = syms.len() as u32 - iundefsym;
@@ -483,6 +586,22 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
                 sections[sec_i].relocs.push((
                     r_addr,
                     encode_reloc_word(target_num, false, 2, true, ARM64_RELOC_GOT_LOAD_PAGEOFF12),
+                ));
+            }
+            (TargetArch::AArch64, RelocKind::Arm64TlvpAdrpPage21)
+            | (TargetArch::AArch64, RelocKind::Arm64TlvpLdPageOff12) => {
+                if !is_extern || total_addend != 0 {
+                    return Err("ARM64 TLV relocation requires symbol with zero addend");
+                }
+                let is_page = r.kind == RelocKind::Arm64TlvpAdrpPage21;
+                let kind = if is_page {
+                    ARM64_RELOC_TLVP_LOAD_PAGE21
+                } else {
+                    ARM64_RELOC_TLVP_LOAD_PAGEOFF12
+                };
+                sections[sec_i].relocs.push((
+                    r_addr,
+                    encode_reloc_word(target_num, is_page, 2, true, kind),
                 ));
             }
             _ => return Err("relocation incompatible with target"),

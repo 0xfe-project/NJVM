@@ -350,6 +350,7 @@ fn is_cse_safe(kind: &PrimitiveOpKind) -> bool {
             | P::I64ExtendI32S
             | P::I64ExtendI32U
             | P::NativeExternGlobalAddr { .. }
+            | P::NativeThreadLocalLookup { .. }
             | P::NativeLocalFuncAddr { .. }
             | P::NativePtrAdd
             | P::NativePtrSub

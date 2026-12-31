@@ -22,6 +22,7 @@ mod liveness;
 pub mod local;
 pub mod loops;
 mod noreturn;
+mod thread_locals;
 pub mod vectorize;
 
 use crate::module::{ExternGlobal, Function, Module};
@@ -77,7 +78,12 @@ pub fn optimize_module(m: &mut Module, level: Level) -> bool {
     if level.inline() {
         changed |= inline::module(m);
     }
-    changed | each_function(m, &|f, globals| optimize_with_frame(f, level, globals))
+    let thread_locals = m.extern_tls_globals.clone();
+    changed
+        | each_function(m, &|f, globals| {
+            optimize_with_frame(f, level, globals)
+                | thread_locals::share_addresses(f, &thread_locals)
+        })
 }
 
 type FunctionPass<'a> = &'a (dyn Fn(&mut Function, &[ExternGlobal]) -> bool + Sync);

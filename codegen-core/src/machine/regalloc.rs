@@ -92,6 +92,7 @@ pub struct NativeAbiRegs {
     pub gp_result: Option<MachineReg>,
     pub fp_result: Option<MachineReg>,
     pub struct_result_pointer: Option<MachineReg>,
+    pub link_register: Option<MachineReg>,
     pub entry_params: [Option<MachineReg>; MAX_REGISTER_PARAMS],
 }
 
@@ -1140,9 +1141,13 @@ fn try_allocate_whole_function(
                 return Err("undef_inst_use");
             }
             let is_call = is_call_inst(&inst.kind);
+            let is_lookup = matches!(inst.kind, MachineInstKind::NativeThreadLocalLookup { .. });
             let mut clobbers = if is_call {
                 call_sites += 1;
                 call_clobbers
+            } else if is_lookup {
+                abi_preg(run_cfg.native_abi.link_register, RegClass::Int)
+                    .map_or(PRegSet::empty(), |link| PRegSet::empty().with(link))
             } else {
                 PRegSet::empty()
             };
@@ -1150,7 +1155,7 @@ fn try_allocate_whole_function(
                 if mreg.0 >= MACHINE_FIXED_REG_COUNT && mreg.0 < in_cfg.total_reg_count() {
                     let kind = inst_def_kind(&inst.kind, mreg, in_cfg);
                     let v = adapter.fresh(kind);
-                    if is_call {
+                    if is_call || is_lookup {
                         // A call's return value is defined after the call returns, so it must
                         // not collide with inst_clobbers even when all registers in its class
                         // are caller-saved. Pin it to the first available register in its class
@@ -2168,6 +2173,7 @@ fn is_rewritable_inst(kind: &MachineInstKind) -> bool {
             | MachineInstKind::TrapIf { .. }
             | MachineInstKind::NativeFrameAddr { .. }
             | MachineInstKind::NativeExternGlobalAddr { .. }
+            | MachineInstKind::NativeThreadLocalLookup { .. }
             | MachineInstKind::NativeLocalFuncAddr { .. }
             | MachineInstKind::NativeMemcpy { .. }
             | MachineInstKind::NativeCallC { .. }
@@ -2229,6 +2235,7 @@ fn rewrite_dynamic_uses(
         | MachineInstKind::V128Const { .. }
         | MachineInstKind::NativeFrameAddr { .. }
         | MachineInstKind::NativeExternGlobalAddr { .. }
+        | MachineInstKind::NativeThreadLocalLookup { .. }
         | MachineInstKind::NativeLocalFuncAddr { .. } => {}
         MachineInstKind::Load { addr, .. } | MachineInstKind::SimdLoad { addr, .. } => {
             rewrite_reg_dyn(&mut addr.base, config, &mut f);
@@ -2381,6 +2388,7 @@ fn rewrite_dynamic_defs(
         | MachineInstKind::Select { dst, .. }
         | MachineInstKind::NativeFrameAddr { dst, .. }
         | MachineInstKind::NativeExternGlobalAddr { dst, .. }
+        | MachineInstKind::NativeThreadLocalLookup { dst, .. }
         | MachineInstKind::NativeLocalFuncAddr { dst, .. }
         | MachineInstKind::AtomicLoad { dst, .. }
         | MachineInstKind::AtomicRmw { dst, .. }

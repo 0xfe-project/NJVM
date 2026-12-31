@@ -1323,6 +1323,7 @@ fn is_licm_hoistable(kind: &PrimitiveOpKind) -> bool {
         || matches!(
             kind,
             P::NativeExternGlobalAddr { .. }
+                | P::NativeThreadLocalLookup { .. }
                 | P::NativeLocalFuncAddr { .. }
                 | P::NativePtrAdd
                 | P::NativePtrSub
@@ -1425,6 +1426,11 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             continue;
         }
         let preheader = outside[0];
+        let runs_every_iteration = |block: usize| {
+            preds[header]
+                .iter()
+                .all(|&latch| !body[latch] || dominates(&dom, block, latch))
+        };
         let is_uncond_goto = matches!(
             &program.blocks[preheader].terminator,
             SsaTerminator::Goto(e) if e.target.as_usize() == header
@@ -1703,6 +1709,11 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         continue;
                     }
                     if primitive_op::stack_effect(kind).0 > 2 {
+                        continue;
+                    }
+                    if matches!(kind, PrimitiveOpKind::NativeThreadLocalLookup { .. })
+                        && !runs_every_iteration(bi)
+                    {
                         continue;
                     }
                     if matches!(

@@ -219,6 +219,7 @@ macro_rules! for_each_primitive_op {
             NativeStoreLaneV128 { width_bits: u8, lane: u8, offset: i32 } => (2, 0),
             NativeFrameAddr { offset: u32 } => (0, 1),
             NativeExternGlobalAddr { global_idx: u32 } => (0, 1),
+            NativeThreadLocalLookup { global_idx: u32 } => (0, 1),
             NativeLocalFuncAddr { func_idx: u32 } => (0, 1),
             NativePtrAdd => (2, 1),
             NativePtrSub => (2, 1),
@@ -607,6 +608,7 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::NativeLoadPtr { .. }
         | PrimitiveOpKind::NativeFrameAddr { .. }
         | PrimitiveOpKind::NativeExternGlobalAddr { .. }
+        | PrimitiveOpKind::NativeThreadLocalLookup { .. }
         | PrimitiveOpKind::NativeLocalFuncAddr { .. }
         | PrimitiveOpKind::NativePtrAdd
         | PrimitiveOpKind::NativePtrSub

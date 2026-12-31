@@ -669,6 +669,9 @@ impl<'a> X86_64Backend<'a> {
             MachineInstKind::NativeExternGlobalAddr { dst, global_idx } => {
                 self.lower_native_extern_global_addr_x64(*dst, *global_idx)
             }
+            MachineInstKind::NativeThreadLocalLookup { .. } => Err(WasmError::internal(
+                "x86_64 has no thread-local descriptor lookup",
+            )),
             MachineInstKind::NativeLocalFuncAddr { dst, func_idx } => {
                 self.lower_native_local_func_addr_x64(*dst, *func_idx)
             }

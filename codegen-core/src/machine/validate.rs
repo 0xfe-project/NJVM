@@ -861,6 +861,7 @@ impl MachineProgram {
             MachineInstKind::DataDrop { .. } | MachineInstKind::ElemDrop { .. } => {}
             MachineInstKind::NativeFrameAddr { dst, .. }
             | MachineInstKind::NativeExternGlobalAddr { dst, .. }
+            | MachineInstKind::NativeThreadLocalLookup { dst, .. }
             | MachineInstKind::NativeLocalFuncAddr { dst, .. } => {
                 self.validate_reg(*dst, config)?;
                 self.validate_reg_storage_type(*dst, MachineStorageType::GpWord, config)?;

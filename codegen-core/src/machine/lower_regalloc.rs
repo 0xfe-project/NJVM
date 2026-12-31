@@ -1311,6 +1311,7 @@ fn visit_inst_source_regs(kind: &MachineInstKind, mut visit: impl FnMut(MachineR
         | MachineInstKind::EhAllocExnRef { .. }
         | MachineInstKind::NativeFrameAddr { .. }
         | MachineInstKind::NativeExternGlobalAddr { .. }
+        | MachineInstKind::NativeThreadLocalLookup { .. }
         | MachineInstKind::NativeLocalFuncAddr { .. } => {}
         MachineInstKind::NativeMemcpy {
             dst_ptr, src_ptr, ..
