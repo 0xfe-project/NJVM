@@ -304,11 +304,15 @@ mod tests {
                 target: 2,
             },
             inv,
+            Op::JmpIf {
+                cond: read(2),
+                target: 2,
+            },
             set(0, bin(BinaryOp::Add, read(0), i32c(1))),
             Op::Jmp { target: 1 },
             label(2),
             Op::Return {
-                vals: vec![read(2)],
+                vals: vec![read(0)],
             },
         ]
     }
@@ -378,6 +382,98 @@ mod tests {
         assert!(
             at(&out, is_inv) > at(&out, is_header),
             "a loop-carried value moved: {out:#?}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_constant_store_that_only_one_arm_of_the_loop_makes() {
+        let body = vec![
+            set(0, i32c(0)),
+            Op::Jmp { target: 1 },
+            label(1),
+            Op::JmpIf {
+                cond: read(1),
+                target: 2,
+            },
+            set(2, i32c(-9)),
+            Op::Jmp { target: 3 },
+            label(2),
+            set(0, bin(BinaryOp::Add, read(0), i32c(1))),
+            label(3),
+            Op::JmpIf {
+                cond: bin(BinaryOp::Lt, read(0), i32c(5)),
+                target: 1,
+            },
+            Op::Return {
+                vals: vec![read(2)],
+            },
+        ];
+        let out = run_at(body, 3, Level::O2);
+        assert!(
+            at(&out, is_inv) > at(&out, is_header),
+            "the store left its arm: {out:#?}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_store_whose_local_the_loop_reads_first() {
+        let body = vec![
+            set(0, i32c(0)),
+            set(2, read(3)),
+            Op::Jmp { target: 1 },
+            label(1),
+            set(0, bin(BinaryOp::Add, read(0), read(2))),
+            set(2, bin(BinaryOp::Mul, read(1), i32c(4))),
+            Op::JmpIf {
+                cond: bin(BinaryOp::Lt, read(0), i32c(5)),
+                target: 1,
+            },
+            Op::Return {
+                vals: vec![read(0)],
+            },
+        ];
+        let out = run_at(body, 4, Level::O2);
+        let last_store = out.iter().rposition(is_inv).unwrap();
+        assert!(
+            last_store > at(&out, is_header),
+            "the first iteration would read the hoisted value: {out:#?}"
+        );
+    }
+
+    #[test]
+    fn an_inlined_callee_starts_with_zeroed_locals() {
+        let mut callee = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        callee.body = vec![
+            Op::JmpIf {
+                cond: read(0),
+                target: 1,
+            },
+            set(1, i32c(7)),
+            label(1),
+            Op::Return {
+                vals: vec![read(1)],
+            },
+        ];
+        let mut caller = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        caller.body = vec![
+            set(
+                1,
+                Expr::Call {
+                    func_idx: 0,
+                    args: vec![read(0)],
+                },
+            ),
+            Op::Return {
+                vals: vec![read(1)],
+            },
+        ];
+        let mut m = Module::new();
+        m.functions = vec![callee, caller];
+        inline::module(&mut m);
+        assert!(
+            m.functions[1].body.contains(&set(3, i32c(0))),
+            "{:#?}",
+            m.functions[1].body
         );
     }
 

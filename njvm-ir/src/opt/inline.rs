@@ -19,8 +19,9 @@
 use alloc::boxed::Box;
 use alloc::format;
 
+use super::cfg;
 use crate::collections::{vec, Vec};
-use crate::computed_goto::{for_each_expr_mut, visit_expr_mut};
+use crate::computed_goto::{for_each_expr, for_each_expr_mut, visit_expr, visit_expr_mut};
 use crate::expr::Expr;
 use crate::module::{ExternGlobal, Function, Module};
 use crate::op::{LabelId, Op};
@@ -76,6 +77,7 @@ struct InlinableCallee {
     func: Function,
     /// Optional leading `__wcc_frame_<size>` binding: `(frame_local_idx, size_bytes)`.
     frame: Option<(u32, u32)>,
+    zeroed: Vec<u32>,
 }
 
 /// Can this function be copied into its callers?
@@ -131,6 +133,7 @@ fn inlinable(f: &Function, m: &Module, max_body: usize) -> Option<InlinableCalle
     Some(InlinableCallee {
         func: f.clone(),
         frame,
+        zeroed: locals_that_may_be_read_unwritten(f),
     })
 }
 
@@ -183,6 +186,48 @@ fn shift(o: &mut Op, base: u32) {
     });
 }
 
+fn zero(ty: Type, pointer_bytes: u8) -> Expr {
+    let val = match ty {
+        Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::I32 | Type::U32 => ConstVal::I32(0),
+        Type::Ptr if pointer_bytes == 4 => ConstVal::I32(0),
+        Type::I64 | Type::U64 | Type::Ptr => ConstVal::I64(0),
+        Type::F32 => ConstVal::F32(0),
+        Type::F64 => ConstVal::F64(0),
+        Type::V128 => ConstVal::V128([0; 16]),
+    };
+    Expr::Const { ty, val }
+}
+
+fn locals_that_may_be_read_unwritten(f: &Function) -> Vec<u32> {
+    let first = f.params.len();
+    let mut written = vec![false; first + f.locals.len()];
+    let mut read_first = vec![false; written.len()];
+    let mut reaches_everything = true;
+    for o in f.body.iter() {
+        for_each_expr(o, &mut |e| {
+            visit_expr(e, &mut |x| {
+                if let Expr::LocalGet(i) = x {
+                    read_first[*i as usize] |= !written[*i as usize];
+                }
+            })
+        });
+        reaches_everything &= !matches!(
+            o,
+            Op::Label { .. } | Op::Jmp { .. } | Op::JmpIf { .. } | Op::BrTable { .. }
+        ) && cfg::is_flat(core::slice::from_ref(o));
+        if !reaches_everything {
+            continue;
+        }
+        for i in o.written_locals().into_iter().flatten() {
+            written[i as usize] = true;
+        }
+    }
+    (first..written.len())
+        .filter(|i| read_first[*i])
+        .map(|i| i as u32)
+        .collect()
+}
+
 /// Copy one callee body into `out`.
 #[allow(clippy::too_many_arguments)]
 fn expand(
@@ -192,6 +237,7 @@ fn expand(
     caller_frame: &mut Option<(u32, u32)>,
     locals: &mut Vec<Type>,
     next_label: &mut LabelId,
+    pointer_bytes: u8,
     out: &mut Vec<Op>,
 ) {
     let base = locals.len() as u32;
@@ -204,6 +250,14 @@ fn expand(
         out.push(Op::LocalSet {
             idx: base + i as u32,
             val: a.clone(),
+        });
+    }
+
+    for &local in callee.zeroed.iter() {
+        let idx = base + local;
+        out.push(Op::LocalSet {
+            idx,
+            val: zero(locals[idx as usize], pointer_bytes),
         });
     }
 
@@ -354,6 +408,7 @@ pub(crate) fn module(m: &mut Module) -> bool {
         return false;
     }
     let mut changed = false;
+    let pointer_bytes = m.target_layout.ptr_bytes;
     for caller in 0..m.functions.len() {
         let orig_frame = detect_frame_binding(&m.functions[caller], m);
         let mut caller_frame = orig_frame;
@@ -392,6 +447,7 @@ pub(crate) fn module(m: &mut Module) -> bool {
                                 &mut caller_frame,
                                 &mut locals,
                                 &mut next_label,
+                                pointer_bytes,
                                 &mut out,
                             );
                             true
@@ -415,6 +471,7 @@ pub(crate) fn module(m: &mut Module) -> bool {
                                     &mut caller_frame,
                                     &mut locals,
                                     &mut next_label,
+                                    pointer_bytes,
                                     &mut out,
                                 );
                                 true

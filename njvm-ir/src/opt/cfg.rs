@@ -34,6 +34,38 @@ pub(crate) fn is_flat(ops: &[Op]) -> bool {
     })
 }
 
+/// Blocks as `split` finds them, also ended after every conditional branch, so
+/// that a block's statements all run or none do.
+pub(crate) fn split_basic(ops: &[Op]) -> Vec<Block> {
+    let mut out = Vec::new();
+    for block in split(ops) {
+        let Block {
+            mut label,
+            mut label_op,
+            mut start,
+            end,
+        } = block;
+        for i in start..end {
+            if matches!(ops[i], Op::JmpIf { .. }) && i + 1 < end {
+                out.push(Block {
+                    label: label.take(),
+                    label_op: label_op.take(),
+                    start,
+                    end: i + 1,
+                });
+                start = i + 1;
+            }
+        }
+        out.push(Block {
+            label,
+            label_op,
+            start,
+            end,
+        });
+    }
+    out
+}
+
 pub(crate) fn split(ops: &[Op]) -> Vec<Block> {
     let mut out = Vec::new();
     let mut label: Option<LabelId> = None;

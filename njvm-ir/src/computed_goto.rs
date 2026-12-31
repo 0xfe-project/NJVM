@@ -604,7 +604,7 @@ macro_rules! op_exprs {
     };
 }
 
-fn for_each_expr(op: &Op, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn for_each_expr(op: &Op, f: &mut dyn FnMut(&Expr)) {
     op_exprs!(op, f, iter)
 }
 

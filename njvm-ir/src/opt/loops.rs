@@ -4,17 +4,15 @@
 //! same value on every iteration, so it is computed once in front of the loop
 //! instead. This pass is deliberately narrow: it only moves a statement that
 //!
-//! - is a \`LocalSet\` of a value that is pure and reads no memory,
+//! - is a `LocalSet` of a value that is pure and reads no memory,
 //! - is the only write of its local in the loop, with every read of that local
 //!   in a block the defining block dominates, so no iteration can see another
 //!   iteration's value, and
-//! - sits in a block that dominates every way out of the loop, so it ran on
-//!   every path the loop could take: no trap is added and no division by zero
-//!   appears on a path that never divided.
+//! - either sits in a block that dominates every way out of the loop, so it ran
+//!   on every path the loop could take, or cannot trap and defines a local that
+//!   nothing outside the loop reads.
 //!
-//! The last condition is why a loop that can run zero times keeps its work: the
-//! path that leaves before any body block ran ends in an exit no body block
-//! dominates. Loops with no exit at all are left alone, as are loops whose entry
+//! Loops with no exit at all are left alone, as are loops whose entry
 //! block has more than one predecessor, or a predecessor that goes anywhere but
 //! the entry: there is nowhere to put the work.
 
@@ -23,6 +21,7 @@ use crate::computed_goto::visit_expr;
 use crate::expr::Expr;
 use crate::module::Function;
 use crate::op::Op;
+use crate::types::{BinaryOp, Type};
 
 use super::cfg::{self, Block};
 use super::local;
@@ -189,7 +188,7 @@ fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
-/// Every local a statement writes, including a \`local.tee\` inside a value.
+/// Every local a statement writes, including a `local.tee` inside a value.
 fn writes_of(o: &Op, out: &mut Vec<u32>) {
     out.extend(o.written_locals().into_iter().flatten());
     for_each_expr(o, &mut |e| {
@@ -209,12 +208,37 @@ fn reads_of(e: &Expr, out: &mut Vec<u32>) {
     });
 }
 
-/// Does \`block\` dominate every exit of the loop it is in?
+fn cannot_trap(e: &Expr) -> bool {
+    let mut safe = true;
+    visit_expr(e, &mut |x| {
+        safe &= !matches!(
+            x,
+            Expr::Binary {
+                op: BinaryOp::Div | BinaryOp::Rem,
+                ..
+            } | Expr::Convert {
+                from: Type::F32 | Type::F64,
+                to: Type::I8
+                    | Type::U8
+                    | Type::I16
+                    | Type::U16
+                    | Type::I32
+                    | Type::U32
+                    | Type::I64
+                    | Type::U64,
+                ..
+            }
+        );
+    });
+    safe
+}
+
+/// Does `block` dominate every exit of the loop it is in?
 fn must_run(dom: &[Vec<u64>], exits: &[usize], block: usize) -> bool {
     exits.iter().all(|e| has(&dom[*e], block))
 }
 
-/// Are all reads of \`local\` inside the loop under \`def\`?
+/// Do all reads of `local` inside these blocks come after its write at `def_op`?
 fn uses_under(
     ops: &[Op],
     blocks: &[Block],
@@ -222,14 +246,21 @@ fn uses_under(
     dom: &[Vec<u64>],
     local: u32,
     def: usize,
+    def_op: usize,
 ) -> bool {
     let mut ok = true;
     for m in members.iter() {
-        for o in ops[blocks[*m].start..blocks[*m].end].iter() {
+        for k in blocks[*m].start..blocks[*m].end {
+            let o = &ops[k];
+            let follows_def = if *m == def {
+                k > def_op
+            } else {
+                has(&dom[*m], def)
+            };
             for_each_expr(o, &mut |e| {
                 visit_expr(e, &mut |x| {
                     if let Expr::LocalGet(i) = x {
-                        if *i == local && !has(&dom[*m], def) {
+                        if *i == local && !follows_def {
                             ok = false;
                         }
                     }
@@ -245,7 +276,7 @@ pub(crate) fn body(f: &mut Function) -> bool {
     if ops.is_empty() || !cfg::is_flat(ops) {
         return false;
     }
-    let blocks: Vec<Block> = cfg::split(ops);
+    let blocks: Vec<Block> = cfg::split_basic(ops);
     let n = blocks.len();
     let successors = cfg::successors(ops, &blocks);
     let pred = predecessors(&successors);
@@ -284,6 +315,7 @@ pub(crate) fn body(f: &mut Function) -> bool {
         }
     }
 
+    let everywhere: Vec<usize> = (0..n).collect();
     // Where each moved statement goes: the block index, and the statements.
     let mut hoists: Vec<(usize, Vec<Op>)> = Vec::new();
     let mut moved = vec![false; ops.len()];
@@ -325,9 +357,7 @@ pub(crate) fn body(f: &mut Function) -> bool {
         // on every way out of the loop.
         let mut candidates: Vec<(u32, &Expr, usize, usize)> = Vec::new();
         for m in members.iter() {
-            if !must_run(&dom, &exits, *m) {
-                continue;
-            }
+            let runs_whenever_the_loop_does = must_run(&dom, &exits, *m);
             for k in blocks[*m].start..blocks[*m].end {
                 let Op::LocalSet { idx, val } = &ops[k] else {
                     continue;
@@ -338,7 +368,14 @@ pub(crate) fn body(f: &mut Function) -> bool {
                 if written.iter().filter(|w| **w == *idx).count() != 1 {
                     continue;
                 }
-                if !uses_under(ops, &blocks, members, &dom, *idx, *m) {
+                let read_scope = if runs_whenever_the_loop_does {
+                    members
+                } else if cannot_trap(val) {
+                    &everywhere
+                } else {
+                    continue;
+                };
+                if !uses_under(ops, &blocks, read_scope, &dom, *idx, *m, k) {
                     continue;
                 }
                 candidates.push((*idx, val, *m, k));
