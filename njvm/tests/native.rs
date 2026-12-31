@@ -1082,7 +1082,7 @@ fn jit_executes_njvm_tls_end_to_end() {
     }
 }
 
-#[cfg(feature = "jit")]
+#[cfg(all(feature = "jit", target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn jit_executes_merged_nir_cross_module_call() {
     use jit_core::{dlsym::HostProcess, LoadedArtifact};
