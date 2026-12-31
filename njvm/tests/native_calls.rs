@@ -601,3 +601,44 @@ int main(void) {
         }
     }
 }
+
+#[test]
+fn vectors_beyond_the_registers_arrive_whole() {
+    const COUNT: u32 = 10;
+    for runner in Runner::available() {
+        let mut module = Module::with_target_layout(runner.layout());
+        let sum = (1..COUNT).fold(Expr::LocalGet(0), |sum, i| Expr::SimdBinary {
+            op: SimdBinaryOp::Add(SimdLaneShape::I32x4),
+            lhs: Box::new(sum),
+            rhs: Box::new(Expr::LocalGet(i)),
+        });
+        module.exports.push(Export {
+            name: "sum".into(),
+            index: 0,
+            kind: ExportKind::Function,
+        });
+        module.functions.push(Function {
+            params: (0..COUNT).map(|_| Type::V128).collect(),
+            locals: tracked_alloc::Vec::new(),
+            results: [Type::V128].into_iter().collect(),
+            body: [Op::Return {
+                vals: [sum].into_iter().collect(),
+            }]
+            .into_iter()
+            .collect(),
+        });
+        let driver = "
+typedef int V __attribute__((vector_size(16)));
+V sum(V, V, V, V, V, V, V, V, V, V);
+int main(void) {
+  V v[10];
+  for (int i = 0; i < 10; i++) v[i] = (V){i + 1, 10 * i, 100 * i, 1000 * i};
+  V got = sum(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
+  return got[0] != 55 || got[1] != 450 || got[2] != 4500 || got[3] != 45000;
+}
+";
+        for level in LEVELS {
+            runner.run("stack-vectors", &module, level, driver);
+        }
+    }
+}

@@ -507,7 +507,8 @@ impl<'a> Arm64Backend<'a> {
             Some(MachineReturnValue::ScalarFp { src, ty }) => {
                 let bytes = match ty.float_width() {
                     Some(MachineFloatWidth::F32) => 4,
-                    _ => 8,
+                    Some(MachineFloatWidth::F64) => 8,
+                    None => 16,
                 };
                 let source = match (*src, frame_offset(src)) {
                     (MachineResultSrc::Reg(reg), _) => FpSource::Register(self.map_fp_reg(reg)?),
