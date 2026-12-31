@@ -106,7 +106,18 @@ fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
         }
         Op::Return { vals } => vals.iter().for_each(|v| f(v)),
         Op::Switch { scrutinee, .. } | Op::TypeSwitch { scrutinee, .. } => f(scrutinee),
-        Op::Call { args, .. } | Op::Throw { args, .. } => args.iter().for_each(|a| f(a)),
+        Op::Call { args, .. }
+        | Op::Throw { args, .. }
+        | Op::ReturnCall { args, .. }
+        | Op::ReturnCallC { args, .. } => args.iter().for_each(|a| f(a)),
+        Op::ReturnCallCIndirect { callee, args, .. } => {
+            f(callee);
+            args.iter().for_each(|a| f(a));
+        }
+        Op::OverflowArith { lhs, rhs, .. } => {
+            f(lhs);
+            f(rhs);
+        }
         Op::CallIndirect { callee, args, .. } => {
             f(callee);
             args.iter().for_each(|a| f(a));
@@ -180,21 +191,7 @@ fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
 
 /// Every local a statement writes, including a \`local.tee\` inside a value.
 fn writes_of(o: &Op, out: &mut Vec<u32>) {
-    match o {
-        Op::LocalSet { idx, .. } => out.push(*idx),
-        Op::Setjmp { dest, .. } => out.push(*dest),
-        Op::CallC { ret_local, .. } | Op::CallCIndirect { ret_local, .. } => {
-            if let Some(i) = ret_local {
-                out.push(*i);
-            }
-        }
-        Op::Atomic { dest, .. } => {
-            if let Some(i) = dest {
-                out.push(*i);
-            }
-        }
-        _ => {}
-    }
+    out.extend(o.written_locals().into_iter().flatten());
     for_each_expr(o, &mut |e| {
         visit_expr(e, &mut |x| {
             if let Expr::LocalTee { idx, .. } = x {

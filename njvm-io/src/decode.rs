@@ -695,6 +695,16 @@ pub(crate) fn decode_data_meta(
     Ok(())
 }
 
+fn read_args(r: &mut WordReader<'_>, table: &mut [Option<Expr>]) -> Result<Vec<Expr>, Error> {
+    let count = r.read_u32()? as usize;
+    (0..count)
+        .map(|_| {
+            let id = r.read_u32()?;
+            take_expr(table, id)
+        })
+        .collect()
+}
+
 fn take_expr(table: &mut [Option<Expr>], id: u32) -> Result<Expr, Error> {
     let bound = table.len();
     let slot = table
@@ -1254,6 +1264,45 @@ fn decode_one_op(r: &mut WordReader<'_>, exprs: &mut [Option<Expr>]) -> Result<O
                 args,
                 sret_dst,
                 ret_local,
+            }
+        }
+        OP_RETURN_CALL | OP_RETURN_CALL_C => {
+            let func_idx = pr.read_u32()?;
+            let args = read_args(&mut pr, exprs)?;
+            if opcode == OP_RETURN_CALL {
+                Op::ReturnCall { func_idx, args }
+            } else {
+                Op::ReturnCallC { func_idx, args }
+            }
+        }
+        OP_RETURN_CALL_C_INDIRECT => {
+            let sig_idx = pr.read_u32()?;
+            let c = pr.read_u32()?;
+            let callee = take_expr(exprs, c)?;
+            let args = read_args(&mut pr, exprs)?;
+            Op::ReturnCallCIndirect {
+                sig_idx,
+                callee,
+                args,
+            }
+        }
+        OP_OVERFLOW_ARITH => {
+            let ow = pr.read_u32()?;
+            let op =
+                decode_overflow_op(ow).ok_or_else(|| err(format!("invalid OverflowOp: {ow}")))?;
+            let tw = pr.read_u32()?;
+            let ty = decode_type(tw).ok_or_else(|| err(format!("invalid Type: {tw}")))?;
+            let l = pr.read_u32()?;
+            let r = pr.read_u32()?;
+            let lhs = take_expr(exprs, l)?;
+            let rhs = take_expr(exprs, r)?;
+            Op::OverflowArith {
+                op,
+                ty,
+                lhs,
+                rhs,
+                value: pr.read_u32()?,
+                overflowed: pr.read_u32()?,
             }
         }
         OP_THROW => {

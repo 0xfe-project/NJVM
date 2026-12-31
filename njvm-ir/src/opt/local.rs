@@ -227,6 +227,9 @@ fn ends_run(o: &Op) -> bool {
             | Op::BrTable { .. }
             | Op::GotoIndirect { .. }
             | Op::Return { .. }
+            | Op::ReturnCall { .. }
+            | Op::ReturnCallC { .. }
+            | Op::ReturnCallCIndirect { .. }
             | Op::Unreachable
             | Op::Throw { .. }
             | Op::Setjmp { .. }
@@ -513,20 +516,9 @@ fn run_body(ops: &mut Vec<Op>, types: &[Type], env: &mut Env, memo: &mut Memo, c
                     env.clear_memory_derived();
                     memo.forget_memory();
                 }
-                match other {
-                    Op::CallC {
-                        ret_local: Some(d), ..
-                    }
-                    | Op::CallCIndirect {
-                        ret_local: Some(d), ..
-                    }
-                    | Op::Atomic { dest: Some(d), .. }
-                    | Op::Setjmp { dest: d, .. } => {
-                        let d = *d;
-                        memo.forget_local(d);
-                        env.set(d, None);
-                    }
-                    _ => {}
+                for written in other.written_locals().into_iter().flatten() {
+                    memo.forget_local(written);
+                    env.set(written, None);
                 }
                 match other {
                     Op::Block { body } | Op::Loop { body } => {
@@ -715,6 +707,20 @@ pub(crate) fn prune(ops: &mut Vec<Op>, locals: usize) -> bool {
                         continue;
                     }
                     Op::Drop { val }
+                }
+                Op::OverflowArith {
+                    op,
+                    ty,
+                    lhs,
+                    rhs,
+                    value,
+                    overflowed,
+                } if counts.get(overflowed as usize) == Some(&0) => {
+                    removed = true;
+                    Op::LocalSet {
+                        idx: value,
+                        val: Expr::binary(op.wrapping(), lhs, rhs, ty),
+                    }
                 }
                 Op::Drop { val } if is_pure(&val) && is_memory_free(&val) => {
                     removed = true;

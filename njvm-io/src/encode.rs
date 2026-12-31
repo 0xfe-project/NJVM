@@ -988,6 +988,47 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             }
             OP_CALL_C_INDIRECT
         }
+        Op::ReturnCall { func_idx, args } | Op::ReturnCallC { func_idx, args } => {
+            p.push(*func_idx);
+            p.push(args.len() as u32);
+            for a in args {
+                p.push(exprs.emit_expr(a));
+            }
+            if matches!(op, Op::ReturnCall { .. }) {
+                OP_RETURN_CALL
+            } else {
+                OP_RETURN_CALL_C
+            }
+        }
+        Op::ReturnCallCIndirect {
+            sig_idx,
+            callee,
+            args,
+        } => {
+            p.push(*sig_idx);
+            p.push(exprs.emit_expr(callee));
+            p.push(args.len() as u32);
+            for a in args {
+                p.push(exprs.emit_expr(a));
+            }
+            OP_RETURN_CALL_C_INDIRECT
+        }
+        Op::OverflowArith {
+            op,
+            ty,
+            lhs,
+            rhs,
+            value,
+            overflowed,
+        } => {
+            p.push(encode_overflow_op(*op));
+            p.push(encode_type(*ty));
+            p.push(exprs.emit_expr(lhs));
+            p.push(exprs.emit_expr(rhs));
+            p.push(*value);
+            p.push(*overflowed);
+            OP_OVERFLOW_ARITH
+        }
         Op::Throw { tag_idx, args } => {
             p.push(*tag_idx);
             p.push(args.len() as u32);

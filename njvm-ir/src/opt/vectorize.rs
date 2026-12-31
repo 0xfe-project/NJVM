@@ -106,21 +106,7 @@ fn op_reads_local(op: &Op, target: u32) -> bool {
 }
 
 fn op_writes_any(op: &Op, out: &mut Vec<u32>) {
-    match op {
-        Op::LocalSet { idx, .. } => out.push(*idx),
-        Op::Setjmp { dest, .. } => out.push(*dest),
-        Op::CallC { ret_local, .. } | Op::CallCIndirect { ret_local, .. } => {
-            if let Some(i) = ret_local {
-                out.push(*i);
-            }
-        }
-        Op::Atomic { dest, .. } => {
-            if let Some(i) = dest {
-                out.push(*i);
-            }
-        }
-        _ => {}
-    }
+    out.extend(op.written_locals().into_iter().flatten());
     let mut clone = op.clone();
     for_each_expr_mut(&mut clone, &mut |e| {
         visit_expr(e, &mut |x| {
@@ -472,7 +458,10 @@ pub(crate) fn unroll_small_loops(f: &mut Function) -> bool {
                 | Op::Jmp { .. }
                 | Op::JmpIf { .. }
                 | Op::BrTable { .. }
-                | Op::Return { .. } => break,
+                | Op::Return { .. }
+                | Op::ReturnCall { .. }
+                | Op::ReturnCallC { .. }
+                | Op::ReturnCallCIndirect { .. } => break,
                 _ => {}
             }
         }
@@ -520,7 +509,10 @@ pub(crate) fn unroll_small_loops(f: &mut Function) -> bool {
                 | Op::Jmp { .. }
                 | Op::JmpIf { .. }
                 | Op::BrTable { .. }
-                | Op::Return { .. } => break,
+                | Op::Return { .. }
+                | Op::ReturnCall { .. }
+                | Op::ReturnCallC { .. }
+                | Op::ReturnCallCIndirect { .. } => break,
                 o => {
                     let mut w = Vec::new();
                     op_writes_any(o, &mut w);
@@ -1000,7 +992,10 @@ pub(crate) fn vectorize_loops(f: &mut Function) -> bool {
                 | Op::Jmp { .. }
                 | Op::JmpIf { .. }
                 | Op::BrTable { .. }
-                | Op::Return { .. } => break,
+                | Op::Return { .. }
+                | Op::ReturnCall { .. }
+                | Op::ReturnCallC { .. }
+                | Op::ReturnCallCIndirect { .. } => break,
                 _ => {}
             }
         }

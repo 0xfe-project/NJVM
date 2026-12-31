@@ -576,6 +576,39 @@ impl Printer {
                 }
                 self.exprs(&es);
             }
+            Op::ReturnCall { func_idx, args } => {
+                self.line(format_args!("return_call func {func_idx}"));
+                self.exprs(&args.iter().collect::<Vec<_>>());
+            }
+            Op::ReturnCallC { func_idx, args } => {
+                self.line(format_args!("return_call_c extern {func_idx}"));
+                self.exprs(&args.iter().collect::<Vec<_>>());
+            }
+            Op::ReturnCallCIndirect {
+                sig_idx,
+                callee,
+                args,
+            } => {
+                self.line(format_args!("return_call_c_indirect sig {sig_idx}"));
+                let mut es: Vec<&Expr> = vec![callee];
+                es.extend(args.iter());
+                self.exprs(&es);
+            }
+            Op::OverflowArith {
+                op,
+                ty: t,
+                lhs,
+                rhs,
+                value,
+                overflowed,
+            } => {
+                self.line(format_args!(
+                    "{}_overflow {} -> local {value}, overflowed local {overflowed}",
+                    binop(op.wrapping()),
+                    ty(*t)
+                ));
+                self.exprs(&[lhs, rhs]);
+            }
             Op::Nop => self.line(format_args!("nop")),
         }
     }

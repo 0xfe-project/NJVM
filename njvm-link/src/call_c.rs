@@ -28,11 +28,20 @@ pub enum CallCLowerError {
     /// `njvm-link` only supports Wasm32 modules (`ptr_bytes == 4`).
     Wasm32TargetRequired,
     /// `CallC` references an out-of-range `Module::extern_funcs` index.
-    ExternFuncOutOfRange { idx: u32, count: u32 },
+    ExternFuncOutOfRange {
+        idx: u32,
+        count: u32,
+    },
     /// `CallC` / `CallCIndirect` references an out-of-range `Module::call_c_sigs` index.
-    CallCSigOutOfRange { idx: u32, count: u32 },
+    CallCSigOutOfRange {
+        idx: u32,
+        count: u32,
+    },
     /// `CallCSig::fixed_args` exceeds `params.len()`.
-    FixedArgsOutOfRange { fixed_args: u32, param_count: u32 },
+    FixedArgsOutOfRange {
+        fixed_args: u32,
+        param_count: u32,
+    },
     /// `AbiType::Void` appeared in a parameter position.
     VoidParam,
     /// Struct return requires `sret_dst: Some(_)` and `ret_local: None`.
@@ -40,7 +49,10 @@ pub enum CallCLowerError {
     /// Variadic call with >= 1 variadic argument requires `Module::stack_pointer`.
     MissingStackPointerForVarargs,
     /// `Module::stack_pointer` global index is out of range.
-    StackPointerOutOfRange { idx: u32 },
+    StackPointerOutOfRange {
+        idx: u32,
+    },
+    ReturnCallUnsupported,
 }
 
 impl core::fmt::Display for CallCLowerError {
@@ -70,6 +82,9 @@ impl core::fmt::Display for CallCLowerError {
             ),
             CallCLowerError::StackPointerOutOfRange { idx } => {
                 write!(f, "Module::stack_pointer global {idx} out of range")
+            }
+            CallCLowerError::ReturnCallUnsupported => {
+                write!(f, "C tail calls are not lowered to Wasm32")
             }
         }
     }
@@ -101,9 +116,12 @@ fn op_has_call_c(op: &Op) -> bool {
             then_body,
             else_body,
         } => expr_has_call_c(cond) || ops_have_call_c(then_body) || ops_have_call_c(else_body),
-        Op::Return { vals } | Op::Call { args: vals, .. } | Op::Throw { args: vals, .. } => {
-            vals.iter().any(expr_has_call_c)
-        }
+        Op::Return { vals }
+        | Op::Call { args: vals, .. }
+        | Op::ReturnCall { args: vals, .. }
+        | Op::Throw { args: vals, .. } => vals.iter().any(expr_has_call_c),
+        Op::ReturnCallC { .. } | Op::ReturnCallCIndirect { .. } => true,
+        Op::OverflowArith { lhs, rhs, .. } => expr_has_call_c(lhs) || expr_has_call_c(rhs),
         Op::Switch {
             scrutinee,
             cases,
@@ -880,6 +898,38 @@ impl<'a> FnLowerer<'a> {
                     new_vals.push(self.lower_expr(v, out)?);
                 }
                 out.push(Op::Return { vals: new_vals });
+            }
+            Op::ReturnCall { func_idx, args } => {
+                let mut new_args = Vec::with_capacity(args.len());
+                for a in args {
+                    new_args.push(self.lower_expr(a, out)?);
+                }
+                out.push(Op::ReturnCall {
+                    func_idx: self.shift_func_idx(func_idx),
+                    args: new_args,
+                });
+            }
+            Op::ReturnCallC { .. } | Op::ReturnCallCIndirect { .. } => {
+                return Err(CallCLowerError::ReturnCallUnsupported)
+            }
+            Op::OverflowArith {
+                op,
+                ty,
+                lhs,
+                rhs,
+                value,
+                overflowed,
+            } => {
+                let lhs = self.lower_expr(lhs, out)?;
+                let rhs = self.lower_expr(rhs, out)?;
+                out.push(Op::OverflowArith {
+                    op,
+                    ty,
+                    lhs,
+                    rhs,
+                    value,
+                    overflowed,
+                });
             }
             Op::Switch {
                 scrutinee,

@@ -622,6 +622,9 @@ impl<'a> FunctionLowerer<'a> {
                     | Op::JmpIf { .. }
                     | Op::BrTable { .. }
                     | Op::Return { .. }
+                    | Op::ReturnCall { .. }
+                    | Op::ReturnCallC { .. }
+                    | Op::ReturnCallCIndirect { .. }
                     | Op::Unreachable
             )
         };
@@ -814,6 +817,33 @@ impl<'a> FunctionLowerer<'a> {
                         for a in args {
                             scan_expr(a, ub, db, n_locals);
                         }
+                    }
+                    Op::ReturnCall { args, .. } | Op::ReturnCallC { args, .. } => {
+                        for a in args {
+                            scan_expr(a, ub, db, n_locals);
+                        }
+                        terminated = true;
+                        break;
+                    }
+                    Op::ReturnCallCIndirect { callee, args, .. } => {
+                        scan_expr(callee, ub, db, n_locals);
+                        for a in args {
+                            scan_expr(a, ub, db, n_locals);
+                        }
+                        terminated = true;
+                        break;
+                    }
+                    Op::OverflowArith {
+                        lhs,
+                        rhs,
+                        value,
+                        overflowed,
+                        ..
+                    } => {
+                        scan_expr(lhs, ub, db, n_locals);
+                        scan_expr(rhs, ub, db, n_locals);
+                        mark_def(db, *value, n_locals);
+                        mark_def(db, *overflowed, n_locals);
                     }
                     Op::CallIndirect { callee, args, .. } => {
                         scan_expr(callee, ub, db, n_locals);
@@ -1317,6 +1347,10 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Ok(false)
             }
+            Op::ReturnCall { .. } | Op::ReturnCallC { .. } | Op::ReturnCallCIndirect { .. } => {
+                Err(bad("tail calls are not lowered to this target"))
+            }
+            Op::OverflowArith { .. } => Err(bad("overflow arithmetic is not lowered")),
             Op::Jmp { target } => {
                 let edge = self.edge_to_label(*target)?;
                 self.builder

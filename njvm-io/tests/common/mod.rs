@@ -10,8 +10,8 @@
 use njvm_link::{
     AbiField, AbiStructLayout, AbiType, BinaryOp, CallCSig, ConstVal, DataSegment, ElementSegment,
     Expr, ExternFunc, ExternGlobal, Function, FunctionBuilder, FunctionType, InitExpr, LabelId,
-    MemType, Module, ModuleBuilder, Op, SegmentMode, SimdBinaryOp, SimdLaneShape, SimdUnaryOp,
-    TableType, Tag, TargetLayout, Type,
+    MemType, Module, ModuleBuilder, Op, OverflowOp, SegmentMode, SimdBinaryOp, SimdLaneShape,
+    SimdUnaryOp, TableType, Tag, TargetLayout, Type,
 };
 
 fn c32(v: i32) -> Expr {
@@ -360,6 +360,53 @@ pub fn native64_v2() -> Module {
 }
 
 /// Every good fixture, with a stable name for snapshotting.
+pub fn tail_calls_and_overflow() -> Module {
+    let mut mb = ModuleBuilder::with_target_layout(TargetLayout::darwin_arm64());
+    let sig = mb.add_call_c_sig(CallCSig {
+        params: vec![AbiType::I64],
+        ret: AbiType::I64,
+        fixed_args: None,
+    });
+    let step = mb.add_extern_func(ExternFunc {
+        name: "step".into(),
+        sig,
+    });
+    let unary = |body| func(vec![Type::I64], vec![Type::I64], vec![], body);
+    let args = || vec![Expr::LocalGet(0)];
+    mb.add_function(unary(vec![Op::ReturnCall {
+        func_idx: 1,
+        args: args(),
+    }]));
+    mb.add_function(unary(vec![Op::ReturnCallC {
+        func_idx: step,
+        args: args(),
+    }]));
+    mb.add_function(unary(vec![Op::ReturnCallCIndirect {
+        sig_idx: sig,
+        callee: Expr::FuncAddr(0),
+        args: args(),
+    }]));
+    let mut body: Vec<Op> = [OverflowOp::Add, OverflowOp::Sub, OverflowOp::Mul]
+        .into_iter()
+        .map(|op| Op::OverflowArith {
+            op,
+            ty: Type::I64,
+            lhs: Expr::LocalGet(0),
+            rhs: Expr::LocalGet(0),
+            value: 0,
+            overflowed: 1,
+        })
+        .collect();
+    body.push(Op::Return { vals: args() });
+    mb.add_function(func(
+        vec![Type::I64],
+        vec![Type::I64],
+        vec![Type::I32],
+        body,
+    ));
+    mb.build()
+}
+
 pub fn all() -> Vec<(&'static str, Module)> {
     vec![
         ("add", add()),
@@ -369,5 +416,6 @@ pub fn all() -> Vec<(&'static str, Module)> {
         ("comprehensive", comprehensive()),
         ("showcase", showcase()),
         ("native64_v2", native64_v2()),
+        ("tail_calls_and_overflow", tail_calls_and_overflow()),
     ]
 }

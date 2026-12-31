@@ -157,6 +157,9 @@ pub fn lower_module_to_gpu(module: &Module, opts: &LowerOptions) -> Result<GpuMo
             message: "module contains no gpu_kernels".into(),
         });
     }
+    let mut expanded = module.clone();
+    njvm_ir::overflow::expand_module(&mut expanded);
+    let module = &expanded;
 
     let mut shared_vars: Vec<GpuSharedDecl> = module
         .gpu_shared_vars

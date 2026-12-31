@@ -7,9 +7,9 @@ use crate::erase::EraseErrorKind;
 use crate::{
     emit, verify_wasm32_module, AbiField, AbiStructId, AbiStructLayout, AbiType, CallCSig,
     ConstVal, ElementSegment, Expr, ExternFunc, FunctionBuilder, FunctionType, Global, GlobalType,
-    InitExpr, MemType, MemoryType, Module, ModuleBuilder, Op, SegmentMode, SimdBinaryOp,
-    SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TableType, TargetKind,
-    TargetLayout, Type, VerifyErrorKind,
+    InitExpr, MemType, MemoryType, Module, ModuleBuilder, Op, OverflowOp, SegmentMode,
+    SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TableType,
+    TargetKind, TargetLayout, Type, VerifyErrorKind,
 };
 use alloc::boxed::Box;
 use wasmparser::{Parser, Payload, Validator};
@@ -818,4 +818,88 @@ fn simd128_execute_on_wnjr() {
 
     let bytes = emit(&m).expect("emit simd_add_lane2");
     validate_wasm(&bytes);
+}
+
+fn unary_i64_module(tail: Op, extern_step: bool) -> Module {
+    let mut mb = ModuleBuilder::new();
+    if extern_step {
+        let sig = mb.add_call_c_sig(CallCSig {
+            params: vec![AbiType::I64],
+            ret: AbiType::I64,
+            fixed_args: None,
+        });
+        mb.add_extern_func(ExternFunc {
+            name: "step".into(),
+            sig,
+        });
+    }
+    let mut body = vec![];
+    for op in [OverflowOp::Add, OverflowOp::Sub, OverflowOp::Mul] {
+        for (ty, value, overflowed) in [
+            (Type::I64, 0, 1),
+            (Type::U64, 2, 1),
+            (Type::I32, 3, 1),
+            (Type::U32, 4, 1),
+        ] {
+            body.push(Op::OverflowArith {
+                op,
+                ty,
+                lhs: Expr::LocalGet(value),
+                rhs: Expr::LocalGet(value),
+                value,
+                overflowed,
+            });
+        }
+    }
+    body.push(tail);
+    let mut fb = FunctionBuilder::new(
+        vec![Type::I64],
+        vec![Type::I64],
+        vec![Type::I32, Type::U64, Type::I32, Type::U32],
+    );
+    for op in body {
+        fb.push_op(op);
+    }
+    mb.add_function(fb.build());
+    mb.build()
+}
+
+#[test]
+fn return_call_is_the_wasm_tail_call() {
+    for extern_step in [false, true] {
+        let module = unary_i64_module(
+            Op::ReturnCall {
+                func_idx: 0,
+                args: vec![Expr::LocalGet(0)],
+            },
+            extern_step,
+        );
+        let bytes = emit(&module).expect("emit");
+        validate_wasm(&bytes);
+        let tail_callees: alloc::vec::Vec<u32> = Parser::new(0)
+            .parse_all(&bytes)
+            .filter_map(|payload| match payload.unwrap() {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            })
+            .flat_map(|body| body.get_operators_reader().unwrap())
+            .filter_map(|op| match op.unwrap() {
+                wasmparser::Operator::ReturnCall { function_index } => Some(function_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tail_callees, [u32::from(extern_step)]);
+    }
+}
+
+#[test]
+fn a_c_tail_call_is_refused() {
+    let module = unary_i64_module(
+        Op::ReturnCallC {
+            func_idx: 0,
+            args: vec![Expr::LocalGet(0)],
+        },
+        true,
+    );
+    assert!(emit(&module).unwrap_err().contains("tail call"));
 }

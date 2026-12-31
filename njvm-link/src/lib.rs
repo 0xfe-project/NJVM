@@ -32,7 +32,7 @@ pub mod stackify;
 mod v2_tests;
 
 pub use njvm_ir::*;
-pub use njvm_ir::{builder, computed_goto, expr, module, op, setjmp, types, verify};
+pub use njvm_ir::{builder, computed_goto, expr, module, op, overflow, setjmp, types, verify};
 pub use stackify::{max_depth, stackify, Node, StackifyError};
 
 /// The pipeline a module from a front end goes through, in order: computed goto
@@ -69,6 +69,7 @@ pub fn emit(module: &Module) -> Result<Vec<u8>, String> {
     let mut m = computed_goto::lower_module(module)
         .map_err(|e| format!("computed goto lowering: {e:?}"))?;
     verify_wasm32_module(&m).map_err(|e| format!("verifier (input): {e}"))?;
+    overflow::expand_module(&mut m);
     m = setjmp::lower_module(&m).map_err(|e| format!("setjmp lowering: {e:?}"))?;
     if call_c::needs_lowering(&m) {
         m = call_c::lower_module(&m).map_err(|e| format!("call_c lowering: {e}"))?;

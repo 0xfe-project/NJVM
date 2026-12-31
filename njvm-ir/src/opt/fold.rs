@@ -551,12 +551,19 @@ pub(crate) fn op(o: &mut Op) -> bool {
                 changed |= body(b);
             }
         }
-        Op::Call { args, .. } | Op::CallC { args, .. } => {
+        Op::Call { args, .. }
+        | Op::CallC { args, .. }
+        | Op::ReturnCall { args, .. }
+        | Op::ReturnCallC { args, .. } => {
             for a in args.iter_mut() {
                 changed |= expr(a);
             }
         }
-        Op::CallIndirect { callee, args, .. } => {
+        Op::OverflowArith { lhs, rhs, .. } => {
+            changed |= expr(lhs);
+            changed |= expr(rhs);
+        }
+        Op::CallIndirect { callee, args, .. } | Op::ReturnCallCIndirect { callee, args, .. } => {
             changed |= expr(callee);
             for a in args.iter_mut() {
                 changed |= expr(a);

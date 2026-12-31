@@ -5,8 +5,8 @@ use crate::collections::{vec, Vec};
 use crate::{
     lower_function, verify_module, BinaryOp, Catch, ConstVal, DataLabelFixup, DataSegment, Expr,
     Function, FunctionBuilder, FunctionType, Global, GlobalType, InitExpr, LabelId, MemType,
-    Module, ModuleBuilder, Op, OpName, SegmentMode, TableType, Tag, Type, UnaryOp, VerifyError,
-    VerifyErrorKind,
+    Module, ModuleBuilder, Op, OpName, OverflowOp, SegmentMode, TableType, Tag, Type, UnaryOp,
+    VerifyError, VerifyErrorKind,
 };
 
 fn c32(v: i32) -> Expr {
@@ -1594,4 +1594,116 @@ fn ok_and_err_v2_call_c_and_abi_structs() {
             got: Type::I32,
         }
     );
+}
+
+fn overflow_add(ty: Type, value: u32, overflowed: u32) -> Op {
+    Op::OverflowArith {
+        op: OverflowOp::Add,
+        ty,
+        lhs: Expr::LocalGet(0),
+        rhs: Expr::LocalGet(0),
+        value,
+        overflowed,
+    }
+}
+
+#[test]
+fn overflow_arith_operands_and_locals_are_typed() {
+    let with = |param: Type, op: Op| func(vec![param], vec![], vec![Type::I32], vec![op, ret()]);
+    for ty in [Type::I32, Type::U32, Type::I64, Type::U64] {
+        verify_one(with(ty, overflow_add(ty, 0, 1))).unwrap();
+    }
+    assert_eq!(
+        err_at(with(Type::I8, overflow_add(Type::I8, 0, 1)), &[0]),
+        VerifyErrorKind::OverflowArithShape { ty: Type::I8 }
+    );
+    assert_eq!(
+        err_at(with(Type::I32, overflow_add(Type::I32, 1, 1)), &[0]),
+        VerifyErrorKind::OverflowArithShape { ty: Type::I32 }
+    );
+    assert_eq!(
+        err_at(with(Type::I64, overflow_add(Type::I64, 1, 0)), &[0]),
+        VerifyErrorKind::TypeMismatch {
+            expected: vec![Type::I64],
+            got: Type::I32,
+        }
+    );
+    assert_eq!(
+        err_at(with(Type::I64, overflow_add(Type::U64, 0, 1)), &[0]),
+        VerifyErrorKind::TypeMismatch {
+            expected: vec![Type::U64],
+            got: Type::I64,
+        }
+    );
+}
+
+#[test]
+fn return_call_ends_the_function_with_the_results_of_its_callee() {
+    let tail = |results: Vec<Type>| {
+        verify_module(&module(vec![
+            func(
+                vec![Type::I32],
+                results,
+                vec![],
+                vec![Op::ReturnCall {
+                    func_idx: 1,
+                    args: vec![Expr::LocalGet(0)],
+                }],
+            ),
+            func(
+                vec![Type::I32],
+                vec![Type::I32],
+                vec![],
+                vec![Op::Return {
+                    vals: vec![Expr::LocalGet(0)],
+                }],
+            ),
+        ]))
+    };
+    tail(vec![Type::I32]).unwrap();
+    assert_eq!(
+        tail(vec![Type::I64]).unwrap_err().kind,
+        VerifyErrorKind::ReturnMismatch {
+            expected: vec![Type::I64],
+            got: vec![Type::I32],
+        }
+    );
+}
+
+#[test]
+fn return_call_c_forwards_only_an_aggregate_of_the_same_layout() {
+    let pair_of = |ty| AbiStructLayout {
+        size: 16,
+        align: 8,
+        fields: vec![AbiField { offset: 0, ty }, AbiField { offset: 8, ty }],
+    };
+    let returning = |id| CallCSig {
+        params: vec![],
+        ret: AbiType::Struct(AbiStructId(id)),
+        fixed_args: None,
+    };
+    let verify = |callee_sig: u32, caller_sig: Option<u32>| {
+        let mut m = Module::with_target_layout(TargetLayout::darwin_arm64());
+        m.abi_structs = vec![pair_of(AbiType::I64), pair_of(AbiType::F64)];
+        m.call_c_sigs = vec![returning(0), returning(1)];
+        m.func_c_abi_sigs.extend(caller_sig.map(|sig| (0u32, sig)));
+        m.functions.push(func(
+            vec![Type::Ptr],
+            vec![],
+            vec![],
+            vec![Op::ReturnCallCIndirect {
+                sig_idx: callee_sig,
+                callee: Expr::LocalGet(0),
+                args: vec![],
+            }],
+        ));
+        verify_module(&m).map_err(|e| e.kind)
+    };
+    assert_eq!(verify(0, Some(0)), Ok(()));
+    for (callee, caller) in [(1, Some(0)), (0, None)] {
+        assert_eq!(
+            verify(callee, caller),
+            Err(VerifyErrorKind::ReturnCallAggregateMismatch)
+        );
+    }
 }

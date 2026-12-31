@@ -108,6 +108,9 @@ fn inlinable(f: &Function, m: &Module, max_body: usize) -> Option<InlinableCalle
             Op::Call { .. }
             | Op::CallIndirect { .. }
             | Op::CallCIndirect { .. }
+            | Op::ReturnCall { .. }
+            | Op::ReturnCallC { .. }
+            | Op::ReturnCallCIndirect { .. }
             | Op::Setjmp { .. }
             | Op::Longjmp { .. } => {
                 disallows_inline = true;
@@ -168,20 +171,8 @@ fn retarget(o: &mut Op, map: &dyn Fn(LabelId) -> LabelId) {
 /// Move a statement's locals up by `base`, so the callee's locals become the
 /// caller's newest ones.
 fn shift(o: &mut Op, base: u32) {
-    match o {
-        Op::LocalSet { idx, .. } => *idx += base,
-        Op::Setjmp { dest, .. } => *dest += base,
-        Op::CallC { ret_local, .. } | Op::CallCIndirect { ret_local, .. } => {
-            if let Some(i) = ret_local {
-                *i += base;
-            }
-        }
-        Op::Atomic { dest, .. } => {
-            if let Some(i) = dest {
-                *i += base;
-            }
-        }
-        _ => {}
+    for written in o.written_locals_mut().into_iter().flatten() {
+        *written += base;
     }
     for_each_expr_mut(o, &mut |e| {
         visit_expr_mut(e, &mut |x| match x {
@@ -311,7 +302,7 @@ fn count_uses(m: &Module) -> (Vec<u32>, Vec<bool>) {
     }
     for f in &m.functions {
         for o in &f.body {
-            if let Op::Call { func_idx, .. } = o {
+            if let Op::Call { func_idx, .. } | Op::ReturnCall { func_idx, .. } = o {
                 if (*func_idx as usize) < n {
                     direct_calls[*func_idx as usize] =
                         direct_calls[*func_idx as usize].saturating_add(1);

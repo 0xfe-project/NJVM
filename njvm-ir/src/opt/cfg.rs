@@ -98,6 +98,9 @@ pub(crate) fn ends_transfer(o: &Op) -> bool {
         o,
         Op::Jmp { .. }
             | Op::Return { .. }
+            | Op::ReturnCall { .. }
+            | Op::ReturnCallC { .. }
+            | Op::ReturnCallCIndirect { .. }
             | Op::Unreachable
             | Op::BrTable { .. }
             | Op::GotoIndirect { .. }
