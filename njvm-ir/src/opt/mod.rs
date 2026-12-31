@@ -58,9 +58,12 @@ impl Level {
         self >= Level::O2
     }
 
-    /// Copy small leaf functions into their callers.
-    fn inline(self) -> bool {
-        self >= Level::O2
+    fn inline(self) -> inline::Limits {
+        if self >= Level::O2 {
+            inline::Limits::FASTER_THAN_THE_CALL
+        } else {
+            inline::Limits::NO_LARGER_THAN_THE_CALL
+        }
     }
 
     /// Unroll tiny constant-trip loops and auto-vectorize contiguous loops to V128.
@@ -76,9 +79,7 @@ pub fn optimize_module(m: &mut Module, level: Level) -> bool {
     }
     let mut changed = each_function(m, &|f, externs| prepare(f, level, externs));
     changed |= noreturn::module(m);
-    if level.inline() {
-        changed |= inline::module(m);
-    }
+    changed |= inline::module(m, level.inline());
     let thread_locals = m.extern_tls_globals.clone();
     changed
         | each_function(m, &|f, externs| {
@@ -509,7 +510,7 @@ mod tests {
         ];
         let mut m = Module::new();
         m.functions = vec![callee, caller];
-        inline::module(&mut m);
+        inline::module(&mut m, Level::O2.inline());
         assert!(
             m.functions[1].body.contains(&set(3, i32c(0))),
             "{:#?}",
@@ -593,6 +594,44 @@ mod tests {
         f
     }
 
+    fn calls_after(level: Level, callee_statements: usize) -> usize {
+        let bump = || set(1, Expr::binary(BinaryOp::Xor, read(1), read(0), Type::I32));
+        let mut callee = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        callee.body = (0..callee_statements).map(|_| bump()).collect();
+        callee.body.push(Op::Return {
+            vals: vec![read(1)],
+        });
+        let call = |arg| Expr::Call {
+            func_idx: 0,
+            args: vec![arg],
+        };
+        let mut caller = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        caller.body = (0..4).map(|_| set(1, call(read(0)))).collect();
+        caller.body.push(Op::Return {
+            vals: vec![read(1)],
+        });
+        let mut m = module_of(vec![callee, caller]);
+        inline::module(&mut m, level.inline());
+        let is_call = |o: &&Op| {
+            matches!(
+                o,
+                Op::LocalSet {
+                    val: Expr::Call { .. },
+                    ..
+                }
+            )
+        };
+        m.functions[1].body.iter().filter(is_call).count()
+    }
+
+    #[test]
+    fn what_is_inlined_grows_with_the_level() {
+        assert_eq!(calls_after(Level::O1, 4), 0);
+        assert_eq!(calls_after(Level::O1, 30), 4);
+        assert_eq!(calls_after(Level::O2, 30), 0);
+        assert_eq!(calls_after(Level::O2, 100), 4);
+    }
+
     /// A call to a small leaf function becomes its body.
     #[test]
     fn inlines_a_small_leaf_function() {
@@ -611,7 +650,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, main]);
-        assert!(inline::module(&mut m));
+        assert!(inline::module(&mut m, Level::O2.inline()));
         let body = &m.functions[1].body;
         assert!(
             !body.iter().any(|o| matches!(
@@ -681,7 +720,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![passes_on_to(1), passes_on_to(0), main]);
-        assert!(inline::module(&mut m));
+        assert!(inline::module(&mut m, Level::O2.inline()));
         crate::verify::verify_module(&m).unwrap();
         let main = &m.functions[2];
         assert!(!main.body.iter().any(|o| o.is_return_call()), "{main:#?}");
@@ -707,7 +746,7 @@ mod tests {
             index: 2,
             kind: ExportKind::Function,
         });
-        assert!(inline::module(&mut m));
+        assert!(inline::module(&mut m, Level::O2.inline()));
         crate::verify::verify_module(&m).unwrap();
         let caller = &m.functions[1];
         assert_eq!(calls_to(caller, 0), 0, "{caller:#?}");
@@ -892,7 +931,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, other]);
-        assert!(!inline::module(&mut m));
+        assert!(!inline::module(&mut m, Level::O2.inline()));
         assert_eq!(m.functions[1].body.len(), 2, "{:#?}", m.functions[1].body);
     }
 
@@ -912,7 +951,7 @@ mod tests {
             },
         }];
         let mut m = module_of(vec![callee, main]);
-        assert!(!inline::module(&mut m));
+        assert!(!inline::module(&mut m, Level::O2.inline()));
     }
 
     /// A small callee that only makes an external CallC (cold helper) is still
@@ -944,7 +983,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, main]);
-        assert!(inline::module(&mut m));
+        assert!(inline::module(&mut m, Level::O2.inline()));
         assert!(!m.functions[1].body.iter().any(|o| matches!(
             o,
             Op::LocalSet {
@@ -998,7 +1037,7 @@ mod tests {
             size: 16,
             align: 16,
         });
-        assert!(inline::module(&mut m));
+        assert!(inline::module(&mut m, Level::O2.inline()));
         let Op::LocalSet {
             idx: 0,
             val: Expr::ExternGlobalAddr(merged_gid),

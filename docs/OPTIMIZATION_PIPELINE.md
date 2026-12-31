@@ -13,7 +13,7 @@
 
 ## Frontend-semantic pre-lowering transforms (retained in frontends)
 
-- **NJVM frontend (`njvm-ir/src/opt`, `njvm/src/lib.rs`)**: computed-goto lowering, `setjmp`/`longjmp` libc expansion, and NJVM-IR expression-tree/local-slot cleanup prior to shared SSA lowering.
+- **NJVM frontend (`njvm-ir/src/opt`, `njvm/src/lib.rs`)**: computed-goto lowering, `setjmp`/`longjmp` libc expansion, and NJVM-IR expression-tree/local-slot cleanup prior to shared SSA lowering. Functions no larger than a call are inlined at O1, larger ones at O2+.
 - **WNJR Wasm frontend (`wnjr-core/src/vm/jit/wasm/inline.rs`, `codegen-core/src/middle/{cleanup,counter_forward}.rs`)**: Wasm structured-control-flow semantic inlining (gated by `Pass::Inlining` at O1+ and O0 budget constraints), Wasm stack-cache canonicalization, and bounded-counter store-to-load forwarding.
 
 ## Unimplemented roadmap passes (`PassSchedule::planned` only, not in `supports()`)

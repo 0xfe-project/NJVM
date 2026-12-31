@@ -24,8 +24,23 @@ use crate::module::{ExternGlobal, Function, Module};
 use crate::op::{LabelId, Op};
 use crate::types::{BinaryOp, ConstVal, Type};
 
-const MAX_BODY: usize = 64;
-const MAX_CALLING_BODY: usize = 40;
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    body: usize,
+    calling_body: usize,
+}
+
+impl Limits {
+    pub(crate) const NO_LARGER_THAN_THE_CALL: Limits = Limits {
+        body: 12,
+        calling_body: 8,
+    };
+    pub(crate) const FASTER_THAN_THE_CALL: Limits = Limits {
+        body: 64,
+        calling_body: 40,
+    };
+}
+
 const MAX_SINGLE_CALL_BODY: usize = 280;
 const MAX_PARAMS: usize = 6;
 const ALWAYS_IN_REGISTERS: usize = 4;
@@ -70,9 +85,14 @@ struct InlinableCallee {
 fn inlinable(
     f: &Function,
     m: &Module,
-    max_body: usize,
-    max_calling_body: usize,
+    limits: Limits,
+    called_little: bool,
 ) -> Option<InlinableCallee> {
+    let (max_body, max_calling_body) = if called_little {
+        (MAX_SINGLE_CALL_BODY, MAX_SINGLE_CALL_BODY)
+    } else {
+        (limits.body, limits.calling_body)
+    };
     if f.body.len() > max_body || f.params.len() > MAX_PARAMS || f.results.len() > 1 {
         return None;
     }
@@ -121,8 +141,7 @@ fn inlinable(
             })
         });
     }
-    let calls_too_much =
-        f.body.len() > max_calling_body || (repeats && max_calling_body <= MAX_CALLING_BODY);
+    let calls_too_much = f.body.len() > max_calling_body || (repeats && !called_little);
     if fixed_in_place || (calls && calls_too_much) {
         return None;
     }
@@ -559,7 +578,7 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
     true
 }
 
-pub(crate) fn module(m: &mut Module) -> bool {
+pub(crate) fn module(m: &mut Module, limits: Limits) -> bool {
     let (direct_calls, externally_ref) = count_uses(m);
     let mut passes_aggregates = vec![false; m.functions.len()];
     for &(f, _) in m.func_c_abi_sigs.iter() {
@@ -572,12 +591,7 @@ pub(crate) fn module(m: &mut Module) -> bool {
             return None;
         }
         let called_little = direct_calls[i] <= 2 && !externally_ref[i] && m.functions.len() > 2;
-        let (max_body, max_calling_body) = if called_little {
-            (MAX_SINGLE_CALL_BODY, MAX_SINGLE_CALL_BODY)
-        } else {
-            (MAX_BODY, MAX_CALLING_BODY)
-        };
-        inlinable(&m.functions[i], m, max_body, max_calling_body)
+        inlinable(&m.functions[i], m, limits, called_little)
     };
     let mut candidates: Vec<Option<InlinableCallee>> =
         (0..m.functions.len()).map(|i| candidate(m, i)).collect();
