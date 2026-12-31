@@ -238,7 +238,7 @@ fn visit_call_uses(call: &SsaCallOp, mark: &mut impl FnMut(SsaValue)) {
     }
 }
 
-fn visit_term_uses(term: &SsaTerminator, mark: &mut impl FnMut(SsaValue)) {
+pub(crate) fn visit_term_uses(term: &SsaTerminator, mark: &mut impl FnMut(SsaValue)) {
     match term {
         SsaTerminator::Goto(edge) => visit_edge_uses(edge, mark),
         SsaTerminator::Branch {
@@ -279,7 +279,7 @@ fn visit_term_uses(term: &SsaTerminator, mark: &mut impl FnMut(SsaValue)) {
     }
 }
 
-fn visit_inst_uses(
+pub(crate) fn visit_inst_uses(
     program: &SsaProgram,
     block: &SsaBlock,
     inst: &SsaInst,
@@ -312,7 +312,7 @@ fn visit_inst_uses(
     }
 }
 
-fn visit_term_edges(term: &SsaTerminator, f: &mut impl FnMut(&SsaEdge)) {
+pub(crate) fn visit_term_edges(term: &SsaTerminator, f: &mut impl FnMut(&SsaEdge)) {
     match term {
         SsaTerminator::Goto(edge) => f(edge),
         SsaTerminator::Branch {
@@ -383,7 +383,7 @@ fn const_bits_of_kind(kind: &PrimitiveOpKind) -> Option<u64> {
 /// Pure, deterministic, non-trapping integer/bitwise/compare/conversion/const
 /// primitives that have zero hidden runtime state (no globals, no tables, no
 /// GC heap, no FP NaN/rounding ambiguity, no frame-base binding).
-fn is_strictly_pure_scalar(kind: &PrimitiveOpKind) -> bool {
+pub(crate) fn is_strictly_pure_scalar(kind: &PrimitiveOpKind) -> bool {
     use PrimitiveOpKind as P;
     matches!(
         kind,
@@ -815,55 +815,6 @@ pub(crate) fn fold_compare_inversions(program: &mut SsaProgram) -> bool {
         apply_value_aliases(program, &aliases);
     }
     changed
-}
-
-pub(crate) fn branch_on_tested_value(program: &mut SsaProgram) -> bool {
-    let mut changed = false;
-    for bi in 0..program.blocks.len() {
-        while let Some((tested, inverted)) = tested_against_zero(program, &program.blocks[bi]) {
-            if let SsaTerminator::Branch {
-                cond,
-                then_edge,
-                else_edge,
-            } = &mut program.blocks[bi].terminator
-            {
-                *cond = tested;
-                if inverted {
-                    core::mem::swap(then_edge, else_edge);
-                }
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
-fn tested_against_zero(program: &SsaProgram, block: &SsaBlock) -> Option<(SsaValue, bool)> {
-    use PrimitiveOpKind as P;
-    let SsaTerminator::Branch { cond, .. } = &block.terminator else {
-        return None;
-    };
-    let primitive_defining = |value: SsaValue| {
-        let inst = block.ops.iter().rev().find(|inst| inst.result == value)?;
-        let kind = program
-            .primitive_pool
-            .get(inst.op.as_primitive_idx()? as usize)?;
-        Some((kind, inst.args))
-    };
-    let is_zero = |operand: SsaOperand| match operand.as_value() {
-        Some(value) => matches!(
-            primitive_defining(value),
-            Some((P::I32Const { value: 0 }, _))
-        ),
-        None => const_val_of_operand(&program.const_pool, &[], operand)
-            .is_some_and(|bits| bits as u32 == 0),
-    };
-    let (kind, [lhs, rhs]) = primitive_defining(*cond)?;
-    match kind {
-        P::I32Eqz => Some((lhs.as_value()?, true)),
-        P::I32Eq | P::I32Ne if is_zero(rhs) => Some((lhs.as_value()?, matches!(kind, P::I32Eq))),
-        _ => None,
-    }
 }
 
 pub(crate) fn dce(program: &mut SsaProgram) -> bool {

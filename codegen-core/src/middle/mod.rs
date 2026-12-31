@@ -30,6 +30,7 @@ mod final_signals;
 mod joint_plan;
 mod optimize;
 pub mod ssa_passes;
+mod truth;
 
 pub(crate) fn optimize_ssa_program_for_machine(
     program: &mut ssa_ir::SsaProgram,

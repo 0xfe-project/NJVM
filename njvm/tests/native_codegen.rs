@@ -450,3 +450,167 @@ int main(void) {{
         }
     });
 }
+
+const SHORT_CIRCUITS: [&str; 6] = [
+    "a && b && c",
+    "a || b || c",
+    "(a && b) || c",
+    "(a || b) && c",
+    "!(a && b) && c",
+    "!(a || !b) || !c",
+];
+
+enum Condition {
+    Param(u32),
+    Not(Box<Condition>),
+    And(Box<Condition>, Box<Condition>),
+    Or(Box<Condition>, Box<Condition>),
+}
+
+fn parse_or(text: &mut std::iter::Peekable<std::str::Chars>) -> Condition {
+    let mut left = parse_and(text);
+    while text.next_if_eq(&'|').is_some() {
+        text.next();
+        left = Condition::Or(Box::new(left), Box::new(parse_and(text)));
+    }
+    left
+}
+
+fn parse_and(text: &mut std::iter::Peekable<std::str::Chars>) -> Condition {
+    let mut left = parse_atom(text);
+    while text.next_if_eq(&'&').is_some() {
+        text.next();
+        left = Condition::And(Box::new(left), Box::new(parse_atom(text)));
+    }
+    left
+}
+
+fn parse_atom(text: &mut std::iter::Peekable<std::str::Chars>) -> Condition {
+    match text.next().unwrap() {
+        '!' => Condition::Not(Box::new(parse_atom(text))),
+        '(' => {
+            let inner = parse_or(text);
+            text.next();
+            inner
+        }
+        name => Condition::Param(name as u32 - 'a' as u32),
+    }
+}
+
+struct Evaluator {
+    body: tracked_alloc::Vec<Op>,
+    locals: u32,
+    labels: u32,
+}
+
+impl Evaluator {
+    fn set(&mut self, idx: u32, op: BinaryOp, lhs: Expr, rhs: i64) {
+        let val = Expr::binary(op, lhs, constant(Type::I32, rhs), Type::I32);
+        self.body.push(Op::LocalSet { idx, val });
+    }
+
+    fn evaluate(&mut self, condition: &Condition) -> u32 {
+        let result = self.locals;
+        self.locals += 1;
+        match condition {
+            Condition::Param(param) => {
+                self.set(result, BinaryOp::Gt, Expr::LocalGet(*param), 3);
+            }
+            Condition::Not(inner) => {
+                let inner = self.evaluate(inner);
+                self.set(result, BinaryOp::Eq, Expr::LocalGet(inner), 0);
+            }
+            Condition::And(left, right) | Condition::Or(left, right) => {
+                let decided = match condition {
+                    Condition::And(..) => BinaryOp::Eq,
+                    _ => BinaryOp::Ne,
+                };
+                let target = self.labels;
+                self.labels += 1;
+                let left = self.evaluate(left);
+                self.set(result, BinaryOp::Ne, Expr::LocalGet(left), 0);
+                let zero = constant(Type::I32, 0);
+                self.body.push(Op::JmpIf {
+                    cond: Expr::binary(decided, Expr::LocalGet(result), zero, Type::I32),
+                    target,
+                });
+                let right = self.evaluate(right);
+                self.set(result, BinaryOp::Ne, Expr::LocalGet(right), 0);
+                self.body.push(Op::Label {
+                    id: target,
+                    params: list([]),
+                });
+            }
+        }
+        result
+    }
+}
+
+fn short_circuit(text: &str, is_returned: bool) -> Function {
+    let compact: String = text.split_whitespace().collect();
+    let condition = parse_or(&mut compact.chars().peekable());
+    let mut evaluator = Evaluator {
+        body: list([]),
+        locals: 3,
+        labels: 1,
+    };
+    let result = evaluator.evaluate(&condition);
+    if !is_returned {
+        evaluator.body.push(Op::JmpIf {
+            cond: Expr::LocalGet(result),
+            target: 0,
+        });
+        evaluator.body.push(Op::Return {
+            vals: list([constant(Type::I32, 0)]),
+        });
+        evaluator.body.push(Op::Label {
+            id: 0,
+            params: list([]),
+        });
+        evaluator.set(result, BinaryOp::Add, constant(Type::I32, 1), 0);
+    }
+    evaluator.body.push(Op::Return {
+        vals: list([Expr::LocalGet(result)]),
+    });
+    Function {
+        params: list([Type::I32; 3]),
+        locals: list((3..evaluator.locals).map(|_| Type::I32)),
+        results: list([Type::I32]),
+        body: evaluator.body,
+    }
+}
+
+#[test]
+fn short_circuits_give_what_c_gives() {
+    let mut driver = String::new();
+    let mut checks = String::new();
+    for (i, text) in SHORT_CIRCUITS.iter().enumerate() {
+        writeln!(
+            driver,
+            "int kept{i}(int, int, int); int tested{i}(int, int, int);"
+        )
+        .unwrap();
+        writeln!(
+            checks,
+            "    if (kept{i}(x, y, z) != ({text}) || tested{i}(x, y, z) != ({text})) return {i} + 1;"
+        )
+        .unwrap();
+    }
+    writeln!(
+        driver,
+        "int main(void) {{
+  for (int i = 0; i < 8; i++) {{
+    int x = i & 1 ? 9 : 2, y = i & 2 ? 4 : 3, z = i & 4 ? 100 : -1;
+    int a = x > 3, b = y > 3, c = z > 3;
+{checks}  }}
+  return 0;
+}}"
+    )
+    .unwrap();
+    run_everywhere("circuits", &driver, |module| {
+        for (i, text) in SHORT_CIRCUITS.iter().enumerate() {
+            export(module, &format!("kept{i}"), short_circuit(text, true));
+            export(module, &format!("tested{i}"), short_circuit(text, false));
+        }
+    });
+}

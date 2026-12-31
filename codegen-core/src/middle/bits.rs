@@ -3,14 +3,14 @@ use crate::middle::ssa_ir::core::Type;
 use crate::middle::ssa_ir::ir::{
     DecodedOperand, SsaBlock, SsaInst, SsaOp, SsaOperand, SsaProgram, SsaValue,
 };
-use crate::middle::ssa_passes::{apply_value_aliases, program_has_adapter_ops};
+use crate::middle::ssa_passes::{apply_value_aliases, program_has_adapter_ops, visit_term_edges};
 use crate::sir::primitive_op::PrimitiveOpKind;
 use PrimitiveOpKind as P;
 
 pub(crate) const LONGEST_CHAIN: u32 = 6;
 const LOW_WORD: u64 = 0xffff_ffff;
 
-type Definition = (PrimitiveOpKind, [SsaOperand; 2]);
+pub(crate) type Definition = (PrimitiveOpKind, [SsaOperand; 2]);
 
 enum Simpler {
     Value(SsaValue),
@@ -25,7 +25,8 @@ enum Input {
 
 pub(crate) struct Definitions<'a> {
     of_value: Vec<Option<Definition>>,
-    types: &'a [Type],
+    is_boolean_param: Vec<bool>,
+    pub(crate) types: &'a [Type],
     constants: &'a [u64],
 }
 
@@ -33,7 +34,7 @@ fn low_bits(count: u32) -> u64 {
     u64::MAX >> (64 - count)
 }
 
-fn yields_a_boolean(kind: &PrimitiveOpKind) -> bool {
+pub(crate) fn yields_a_boolean(kind: &PrimitiveOpKind) -> bool {
     matches!(
         kind,
         P::I32Eqz
@@ -73,6 +74,32 @@ fn yields_a_boolean(kind: &PrimitiveOpKind) -> bool {
     )
 }
 
+fn with_operands_swapped(compare: &PrimitiveOpKind) -> Option<PrimitiveOpKind> {
+    Some(match compare {
+        P::I32Eq => P::I32Eq,
+        P::I32Ne => P::I32Ne,
+        P::I32LtS => P::I32GtS,
+        P::I32LtU => P::I32GtU,
+        P::I32GtS => P::I32LtS,
+        P::I32GtU => P::I32LtU,
+        P::I32LeS => P::I32GeS,
+        P::I32LeU => P::I32GeU,
+        P::I32GeS => P::I32LeS,
+        P::I32GeU => P::I32LeU,
+        P::I64Eq => P::I64Eq,
+        P::I64Ne => P::I64Ne,
+        P::I64LtS => P::I64GtS,
+        P::I64LtU => P::I64GtU,
+        P::I64GtS => P::I64LtS,
+        P::I64GtU => P::I64LtU,
+        P::I64LeS => P::I64GeS,
+        P::I64LeU => P::I64GeU,
+        P::I64GeS => P::I64LeS,
+        P::I64GeU => P::I64LeU,
+        _ => return None,
+    })
+}
+
 fn sign_extended_bits(kind: &PrimitiveOpKind) -> Option<u32> {
     match kind {
         P::I32Extend8S | P::I64Extend8S => Some(8),
@@ -96,12 +123,46 @@ impl<'a> Definitions<'a> {
         }
         Definitions {
             of_value,
+            is_boolean_param: Vec::new(),
             types: &program.value_types,
             constants: &program.const_pool,
         }
     }
 
-    fn definition(&self, operand: SsaOperand) -> Option<&Definition> {
+    pub(crate) fn with_boolean_params(program: &'a SsaProgram) -> Self {
+        let mut known = Self::of(program);
+        known.is_boolean_param = vec![false; program.value_types.len()];
+        for param in program.blocks.iter().flat_map(|block| &block.params) {
+            known.is_boolean_param[param.0 as usize] = true;
+        }
+        for param in &program.blocks[program.entry.as_usize()].params {
+            known.is_boolean_param[param.0 as usize] = false;
+        }
+        let mut is_settled = false;
+        while !is_settled {
+            is_settled = true;
+            for block in &program.blocks {
+                visit_term_edges(&block.terminator, &mut |edge| {
+                    for binding in &edge.bindings {
+                        let param = binding.param.0 as usize;
+                        if known.is_boolean_param[param]
+                            && !known.is_zero_or_one(SsaOperand::value(binding.value))
+                        {
+                            known.is_boolean_param[param] = false;
+                            is_settled = false;
+                        }
+                    }
+                });
+            }
+        }
+        known
+    }
+
+    pub(crate) fn is_zero_or_one(&self, operand: SsaOperand) -> bool {
+        self.possible_ones(operand, LONGEST_CHAIN) <= 1
+    }
+
+    pub(crate) fn definition(&self, operand: SsaOperand) -> Option<&Definition> {
         self.of_value.get(operand.as_value()?.0 as usize)?.as_ref()
     }
 
@@ -126,7 +187,7 @@ impl<'a> Definitions<'a> {
         }
     }
 
-    fn width(&self, operand: SsaOperand) -> u32 {
+    pub(crate) fn width(&self, operand: SsaOperand) -> u32 {
         let ty = operand
             .as_value()
             .and_then(|v| self.types.get(v.0 as usize).copied());
@@ -140,6 +201,12 @@ impl<'a> Definitions<'a> {
         let all = low_bits(self.width(operand));
         if let Some(value) = self.constant(operand) {
             return value;
+        }
+        let is_boolean_param = operand
+            .as_value()
+            .and_then(|value| self.is_boolean_param.get(value.0 as usize));
+        if is_boolean_param == Some(&true) {
+            return 1;
         }
         let Some((kind, args)) = self.definition(operand).filter(|_| chain > 0) else {
             return all;
@@ -271,6 +338,22 @@ impl<'a> Definitions<'a> {
                     )
                 })
             }
+            P::I32Ne if self.constant(args[1]) == Some(0) && self.is_zero_or_one(args[0]) => {
+                whole(args[0])
+            }
+            P::I32Eq if self.constant(args[1]) == Some(1) && self.is_zero_or_one(args[0]) => {
+                whole(args[0])
+            }
+            _ if yields_a_boolean(kind) => {
+                let swapped = with_operands_swapped(kind)?;
+                let constant = self.constant(args[0])?;
+                self.constant(args[1]).is_none().then(|| {
+                    Simpler::Primitive(
+                        swapped,
+                        [Input::Operand(args[1]), Input::Constant(constant)],
+                    )
+                })
+            }
             _ => {
                 let bits = sign_extended_bits(kind)?;
                 if self.signed_bits(args[0], LONGEST_CHAIN) <= bits {
@@ -295,7 +378,7 @@ pub(crate) fn drop_unneeded_masks(program: &mut SsaProgram) -> bool {
         return false;
     }
     let mut found: Vec<(usize, usize, Simpler)> = Vec::new();
-    let definitions = Definitions::of(program);
+    let definitions = Definitions::with_boolean_params(program);
     for (b, block) in program.blocks.iter().enumerate() {
         for (i, inst) in block.ops.iter().enumerate() {
             let kind = inst

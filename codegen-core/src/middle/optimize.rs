@@ -77,10 +77,10 @@ fn optimize_program_inner(
         let mut changed = false;
         if schedule.supports(crate::Pass::CopyPropagation) {
             changed |= super::ssa_passes::copy_propagation(program);
-            changed |= super::ssa_passes::fold_compare_inversions(program);
             changed |= super::bits::drop_unneeded_masks(program);
+            changed |= super::truth::branch_where_the_truth_is_known(program);
+            changed |= super::ssa_passes::fold_compare_inversions(program);
             changed |= super::divide::divide_by_constants(program);
-            changed |= super::ssa_passes::branch_on_tested_value(program);
         }
         if schedule.supports(crate::Pass::LocalCse) {
             changed |= local_cse(program);
@@ -237,6 +237,25 @@ fn find_repeats(
             }
         }
     });
+}
+
+pub(super) fn rewrite_uses_in_block(
+    program: &mut SsaProgram,
+    block: usize,
+    aliases: &[Option<SsaValue>],
+) {
+    let block = &mut program.blocks[block];
+    for inst in &mut block.ops {
+        rewrite_operand(&mut inst.args[0], aliases);
+        rewrite_operand(&mut inst.args[1], aliases);
+        if inst.op == SsaOp::CALL {
+            rewrite_call(&mut program.call_ops[inst.meta as usize], aliases);
+        }
+    }
+    for operand in &mut block.extra_args {
+        rewrite_operand(operand, aliases);
+    }
+    rewrite_terminator(&mut block.terminator, aliases);
 }
 
 fn rewrite_operand(operand: &mut SsaOperand, aliases: &[Option<SsaValue>]) {
@@ -2011,7 +2030,7 @@ mod tests {
                 },
             },
         });
-        local_cse(&mut p, 0);
+        local_cse(&mut p);
         let b = &p.blocks[0];
         assert_eq!(b.ops[0].args[0].as_value(), Some(SsaValue(0)));
         assert_eq!(b.ops[2].args[0].as_value(), Some(SsaValue(0)));
@@ -2078,7 +2097,7 @@ mod tests {
                 },
             },
         });
-        assert!(local_cse(&mut p, 0));
+        assert!(local_cse(&mut p));
         assert_eq!(p.blocks[0].ops.len(), 3);
         assert_eq!(p.blocks[0].ops[2].args[0].as_value(), Some(SsaValue(1)));
         assert_eq!(p.blocks[0].ops[2].args[1].as_value(), Some(SsaValue(1)));
