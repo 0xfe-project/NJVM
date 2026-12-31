@@ -5,8 +5,8 @@
 
 use njvm_ir::{
     AbiType, AtomicOp, BinaryOp, Endian, ExportKind, GpuBarrierKind, GpuBuiltin, GpuScope, MemType,
-    SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TargetKind,
-    Type, UnaryOp,
+    OverflowOp, SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp,
+    TargetKind, Type, UnaryOp,
 };
 
 /// File magic: ASCII `"NJIR"` in little-endian (`0x52494E4A`).
@@ -155,6 +155,10 @@ pub const OP_ATOMIC: u16 = 0x0121;
 // 0x0122 reserved (removed non-portable Op::Syscall)
 pub const OP_CONST: u16 = 0x0123;
 pub const OP_DROP: u16 = 0x0124;
+pub const OP_RETURN_CALL: u16 = 0x0125;
+pub const OP_RETURN_CALL_C: u16 = 0x0126;
+pub const OP_RETURN_CALL_C_INDIRECT: u16 = 0x0127;
+pub const OP_OVERFLOW_ARITH: u16 = 0x0128;
 pub const OP_GPU_BARRIER: u16 = 0x0130;
 
 // ---- Enum encoding / decoding ----
@@ -351,6 +355,23 @@ pub const fn decode_unary_op(v: u32) -> Option<UnaryOp> {
         8 => Some(UnaryOp::Clz),
         9 => Some(UnaryOp::Ctz),
         10 => Some(UnaryOp::Popcnt),
+        _ => None,
+    }
+}
+
+pub const fn encode_overflow_op(op: OverflowOp) -> u32 {
+    match op {
+        OverflowOp::Add => 0,
+        OverflowOp::Sub => 1,
+        OverflowOp::Mul => 2,
+    }
+}
+
+pub const fn decode_overflow_op(v: u32) -> Option<OverflowOp> {
+    match v {
+        0 => Some(OverflowOp::Add),
+        1 => Some(OverflowOp::Sub),
+        2 => Some(OverflowOp::Mul),
         _ => None,
     }
 }

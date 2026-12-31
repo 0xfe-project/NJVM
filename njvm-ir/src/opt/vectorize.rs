@@ -106,21 +106,7 @@ fn op_reads_local(op: &Op, target: u32) -> bool {
 }
 
 fn op_writes_any(op: &Op, out: &mut Vec<u32>) {
-    match op {
-        Op::LocalSet { idx, .. } => out.push(*idx),
-        Op::Setjmp { dest, .. } => out.push(*dest),
-        Op::CallC { ret_local, .. } | Op::CallCIndirect { ret_local, .. } => {
-            if let Some(i) = ret_local {
-                out.push(*i);
-            }
-        }
-        Op::Atomic { dest, .. } => {
-            if let Some(i) = dest {
-                out.push(*i);
-            }
-        }
-        _ => {}
-    }
+    out.extend(op.written_locals().into_iter().flatten());
     let mut clone = op.clone();
     for_each_expr_mut(&mut clone, &mut |e| {
         visit_expr(e, &mut |x| {
@@ -155,19 +141,18 @@ fn op_is_straight_line_unrollable(op: &Op) -> bool {
     }
 }
 
-/// Counts how many jump instructions in `ops` target `lbl`.
-fn count_jumps_to(ops: &[Op], lbl: LabelId) -> usize {
-    let mut count = 0;
+fn sorted_jump_targets(ops: &[Op]) -> Vec<LabelId> {
+    let mut targets = Vec::new();
     for o in ops {
-        let mut targets = Vec::new();
         cfg::push_targets(o, &mut targets);
-        for t in targets {
-            if t == lbl {
-                count += 1;
-            }
-        }
     }
-    count
+    targets.sort_unstable();
+    targets
+}
+
+fn is_jumped_to_once(targets: &[LabelId], lbl: LabelId) -> bool {
+    let first = targets.partition_point(|t| *t < lbl);
+    targets.get(first) == Some(&lbl) && targets.get(first + 1) != Some(&lbl)
 }
 
 #[derive(Clone, Debug)]
@@ -430,6 +415,7 @@ pub(crate) fn unroll_small_loops(f: &mut Function) -> bool {
     const MAX_EXPANDED_OPS: usize = 64;
 
     let mut changed = false;
+    let mut jump_targets = sorted_jump_targets(&f.body);
     let mut i = 0;
     while i + 3 < f.body.len() {
         let Op::Label {
@@ -447,7 +433,7 @@ pub(crate) fn unroll_small_loops(f: &mut Function) -> bool {
         let head_lbl = *head_lbl;
 
         // Require the loop head to be targeted ONLY by its own back-edge (entered by fallthrough).
-        if count_jumps_to(&f.body, head_lbl) != 1 {
+        if !is_jumped_to_once(&jump_targets, head_lbl) {
             i += 1;
             continue;
         }
@@ -472,7 +458,10 @@ pub(crate) fn unroll_small_loops(f: &mut Function) -> bool {
                 | Op::Jmp { .. }
                 | Op::JmpIf { .. }
                 | Op::BrTable { .. }
-                | Op::Return { .. } => break,
+                | Op::Return { .. }
+                | Op::ReturnCall { .. }
+                | Op::ReturnCallC { .. }
+                | Op::ReturnCallCIndirect { .. } => break,
                 _ => {}
             }
         }
@@ -520,7 +509,10 @@ pub(crate) fn unroll_small_loops(f: &mut Function) -> bool {
                 | Op::Jmp { .. }
                 | Op::JmpIf { .. }
                 | Op::BrTable { .. }
-                | Op::Return { .. } => break,
+                | Op::Return { .. }
+                | Op::ReturnCall { .. }
+                | Op::ReturnCallC { .. }
+                | Op::ReturnCallCIndirect { .. } => break,
                 o => {
                     let mut w = Vec::new();
                     op_writes_any(o, &mut w);
@@ -583,6 +575,7 @@ pub(crate) fn unroll_small_loops(f: &mut Function) -> bool {
 
         let expanded_len = expanded.len();
         f.body.splice(i..=latch, expanded);
+        jump_targets = sorted_jump_targets(&f.body);
         changed = true;
         i += expanded_len;
     }
@@ -960,6 +953,7 @@ pub(crate) fn vectorize_loops(f: &mut Function) -> bool {
 
     let mut changed = false;
     let mut next_lbl = highest_label(&f.body) + 1;
+    let mut jump_targets = sorted_jump_targets(&f.body);
     let mut i = 0;
 
     while i + 3 < f.body.len() {
@@ -978,7 +972,7 @@ pub(crate) fn vectorize_loops(f: &mut Function) -> bool {
         let head_lbl = *head_lbl;
 
         // Require single back-edge to `head_lbl` (entered via fallthrough from preheader).
-        if count_jumps_to(&f.body, head_lbl) != 1 {
+        if !is_jumped_to_once(&jump_targets, head_lbl) {
             i += 1;
             continue;
         }
@@ -1000,7 +994,10 @@ pub(crate) fn vectorize_loops(f: &mut Function) -> bool {
                 | Op::Jmp { .. }
                 | Op::JmpIf { .. }
                 | Op::BrTable { .. }
-                | Op::Return { .. } => break,
+                | Op::Return { .. }
+                | Op::ReturnCall { .. }
+                | Op::ReturnCallC { .. }
+                | Op::ReturnCallCIndirect { .. } => break,
                 _ => {}
             }
         }
@@ -1436,6 +1433,7 @@ pub(crate) fn vectorize_loops(f: &mut Function) -> bool {
 
         let inserted = pre.len();
         f.body.splice(i..i, pre);
+        jump_targets = sorted_jump_targets(&f.body);
         changed = true;
         // Skip past the inserted vector prologue AND the original scalar loop so we don't re-vectorize it!
         i = i + inserted + (latch - i) + 1;

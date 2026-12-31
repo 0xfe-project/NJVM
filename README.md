@@ -32,7 +32,7 @@ Same-workload comparison across **NJVM** (via [WCC](https://github.com/0xfe-proj
 - **Compile + link time**: **3.5x–6.3x faster** than Clang `-O1` and **2.2x–7.5x faster** than Go (with warm libc / Go stdlib caches and uncached user source).
 - **Binary size**: **12–46 KB** dynamically linked ELF binaries (**18% smaller** than Clang on small kernels, **54x–190x smaller** than Go).
 
-> Note: NJVM's `-O1` uses `Fastalloc` without LICM; NJVM's `-O2` enables `Ion` + LICM + addressing-mode folding while keeping compile time nearly identical (~30 ms). Full `-O1` and `-O2` numbers for both NJVM and Clang are included in the table below.
+> Note: NJVM's `-O1` allocates registers with `Ion` and does no LICM (its numbers below were measured when it still used `Fastalloc`); NJVM's `-O2` adds LICM + addressing-mode folding while keeping compile time nearly identical (~30 ms). Full `-O1` and `-O2` numbers for both NJVM and Clang are included in the table below.
 
 <p align="center">
   <picture>

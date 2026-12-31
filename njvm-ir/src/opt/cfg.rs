@@ -8,12 +8,12 @@
 //! its own control flow, and this pass never rewrites nested bodies.
 
 use crate::collections::{vec, Vec};
+use crate::expr::Expr;
 use crate::op::{LabelId, Op};
+use crate::types::ConstVal;
 
-/// One block of a flat body, as a range of the original statement list.
 pub(crate) struct Block {
     pub(crate) label: Option<LabelId>,
-    /// Index of the label statement that opens the block.
     pub(crate) label_op: Option<usize>,
     pub(crate) start: usize,
     pub(crate) end: usize,
@@ -32,6 +32,38 @@ pub(crate) fn is_flat(ops: &[Op]) -> bool {
                 | Op::Await { .. }
         )
     })
+}
+
+/// Blocks as `split` finds them, also ended after every conditional branch, so
+/// that a block's statements all run or none do.
+pub(crate) fn split_basic(ops: &[Op]) -> Vec<Block> {
+    let mut out = Vec::new();
+    for block in split(ops) {
+        let Block {
+            mut label,
+            mut label_op,
+            mut start,
+            end,
+        } = block;
+        for i in start..end {
+            if matches!(ops[i], Op::JmpIf { .. }) && i + 1 < end {
+                out.push(Block {
+                    label: label.take(),
+                    label_op: label_op.take(),
+                    start,
+                    end: i + 1,
+                });
+                start = i + 1;
+            }
+        }
+        out.push(Block {
+            label,
+            label_op,
+            start,
+            end,
+        });
+    }
+    out
 }
 
 pub(crate) fn split(ops: &[Op]) -> Vec<Block> {
@@ -98,17 +130,26 @@ pub(crate) fn ends_transfer(o: &Op) -> bool {
         o,
         Op::Jmp { .. }
             | Op::Return { .. }
+            | Op::ReturnCall { .. }
+            | Op::ReturnCallC { .. }
+            | Op::ReturnCallCIndirect { .. }
             | Op::Unreachable
             | Op::BrTable { .. }
             | Op::GotoIndirect { .. }
     )
 }
 
-/// The blocks each block can go to, by index of `split`'s output.
 pub(crate) fn successors(ops: &[Op], blocks: &[Block]) -> Vec<Vec<usize>> {
     let mut successors: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+    let mut labelled: Vec<(LabelId, usize)> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| Some((b.label?, i)))
+        .collect();
+    labelled.sort_unstable();
+    let mut out = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
-        let mut out = Vec::new();
+        out.clear();
         for o in ops[b.start..b.end].iter() {
             push_targets(o, &mut out);
         }
@@ -117,12 +158,46 @@ pub(crate) fn successors(ops: &[Op], blocks: &[Block]) -> Vec<Vec<usize>> {
             successors[i].push(i + 1);
         }
         for t in out.iter() {
-            if let Some(pos) = blocks.iter().position(|other| other.label == Some(*t)) {
-                successors[i].push(pos);
+            if let Ok(at) = labelled.binary_search_by_key(t, |(label, _)| *label) {
+                successors[i].push(labelled[at].1);
             }
         }
     }
     successors
+}
+
+fn decide_constant_branches(ops: &mut [Op]) -> bool {
+    let mut changed = false;
+    for o in ops {
+        if let Op::JmpIf {
+            cond:
+                Expr::Const {
+                    val: ConstVal::I32(taken),
+                    ..
+                },
+            target,
+        } = o
+        {
+            *o = if *taken == 0 {
+                Op::Nop
+            } else {
+                Op::Jmp { target: *target }
+            };
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn drop_statements_after_transfers(ops: &mut Vec<Op>) -> bool {
+    let before = ops.len();
+    let mut reachable = true;
+    ops.retain(|o| {
+        let keep = (reachable || matches!(o, Op::Label { .. })) && !matches!(o, Op::Nop);
+        reachable = (reachable || keep) && !ends_transfer(o);
+        keep
+    });
+    ops.len() != before
 }
 
 /// Thread jumps through jump-only blocks, drop unreachable blocks, and remove a
@@ -131,7 +206,8 @@ pub(crate) fn simplify(ops: &mut Vec<Op>) -> bool {
     if !is_flat(ops) || ops.is_empty() {
         return false;
     }
-    let mut changed = false;
+    let mut changed = decide_constant_branches(ops);
+    changed |= drop_statements_after_transfers(ops);
 
     // A block that is only a jump redirects to where that jump goes.
     let snapshot = split(ops);
@@ -158,8 +234,9 @@ pub(crate) fn simplify(ops: &mut Vec<Op>) -> bool {
             }
             cur
         };
+        let mut probe = Vec::new();
         for o in ops.iter_mut() {
-            let mut probe = Vec::new();
+            probe.clear();
             push_targets(o, &mut probe);
             if probe.iter().any(|t| step(*t).is_some()) {
                 retarget(o, &resolve);
@@ -168,7 +245,6 @@ pub(crate) fn simplify(ops: &mut Vec<Op>) -> bool {
         }
     }
 
-    // Which blocks can be entered at all.
     let snapshot = split(ops);
     let successors = successors(ops, &snapshot);
     let mut reachable = vec![false; snapshot.len()];

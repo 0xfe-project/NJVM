@@ -368,10 +368,7 @@ impl<'a> ArchBackend<'a> for Riscv64Backend<'a> {
         let temp = self.fp_scratch.reg(_scratch_id);
         let dst_fp = self.map_fp_reg(_dst.reg)?;
         let width = _dst.ty.float_width().expect("FP param width");
-        self.core.text.emit_u32(match width {
-            MachineFloatWidth::F32 => enc::fmv_s(temp, dst_fp),
-            MachineFloatWidth::F64 => enc::fmv_d(temp, dst_fp),
-        });
+        self.core.text.emit_u32(enc::fmv_d(temp, dst_fp));
         let src_fp = self.map_fp_reg(_src)?;
         self.core.text.emit_u32(match width {
             MachineFloatWidth::F32 => enc::fmv_s(dst_fp, src_fp),
@@ -811,6 +808,9 @@ impl<'a> Riscv64Backend<'a> {
             (MachineCompareKind::Ge, MachineSign::Unsigned) => (enc::Cond::Geu, false),
             (MachineCompareKind::Gt, MachineSign::Unsigned) => (enc::Cond::Ltu, true),
             (MachineCompareKind::Le, MachineSign::Unsigned) => (enc::Cond::Geu, true),
+            (MachineCompareKind::Overflows(_), _) => {
+                unreachable!("riscv64 has no native lowering to produce overflow checks")
+            }
         }
     }
 
@@ -1922,6 +1922,11 @@ impl<'a> Riscv64Backend<'a> {
             crate::machine::machine_ir::MachineIndexExtend::ZeroExtend32 => {
                 self.zext_w(*addr, index)
             }
+            crate::machine::machine_ir::MachineIndexExtend::ShiftLeft(by) => {
+                self.core
+                    .text
+                    .emit_u32(enc::slli(*addr, index, u32::from(by)));
+            }
         }
         self.core.text.emit_u32(enc::add(*addr, base, *addr));
         if self.core.is_fp_reg(dst) {
@@ -1972,6 +1977,11 @@ impl<'a> Riscv64Backend<'a> {
             crate::machine::machine_ir::MachineIndexExtend::None => self.emit_mv(*addr, index),
             crate::machine::machine_ir::MachineIndexExtend::ZeroExtend32 => {
                 self.zext_w(*addr, index)
+            }
+            crate::machine::machine_ir::MachineIndexExtend::ShiftLeft(by) => {
+                self.core
+                    .text
+                    .emit_u32(enc::slli(*addr, index, u32::from(by)));
             }
         }
         self.core.text.emit_u32(enc::add(*addr, base, *addr));
@@ -2850,6 +2860,7 @@ impl<'a> Riscv64Backend<'a> {
             (MachineFloatWidth::F64, MachineCompareKind::Ge) => {
                 self.core.text.emit_u32(enc::fle_d(dst, *rhs_fp, *lhs_fp));
             }
+            (_, MachineCompareKind::Overflows(_)) => return Err(Self::unsupported_error()),
         }
         Ok(())
     }

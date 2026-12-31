@@ -110,7 +110,10 @@ fn merge_internalizes_cross_module_call_and_passes_verifier() {
 
     let merged = read_module(&out.bytes).expect("merged module must pass N3 verifier");
     assert_eq!(merged.functions.len(), 2);
-    assert!(merged.extern_funcs.is_empty(), "helper should be internalized");
+    assert!(
+        merged.extern_funcs.is_empty(),
+        "helper should be internalized"
+    );
     assert!(merged.exports.iter().any(|e| e.name == "main"));
     assert!(merged.exports.iter().any(|e| e.name == "helper"));
     assert!(!merged.exports.iter().any(|e| e.name == "dead_fn"));
@@ -228,15 +231,27 @@ fn merge_strong_overrides_weak_and_disambiguates_local_data() {
     assert!(merged.weak_exports.is_empty());
 
     // Unreferenced local data symbols are stripped under GC; MY_VTABLE is kept and rebased
-    let names: Vec<&str> = merged.data_symbols.iter().map(|s| s.name.as_str()).collect();
+    let names: Vec<&str> = merged
+        .data_symbols
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     assert!(!names.contains(&"__njvm_m0___const_0"));
     assert!(!names.contains(&"__njvm_m1___const_0"));
-    let vt = merged.data_symbols.iter().find(|s| s.name == "MY_VTABLE").unwrap();
+    let vt = merged
+        .data_symbols
+        .iter()
+        .find(|s| s.name == "MY_VTABLE")
+        .unwrap();
 
     // Without GC, both local data symbols are preserved and disambiguated
     let out_nogc = merge_nir_bytes(&[&ba, &bb], &MergeOptions::default()).expect("merge no-gc");
     let merged_nogc = read_module(&out_nogc.bytes).expect("verify no-gc");
-    let nogc_names: Vec<&str> = merged_nogc.data_symbols.iter().map(|s| s.name.as_str()).collect();
+    let nogc_names: Vec<&str> = merged_nogc
+        .data_symbols
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     assert!(nogc_names.contains(&"__njvm_m0___const_0"));
     assert!(nogc_names.contains(&"__njvm_m1___const_0"));
     assert_eq!(vt.offset, 16 + 8);
@@ -363,4 +378,76 @@ fn bench_merge_150_modules_3000_functions() {
         out.stats.output_bytes as f64 / 1024.0,
         elapsed_ms
     );
+}
+
+#[test]
+fn merge_turns_extern_tail_calls_into_local_ones() {
+    let layout = TargetLayout::darwin_arm64();
+    let sig = CallCSig {
+        params: vec![AbiType::I64],
+        ret: AbiType::I64,
+        fixed_args: None,
+    };
+    let unary = |body| Function {
+        params: vec![Type::I64],
+        results: vec![Type::I64],
+        locals: vec![],
+        body,
+    };
+    let export = |name: &str| Export {
+        name: name.into(),
+        kind: ExportKind::Function,
+        index: 0,
+    };
+
+    let mut caller = Module::with_target_layout(layout);
+    caller.call_c_sigs.push(sig.clone());
+    for name in ["callee", "elsewhere"] {
+        caller.extern_funcs.push(ExternFunc {
+            name: name.into(),
+            sig: 0,
+        });
+    }
+    for func_idx in [0, 1] {
+        caller.functions.push(unary(vec![Op::ReturnCallC {
+            func_idx,
+            args: vec![Expr::LocalGet(0)],
+        }]));
+    }
+    caller.exports.push(export("main"));
+
+    let mut callee = Module::with_target_layout(layout);
+    callee.functions.push(unary(vec![Op::Return {
+        vals: vec![Expr::LocalGet(0)],
+    }]));
+    callee.exports.push(export("callee"));
+
+    let out = merge_nir_bytes(
+        &[&write_module(&caller), &write_module(&callee)],
+        &MergeOptions::default(),
+    )
+    .expect("merge");
+    let merged = read_module(&out.bytes).expect("merged module verifies");
+    let callee_idx = merged
+        .exports
+        .iter()
+        .find(|e| e.name == "callee")
+        .unwrap()
+        .index;
+    let tails: Vec<&Op> = merged
+        .functions
+        .iter()
+        .flat_map(|f| &f.body)
+        .filter(|op| op.is_return_call())
+        .collect();
+    assert!(tails.iter().any(|op| matches!(
+        op,
+        Op::ReturnCallCIndirect { callee: Expr::FuncAddr(idx), args, .. }
+            if *idx == callee_idx && args.len() == 1
+    )));
+    assert!(tails.iter().any(|op| matches!(
+        op,
+        Op::ReturnCallC { func_idx, .. }
+            if merged.extern_funcs[*func_idx as usize].name == "elsewhere"
+    )));
 }

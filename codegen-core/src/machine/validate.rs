@@ -22,6 +22,25 @@ use super::peephole::helpers;
 
 type ValidateResult = Result<(), WasmError>;
 
+#[cfg(any(debug_assertions, test))]
+fn validate_tail_call_position(block: &MachineBlock) -> ValidateResult {
+    let is_tail = |inst: &MachineInst| {
+        matches!(
+            inst.kind,
+            MachineInstKind::NativeCallC { is_tail: true, .. }
+        )
+    };
+    let tail_calls = block.ops.iter().filter(|inst| is_tail(inst)).count();
+    let leaves = matches!(block.terminator, MachineTerminator::Trap { .. });
+    match tail_calls {
+        0 => Ok(()),
+        1 if leaves && block.ends_in_tail_call() => Ok(()),
+        _ => Err(WasmError::internal(
+            "a tail call must be the last instruction of a block that ends there",
+        )),
+    }
+}
+
 impl MachineProgram {
     pub fn validate_32bit_gp_target(
         &self,
@@ -92,6 +111,7 @@ impl MachineProgram {
                 self.validate_inst(inst, config)?;
             }
             self.validate_term(&block.terminator, index, config)?;
+            validate_tail_call_position(block)?;
         }
 
         Ok(())
@@ -841,6 +861,7 @@ impl MachineProgram {
             MachineInstKind::DataDrop { .. } | MachineInstKind::ElemDrop { .. } => {}
             MachineInstKind::NativeFrameAddr { dst, .. }
             | MachineInstKind::NativeExternGlobalAddr { dst, .. }
+            | MachineInstKind::NativeThreadLocalLookup { dst, .. }
             | MachineInstKind::NativeLocalFuncAddr { dst, .. } => {
                 self.validate_reg(*dst, config)?;
                 self.validate_reg_storage_type(*dst, MachineStorageType::GpWord, config)?;

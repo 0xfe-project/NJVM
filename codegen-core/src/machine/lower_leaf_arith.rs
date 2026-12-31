@@ -410,6 +410,11 @@ pub(super) fn machine_int_compare(
         P::I64LeU => (W::I64, K::Le, S::Unsigned),
         P::I64GeS => (W::I64, K::Ge, S::Signed),
         P::I64GeU => (W::I64, K::Ge, S::Unsigned),
+        P::IntOverflows { op, wide, signed } => (
+            if *wide { W::I64 } else { W::I32 },
+            K::Overflows(*op),
+            if *signed { S::Signed } else { S::Unsigned },
+        ),
         _ => return None,
     })
 }

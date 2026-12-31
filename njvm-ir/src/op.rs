@@ -3,7 +3,7 @@
 use crate::collections::Vec;
 
 use super::expr::Expr;
-use super::types::{AtomicOp, ConstVal, GpuBarrierKind, GpuScope, MemType, Type};
+use super::types::{AtomicOp, ConstVal, GpuBarrierKind, GpuScope, MemType, OverflowOp, Type};
 
 pub type LabelId = u32;
 
@@ -98,6 +98,27 @@ pub enum Op {
         sret_dst: Option<Expr>,
         ret_local: Option<u32>,
     },
+    ReturnCall {
+        func_idx: u32,
+        args: Vec<Expr>,
+    },
+    ReturnCallC {
+        func_idx: u32,
+        args: Vec<Expr>,
+    },
+    ReturnCallCIndirect {
+        sig_idx: u32,
+        callee: Expr,
+        args: Vec<Expr>,
+    },
+    OverflowArith {
+        op: OverflowOp,
+        ty: Type,
+        lhs: Expr,
+        rhs: Expr,
+        value: u32,
+        overflowed: u32,
+    },
     TryTable {
         body: Vec<Op>,
         catches: Vec<Catch>,
@@ -174,4 +195,45 @@ pub enum Op {
         scope: GpuScope,
     },
     Nop,
+}
+
+impl Op {
+    pub fn written_locals(&self) -> [Option<u32>; 2] {
+        match self {
+            Op::LocalSet { idx, .. } => [Some(*idx), None],
+            Op::Setjmp { dest, .. } => [Some(*dest), None],
+            Op::CallC { ret_local, .. } | Op::CallCIndirect { ret_local, .. } => [*ret_local, None],
+            Op::Atomic { dest, .. } => [*dest, None],
+            Op::OverflowArith {
+                value, overflowed, ..
+            } => [Some(*value), Some(*overflowed)],
+            _ => [None, None],
+        }
+    }
+
+    pub fn written_locals_mut(&mut self) -> [Option<&mut u32>; 2] {
+        match self {
+            Op::LocalSet { idx, .. } => [Some(idx), None],
+            Op::Setjmp { dest, .. } => [Some(dest), None],
+            Op::CallC { ret_local, .. } | Op::CallCIndirect { ret_local, .. } => {
+                [ret_local.as_mut(), None]
+            }
+            Op::Atomic { dest, .. } => [dest.as_mut(), None],
+            Op::OverflowArith {
+                value, overflowed, ..
+            } => [Some(value), Some(overflowed)],
+            _ => [None, None],
+        }
+    }
+
+    pub fn is_return_call(&self) -> bool {
+        matches!(
+            self,
+            Op::ReturnCall { .. } | Op::ReturnCallC { .. } | Op::ReturnCallCIndirect { .. }
+        )
+    }
+
+    pub fn leaves_function(&self) -> bool {
+        self.is_return_call() || matches!(self, Op::Return { .. })
+    }
 }

@@ -18,6 +18,7 @@ pub mod expr;
 pub mod module;
 pub mod op;
 pub mod opt;
+pub mod overflow;
 pub mod setjmp;
 pub mod types;
 pub mod verify;
@@ -34,7 +35,7 @@ pub use module::{
 pub use op::{Catch, LabelId, Op};
 pub use types::{
     AbiStructId, AbiType, AtomicOp, BinaryOp, ConstVal, Endian, GpuBarrierKind, GpuBuiltin,
-    GpuScope, MemType, SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp,
-    SimdUnaryOp, TargetKind, TargetLayout, Type, UnaryOp,
+    GpuScope, MemType, OverflowOp, SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp,
+    SimdTernaryOp, SimdUnaryOp, TargetKind, TargetLayout, Type, UnaryOp,
 };
 pub use verify::{verify_module, OpName, OpPath, VerifyError, VerifyErrorKind};

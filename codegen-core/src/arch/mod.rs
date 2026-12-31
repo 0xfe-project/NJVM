@@ -417,7 +417,8 @@ pub fn compile_native_machine_module_to_object_with_options(
     let mut relocations: collections::Vec<Relocation> = collections::Vec::new();
 
     // 1. Compile every MachineFunction through the shared arch backend in native C-ABI mode.
-    let compile_one = |idx: usize, func: &crate::machine::machine_ir::MachineFunction|
+    let compile_one = |idx: usize,
+                       func: &crate::machine::machine_ir::MachineFunction|
      -> Result<(usize, FunctionArtifact), CodegenError> {
         let meta = lowered
             .functions
@@ -463,8 +464,9 @@ pub fn compile_native_machine_module_to_object_with_options(
             .min(n);
         if threads > 1 && n >= 16 {
             let chunk = n.div_ceil(threads);
-            let mut chunk_results: collections::Vec<Result<collections::Vec<(usize, FunctionArtifact)>, CodegenError>> =
-                collections::Vec::new();
+            let mut chunk_results: collections::Vec<
+                Result<collections::Vec<(usize, FunctionArtifact)>, CodegenError>,
+            > = collections::Vec::new();
             std::thread::scope(|s| {
                 let mut handles = collections::Vec::new();
                 for (ci, f_chunk) in lowered.module.functions.chunks(chunk).enumerate() {

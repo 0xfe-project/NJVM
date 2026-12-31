@@ -5,12 +5,13 @@
 //! range, and no float result a hardware unit would not produce. Anything that
 //! is not exactly representable is left alone.
 
+use alloc::boxed::Box;
+
 use crate::collections::Vec;
 use crate::expr::Expr;
 use crate::op::Op;
 use crate::types::{BinaryOp, ConstVal, Type, UnaryOp};
 
-/// Width in bits of an integer or pointer type.
 pub(crate) fn int_bits(ty: Type) -> Option<u32> {
     match ty {
         Type::I8 | Type::U8 => Some(8),
@@ -93,23 +94,13 @@ fn float_const(ty: Type, v: f64) -> Option<ConstVal> {
     }
 }
 
-/// Lowest and highest value an integer type can hold, as f64.
-fn int_range(ty: Type) -> (f64, f64) {
+fn in_int_range(truncated: f64, ty: Type) -> bool {
     let bits = int_bits(ty).unwrap_or(64);
+    let modulus = 2.0 * (1u64 << (bits - 1)) as f64;
     if is_signed(ty) {
-        match bits {
-            8 => (-128.0, 127.0),
-            16 => (-32768.0, 32767.0),
-            32 => (-2147483648.0, 2147483647.0),
-            _ => (-9223372036854775808.0, 9223372036854775807.0),
-        }
+        truncated >= -modulus / 2.0 && truncated < modulus / 2.0
     } else {
-        match bits {
-            8 => (0.0, 255.0),
-            16 => (0.0, 65535.0),
-            32 => (0.0, 4294967295.0),
-            _ => (0.0, 18446744073709551615.0),
-        }
+        truncated >= 0.0 && truncated < modulus
     }
 }
 
@@ -333,12 +324,13 @@ pub(crate) fn eval_convert(from: Type, to: Type, val: ConstVal) -> Option<ConstV
     }
     if from_int.is_some() {
         let v = read_int(val, from)?;
-        let n = if is_signed(from) {
-            signed(v, from) as f64
-        } else {
-            v as f64
-        };
-        return float_const(to, n);
+        return Some(match (to, is_signed(from)) {
+            (Type::F32, true) => ConstVal::F32((signed(v, from) as f32).to_bits()),
+            (Type::F32, false) => ConstVal::F32((v as f32).to_bits()),
+            (Type::F64, true) => ConstVal::F64((signed(v, from) as f64).to_bits()),
+            (Type::F64, false) => ConstVal::F64((v as f64).to_bits()),
+            _ => return None,
+        });
     }
     if to_int.is_some() {
         let f = f64_of(val)?;
@@ -346,11 +338,15 @@ pub(crate) fn eval_convert(from: Type, to: Type, val: ConstVal) -> Option<ConstV
             return None;
         }
         let t = f.trunc();
-        let (lo, hi) = int_range(to);
-        if t < lo || t > hi {
+        if !in_int_range(t, to) {
             return None;
         }
-        return int_const(to, t as i64 as u64);
+        let bits = if is_signed(to) {
+            t as i64 as u64
+        } else {
+            t as u64
+        };
+        return int_const(to, bits);
     }
     float_const(to, f64_of(val)?)
 }
@@ -360,6 +356,134 @@ fn as_const(e: &Expr) -> Option<(Type, ConstVal)> {
         Expr::Const { ty, val } => Some((*ty, *val)),
         _ => None,
     }
+}
+
+fn take(e: &mut Expr) -> Expr {
+    core::mem::replace(e, Expr::MemorySize)
+}
+
+fn inverted_comparison(op: BinaryOp, ty: Type) -> Option<BinaryOp> {
+    let ordered = int_bits(ty).is_some();
+    Some(match op {
+        BinaryOp::Eq => BinaryOp::Ne,
+        BinaryOp::Ne => BinaryOp::Eq,
+        BinaryOp::Lt if ordered => BinaryOp::Ge,
+        BinaryOp::Ge if ordered => BinaryOp::Lt,
+        BinaryOp::Gt if ordered => BinaryOp::Le,
+        BinaryOp::Le if ordered => BinaryOp::Gt,
+        _ => return None,
+    })
+}
+
+fn is_comparison(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::Ne
+    )
+}
+
+fn simplify_binary(op: BinaryOp, lhs: &mut Expr, rhs: &mut Expr, ty: Type) -> Option<Expr> {
+    let bits = int_bits(ty).filter(|bits| *bits >= 32)?;
+    let (_, by) = as_const(rhs)?;
+    let by = read_int(by, ty)?;
+    if by == 0 {
+        if let Expr::Binary {
+            op: inner,
+            ty: compared,
+            ..
+        } = lhs
+        {
+            if is_comparison(*inner) && bits == 32 {
+                match op {
+                    BinaryOp::Ne => return Some(take(lhs)),
+                    BinaryOp::Eq => {
+                        *inner = inverted_comparison(*inner, *compared)?;
+                        return Some(take(lhs));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if matches!(
+            op,
+            BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Or
+                | BinaryOp::Xor
+                | BinaryOp::Shl
+                | BinaryOp::Shr
+        ) {
+            return Some(take(lhs));
+        }
+    }
+    if let (
+        BinaryOp::And,
+        Expr::Binary {
+            op: BinaryOp::And,
+            lhs: base,
+            rhs: inner,
+            ty: inner_ty,
+        },
+    ) = (op, &mut *lhs)
+    {
+        if let (true, Some((_, inner))) = (*inner_ty == ty, as_const(inner)) {
+            let val = int_const(ty, by & read_int(inner, ty)?)?;
+            return Some(Expr::binary(op, take(base), Expr::Const { ty, val }, ty));
+        }
+    }
+    let by = match op {
+        BinaryOp::Add => by,
+        BinaryOp::Sub => by.wrapping_neg(),
+        _ => return None,
+    };
+    let (base, total) = match lhs {
+        Expr::Binary {
+            op: BinaryOp::Add,
+            lhs: base,
+            rhs: inner,
+            ty: inner_ty,
+        } if *inner_ty == ty && as_const(inner).is_some() => {
+            let (_, inner) = as_const(inner)?;
+            (take(base), by.wrapping_add(read_int(inner, ty)?))
+        }
+        _ if op == BinaryOp::Sub => (take(lhs), by),
+        _ => return None,
+    };
+    Some(Expr::binary(
+        BinaryOp::Add,
+        base,
+        Expr::Const {
+            ty,
+            val: int_const(ty, total)?,
+        },
+        ty,
+    ))
+}
+
+fn skip_same_width_convert(from: Type, to: Type, val: &mut Expr) -> Option<Expr> {
+    let Expr::Convert {
+        from: source,
+        to: middle,
+        val: inner,
+    } = val
+    else {
+        return None;
+    };
+    let bits = int_bits(from).filter(|bits| *bits >= 32)?;
+    let same_width =
+        *middle == from && int_bits(*source) == Some(bits) && int_bits(to) == Some(bits);
+    if !same_width {
+        return None;
+    }
+    Some(if *source == to {
+        take(inner)
+    } else {
+        Expr::Convert {
+            from: *source,
+            to,
+            val: Box::new(take(inner)),
+        }
+    })
 }
 
 /// Fold one expression bottom up. Returns true when it changed.
@@ -384,6 +508,10 @@ pub(crate) fn expr(e: &mut Expr) -> bool {
                     return true;
                 }
             }
+            if let Some(simpler) = simplify_binary(*op, lhs, rhs, *ty) {
+                *e = simpler;
+                return true;
+            }
         }
         Expr::Unary { op, val, ty } => {
             changed |= expr(val);
@@ -401,6 +529,10 @@ pub(crate) fn expr(e: &mut Expr) -> bool {
                     *e = Expr::Const { ty: *to, val: out };
                     return true;
                 }
+            }
+            if let Some(direct) = skip_same_width_convert(*from, *to, val) {
+                *e = direct;
+                return true;
             }
         }
         Expr::Bitcast { from, to, val } => {
@@ -551,12 +683,19 @@ pub(crate) fn op(o: &mut Op) -> bool {
                 changed |= body(b);
             }
         }
-        Op::Call { args, .. } | Op::CallC { args, .. } => {
+        Op::Call { args, .. }
+        | Op::CallC { args, .. }
+        | Op::ReturnCall { args, .. }
+        | Op::ReturnCallC { args, .. } => {
             for a in args.iter_mut() {
                 changed |= expr(a);
             }
         }
-        Op::CallIndirect { callee, args, .. } => {
+        Op::OverflowArith { lhs, rhs, .. } => {
+            changed |= expr(lhs);
+            changed |= expr(rhs);
+        }
+        Op::CallIndirect { callee, args, .. } | Op::ReturnCallCIndirect { callee, args, .. } => {
             changed |= expr(callee);
             for a in args.iter_mut() {
                 changed |= expr(a);
@@ -639,7 +778,6 @@ pub(crate) fn op(o: &mut Op) -> bool {
     changed
 }
 
-/// Fold a whole statement list.
 pub(crate) fn body(ops: &mut Vec<Op>) -> bool {
     let mut changed = false;
     for o in ops.iter_mut() {

@@ -4,26 +4,23 @@
 //! module, so the native JIT and the native AOT object share one optimizer.
 //! Level O0 leaves the module exactly as the frontend emitted it.
 //!
-//! Passes, in the order the pipeline runs them:
-//!
-//! - control-flow cleanup: jump threading, unreachable blocks, fall-through jumps
-//! - constant folding over expression trees
-//! - block-local value numbering over locals: constants, copies, reuse
-//! - dead store and dead value removal
-//!
 //! Every pass is semantics preserving for a verified module, and the module is
 //! verified again by the backend after optimization.
 
 pub mod cfg;
+mod copies;
 pub mod fold;
+mod frame;
 pub mod inline;
+mod liveness;
 pub mod local;
 pub mod loops;
+mod noreturn;
+mod thread_locals;
 pub mod vectorize;
 
-use crate::module::{Function, Module};
+use crate::module::{ExternFunc, ExternGlobal, Function, Module};
 
-/// Optimization level, matching the shared code generator policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     O0,
@@ -43,19 +40,20 @@ impl Level {
         }
     }
 
-    /// Reuse equal expressions already computed into a local.
     fn cse(self) -> bool {
         self >= Level::O2
     }
 
-    /// Move loop-invariant computations in front of the loop.
     fn licm(self) -> bool {
         self >= Level::O2
     }
 
-    /// Copy small leaf functions into their callers.
-    fn inline(self) -> bool {
-        self >= Level::O2
+    fn inline(self) -> inline::Limits {
+        if self >= Level::O2 {
+            inline::Limits::FASTER_THAN_THE_CALL
+        } else {
+            inline::Limits::NO_LARGER_THAN_THE_CALL
+        }
     }
 
     /// Unroll tiny constant-trip loops and auto-vectorize contiguous loops to V128.
@@ -64,58 +62,75 @@ impl Level {
     }
 }
 
-/// Optimize every function of a module in place.
 pub fn optimize_module(m: &mut Module, level: Level) -> bool {
     if level == Level::O0 {
         return false;
     }
-    let mut changed = false;
-    if level.inline() {
-        changed |= inline::module(m);
-    }
+    let mut changed = each_function(m, &|f, externs| prepare(f, level, externs));
+    changed |= noreturn::module(m);
+    changed |= inline::module(m, level.inline());
+    let thread_locals = m.extern_tls_globals.clone();
+    changed
+        | each_function(m, &|f, externs| {
+            optimize_with_frame(f, level, externs)
+                | thread_locals::share_addresses(f, &thread_locals)
+        })
+}
+
+#[derive(Clone, Copy, Default)]
+struct Externs<'a> {
+    globals: &'a [ExternGlobal],
+    functions: &'a [ExternFunc],
+}
+
+type FunctionPass<'a> = &'a (dyn Fn(&mut Function, Externs) -> bool + Sync);
+
+fn each_function(m: &mut Module, pass: FunctionPass) -> bool {
+    let externs = Externs {
+        globals: &m.extern_globals,
+        functions: &m.extern_funcs,
+    };
+    let run = |functions: &mut [Function]| {
+        functions
+            .iter_mut()
+            .fold(false, |changed, f| pass(f, externs) | changed)
+    };
     #[cfg(feature = "parallel")]
     {
         let n = m.functions.len();
         let threads = std::thread::available_parallelism()
-            .map(|p| p.get())
-            .unwrap_or(1)
+            .map_or(1, |p| p.get())
             .min(n);
         if threads > 1 && n >= 16 {
-            let chunk = n.div_ceil(threads);
-            let any_changed = std::sync::atomic::AtomicBool::new(false);
-            std::thread::scope(|s| {
-                for f_chunk in m.functions.chunks_mut(chunk) {
-                    let flag = &any_changed;
-                    s.spawn(move || {
-                        let mut local_changed = false;
-                        for f in f_chunk.iter_mut() {
-                            local_changed |= optimize_function(f, level);
-                        }
-                        if local_changed {
-                            flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    });
-                }
+            return std::thread::scope(|s| {
+                let workers: std::vec::Vec<_> = m
+                    .functions
+                    .chunks_mut(n.div_ceil(threads))
+                    .map(|chunk| s.spawn(|| run(chunk)))
+                    .collect();
+                workers
+                    .into_iter()
+                    .fold(false, |changed, worker| worker.join().unwrap() | changed)
             });
-            changed |= any_changed.load(std::sync::atomic::Ordering::Relaxed);
-        } else {
-            for f in m.functions.iter_mut() {
-                changed |= optimize_function(f, level);
-            }
         }
     }
-    #[cfg(not(feature = "parallel"))]
-    for f in m.functions.iter_mut() {
-        changed |= optimize_function(f, level);
-    }
-    changed
+    run(&mut m.functions)
+}
+
+fn prepare(f: &mut Function, level: Level, externs: Externs) -> bool {
+    let mut changed = copies::expand(f, externs.functions, level.vectorize());
+    changed |= cfg::simplify(&mut f.body);
+    changed |= fold::body(&mut f.body);
+    changed |= local::simplify(f, level.cse());
+    changed | frame::promote(f, externs.globals)
 }
 
 /// Optimize one function in place. Returns true when it changed something.
 pub fn optimize_function(f: &mut Function, level: Level) -> bool {
-    if level == Level::O0 {
-        return false;
-    }
+    level != Level::O0 && optimize_with_frame(f, level, Externs::default())
+}
+
+fn optimize_with_frame(f: &mut Function, level: Level, externs: Externs) -> bool {
     let mut changed = false;
     // Three rounds are enough for the transformations here to reach a fixed
     // point in practice: each round only exposes work for the next one by
@@ -124,6 +139,8 @@ pub fn optimize_function(f: &mut Function, level: Level) -> bool {
         let mut round = cfg::simplify(&mut f.body);
         round |= fold::body(&mut f.body);
         round |= local::simplify(f, level.cse());
+        round |= copies::expand(f, externs.functions, level.vectorize());
+        round |= frame::promote(f, externs.globals);
         if level.licm() {
             round |= loops::body(f);
         }
@@ -142,6 +159,10 @@ pub fn optimize_function(f: &mut Function, level: Level) -> bool {
             local::simplify(f, level.cse());
         }
     }
+    if level.cse() && local::name_loads(f) {
+        changed = true;
+        local::simplify(f, true);
+    }
     cfg::simplify(&mut f.body);
     changed
 }
@@ -152,9 +173,11 @@ mod tests {
     use alloc::boxed::Box;
 
     use crate::collections::{vec, Vec};
+    use crate::computed_goto::visit_expr;
     use crate::expr::Expr;
+    use crate::module::{Export, ExportKind};
     use crate::op::Op;
-    use crate::types::{BinaryOp, ConstVal, Type};
+    use crate::types::{BinaryOp, ConstVal, MemType, TargetLayout, Type};
 
     fn i32c(v: i32) -> Expr {
         Expr::Const {
@@ -192,11 +215,10 @@ mod tests {
     #[test]
     fn keeps_a_branch_that_is_not_the_last_statement_of_its_block() {
         let body = vec![
-            set(3, i32c(9)),
             Op::JmpIf {
                 cond: Expr::Binary {
                     op: BinaryOp::Lt,
-                    lhs: Box::new(read(3)),
+                    lhs: Box::new(read(0)),
                     rhs: Box::new(i32c(5)),
                     ty: Type::I32,
                 },
@@ -262,8 +284,11 @@ mod tests {
                 },
             ];
             let out = run(body, 1);
-            assert!(
-                out.contains(&set(0, i32c(want))),
+            assert_eq!(
+                out.as_slice(),
+                [Op::Return {
+                    vals: vec![i32c(want)]
+                }],
                 "cond {cond} did not fold to {want}: {out:#?}"
             );
         }
@@ -282,7 +307,12 @@ mod tests {
         ];
 
         let out = run(body, 2);
-        assert!(out.contains(&set(1, i32c(7))), "{out:#?}");
+        assert_eq!(
+            out.as_slice(),
+            [Op::Return {
+                vals: vec![i32c(7)]
+            }]
+        );
     }
 
     fn bin(op: BinaryOp, lhs: Expr, rhs: Expr) -> Expr {
@@ -304,11 +334,15 @@ mod tests {
                 target: 2,
             },
             inv,
+            Op::JmpIf {
+                cond: read(2),
+                target: 2,
+            },
             set(0, bin(BinaryOp::Add, read(0), i32c(1))),
             Op::Jmp { target: 1 },
             label(2),
             Op::Return {
-                vals: vec![read(2)],
+                vals: vec![read(0)],
             },
         ]
     }
@@ -381,7 +415,98 @@ mod tests {
         );
     }
 
-    /// Nothing moves below O2.
+    #[test]
+    fn keeps_a_constant_store_that_only_one_arm_of_the_loop_makes() {
+        let body = vec![
+            set(0, i32c(0)),
+            Op::Jmp { target: 1 },
+            label(1),
+            Op::JmpIf {
+                cond: read(1),
+                target: 2,
+            },
+            set(2, i32c(-9)),
+            Op::Jmp { target: 3 },
+            label(2),
+            set(0, bin(BinaryOp::Add, read(0), i32c(1))),
+            label(3),
+            Op::JmpIf {
+                cond: bin(BinaryOp::Lt, read(0), i32c(5)),
+                target: 1,
+            },
+            Op::Return {
+                vals: vec![read(2)],
+            },
+        ];
+        let out = run_at(body, 3, Level::O2);
+        assert!(
+            at(&out, is_inv) > at(&out, is_header),
+            "the store left its arm: {out:#?}"
+        );
+    }
+
+    #[test]
+    fn keeps_a_store_whose_local_the_loop_reads_first() {
+        let body = vec![
+            set(0, i32c(0)),
+            set(2, read(3)),
+            Op::Jmp { target: 1 },
+            label(1),
+            set(0, bin(BinaryOp::Add, read(0), read(2))),
+            set(2, bin(BinaryOp::Mul, read(1), i32c(4))),
+            Op::JmpIf {
+                cond: bin(BinaryOp::Lt, read(0), i32c(5)),
+                target: 1,
+            },
+            Op::Return {
+                vals: vec![read(0)],
+            },
+        ];
+        let out = run_at(body, 4, Level::O2);
+        let last_store = out.iter().rposition(is_inv).unwrap();
+        assert!(
+            last_store > at(&out, is_header),
+            "the first iteration would read the hoisted value: {out:#?}"
+        );
+    }
+
+    #[test]
+    fn an_inlined_callee_starts_with_zeroed_locals() {
+        let mut callee = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        callee.body = vec![
+            Op::JmpIf {
+                cond: read(0),
+                target: 1,
+            },
+            set(1, i32c(7)),
+            label(1),
+            Op::Return {
+                vals: vec![read(1)],
+            },
+        ];
+        let mut caller = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        caller.body = vec![
+            set(
+                1,
+                Expr::Call {
+                    func_idx: 0,
+                    args: vec![read(0)],
+                },
+            ),
+            Op::Return {
+                vals: vec![read(1)],
+            },
+        ];
+        let mut m = Module::new();
+        m.functions = vec![callee, caller];
+        inline::module(&mut m, Level::O2.inline());
+        assert!(
+            m.functions[1].body.contains(&set(3, i32c(0))),
+            "{:#?}",
+            m.functions[1].body
+        );
+    }
+
     #[test]
     fn leaves_loops_alone_below_o2() {
         let body = invariant_loop(set(2, bin(BinaryOp::Mul, read(1), i32c(4))));
@@ -443,7 +568,6 @@ mod tests {
     }
 
     fn leaf(result: Expr) -> Function {
-        // locals: 0 = parameter, 1 = result
         let mut f = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
         f.body = vec![
             Op::LocalSet {
@@ -457,7 +581,44 @@ mod tests {
         f
     }
 
-    /// A call to a small leaf function becomes its body.
+    fn calls_after(level: Level, callee_statements: usize) -> usize {
+        let bump = || set(1, Expr::binary(BinaryOp::Xor, read(1), read(0), Type::I32));
+        let mut callee = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        callee.body = (0..callee_statements).map(|_| bump()).collect();
+        callee.body.push(Op::Return {
+            vals: vec![read(1)],
+        });
+        let call = |arg| Expr::Call {
+            func_idx: 0,
+            args: vec![arg],
+        };
+        let mut caller = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        caller.body = (0..4).map(|_| set(1, call(read(0)))).collect();
+        caller.body.push(Op::Return {
+            vals: vec![read(1)],
+        });
+        let mut m = module_of(vec![callee, caller]);
+        inline::module(&mut m, level.inline());
+        let is_call = |o: &&Op| {
+            matches!(
+                o,
+                Op::LocalSet {
+                    val: Expr::Call { .. },
+                    ..
+                }
+            )
+        };
+        m.functions[1].body.iter().filter(is_call).count()
+    }
+
+    #[test]
+    fn what_is_inlined_grows_with_the_level() {
+        assert_eq!(calls_after(Level::O1, 4), 0);
+        assert_eq!(calls_after(Level::O1, 30), 4);
+        assert_eq!(calls_after(Level::O2, 30), 0);
+        assert_eq!(calls_after(Level::O2, 100), 4);
+    }
+
     #[test]
     fn inlines_a_small_leaf_function() {
         let callee = leaf(bin(BinaryOp::Mul, read(0), read(0)));
@@ -475,7 +636,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, main]);
-        assert!(inline::module(&mut m));
+        assert!(inline::module(&mut m, Level::O2.inline()));
         let body = &m.functions[1].body;
         assert!(
             !body.iter().any(|o| matches!(
@@ -502,35 +663,245 @@ mod tests {
         );
     }
 
-    /// A callee that calls anything is left as a call: copying it could not
-    /// recurse, but its own calls would multiply.
+    fn calls_to(f: &Function, callee: u32) -> usize {
+        let calls = |o: &&Op| {
+            matches!(o, Op::Call { func_idx, .. } | Op::ReturnCall { func_idx, .. }
+                | Op::LocalSet { val: Expr::Call { func_idx, .. }, .. } if *func_idx == callee)
+        };
+        f.body.iter().filter(calls).count()
+    }
+
+    fn passes_on_to(func_idx: u32) -> Function {
+        let mut f = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
+        f.body = vec![
+            Op::JmpIf {
+                cond: read(0),
+                target: 1,
+            },
+            Op::Return {
+                vals: vec![i32c(9)],
+            },
+            label(1),
+            Op::ReturnCall {
+                func_idx,
+                args: vec![bin(BinaryOp::Sub, read(0), i32c(1))],
+            },
+        ];
+        f
+    }
+
     #[test]
-    fn keeps_a_call_to_a_function_that_calls() {
-        let mut callee = leaf(bin(BinaryOp::Mul, read(0), read(0)));
-        callee.body.insert(
-            0,
-            Op::Call {
-                func_idx: 7,
-                args: vec![],
-            },
-        );
+    fn functions_that_call_each_other_are_expanded_once() {
         let mut main = Function::new(vec![], vec![Type::I32], vec![Type::I32]);
-        main.body = vec![Op::LocalSet {
-            idx: 0,
-            val: Expr::Call {
-                func_idx: 0,
-                args: vec![i32c(5)],
+        main.body = vec![
+            set(
+                0,
+                Expr::Call {
+                    func_idx: 0,
+                    args: vec![i32c(5)],
+                },
+            ),
+            Op::Return {
+                vals: vec![read(0)],
             },
+        ];
+        let mut m = module_of(vec![passes_on_to(1), passes_on_to(0), main]);
+        assert!(inline::module(&mut m, Level::O2.inline()));
+        crate::verify::verify_module(&m).unwrap();
+        let main = &m.functions[2];
+        assert!(!main.body.iter().any(|o| o.is_return_call()), "{main:#?}");
+        assert_eq!(calls_to(main, 0) + calls_to(main, 1), 1, "{main:#?}");
+        assert!(m.functions.iter().all(|f| f.body.len() < 40));
+    }
+
+    #[test]
+    fn a_tail_call_is_replaced_by_a_body_that_leaves_the_caller() {
+        let mut long = leaf(read(0));
+        long.body = (0..70)
+            .map(|_| set(0, bin(BinaryOp::Mul, read(0), read(0))))
+            .chain(long.body.iter().cloned())
+            .collect();
+        let mut caller = Function::new(vec![Type::I32], vec![Type::I32], vec![]);
+        caller.body = vec![Op::ReturnCall {
+            func_idx: 0,
+            args: vec![read(0)],
         }];
-        let mut m = module_of(vec![callee, main]);
-        assert!(!inline::module(&mut m));
-        assert!(matches!(
-            &m.functions[1].body[0],
-            Op::LocalSet {
-                val: Expr::Call { .. },
-                ..
+        let mut m = module_of(vec![passes_on_to(2), caller, long]);
+        m.exports.push(Export {
+            name: "long".into(),
+            index: 2,
+            kind: ExportKind::Function,
+        });
+        assert!(inline::module(&mut m, Level::O2.inline()));
+        crate::verify::verify_module(&m).unwrap();
+        let caller = &m.functions[1];
+        assert_eq!(calls_to(caller, 0), 0, "{caller:#?}");
+        let tail_calls = caller.body.iter().filter(|o| o.is_return_call()).count();
+        assert_eq!(tail_calls, 1, "{caller:#?}");
+    }
+
+    const FRAME: Expr = Expr::ExternGlobalAddr(0);
+
+    fn frame_at(offset: i64) -> Expr {
+        Expr::binary(
+            BinaryOp::Add,
+            read(1),
+            Expr::Const {
+                ty: Type::Ptr,
+                val: ConstVal::I64(offset),
+            },
+            Type::Ptr,
+        )
+    }
+
+    fn store(ty: MemType, ptr: Expr, val: Expr) -> Op {
+        Op::Store {
+            ty,
+            ptr,
+            val,
+            offset: 0,
+            align: 1,
+        }
+    }
+
+    fn load(ty: MemType, ptr: Expr) -> Expr {
+        Expr::Load {
+            ty,
+            ptr: ptr.boxed(),
+            offset: 0,
+            align: 1,
+        }
+    }
+
+    fn with_frame(body: Vec<Op>) -> Function {
+        let mut m = Module::with_target_layout(TargetLayout::linux_arm64());
+        m.extern_globals.push(ExternGlobal {
+            name: "__wcc_frame_32".into(),
+            ty: Type::Ptr,
+            mutable: true,
+            size: 32,
+            align: 16,
+        });
+        let mut f = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::Ptr, Type::Ptr]);
+        f.body = vec![set(1, FRAME)];
+        f.body.extend(body);
+        m.functions.push(f);
+        crate::verify::verify_module(&m).unwrap();
+        optimize_module(&mut m, Level::O2);
+        crate::verify::verify_module(&m).unwrap();
+        m.functions.pop().unwrap()
+    }
+
+    fn touches_memory(f: &Function) -> bool {
+        let mut touches = false;
+        for o in f.body.iter() {
+            touches |= matches!(o, Op::Store { .. });
+            crate::computed_goto::for_each_expr(o, &mut |e| {
+                visit_expr(e, &mut |x| touches |= matches!(x, Expr::Load { .. }))
+            });
+        }
+        touches
+    }
+
+    #[test]
+    fn frame_memory_whose_address_stays_inside_becomes_a_local() {
+        let f = with_frame(vec![
+            store(MemType::I32, frame_at(8), read(0)),
+            set(2, frame_at(4)),
+            Op::JmpIf {
+                cond: read(0),
+                target: 1,
+            },
+            store(MemType::I32, frame_at(8), i32c(3)),
+            label(1),
+            Op::Return {
+                vals: vec![load(
+                    MemType::I32,
+                    Expr::binary(
+                        BinaryOp::Add,
+                        read(2),
+                        Expr::Const {
+                            ty: Type::Ptr,
+                            val: ConstVal::I64(4),
+                        },
+                        Type::Ptr,
+                    ),
+                )],
+            },
+        ]);
+        assert!(!touches_memory(&f), "{f:#?}");
+        assert!(!f.body.contains(&set(1, FRAME)), "{f:#?}");
+    }
+
+    #[test]
+    fn frame_memory_stays_when_accesses_overlap_or_the_address_leaves() {
+        let narrow_read = |ptr| Op::Return {
+            vals: vec![Expr::Convert {
+                from: Type::U8,
+                to: Type::I32,
+                val: load(MemType::U8, ptr).boxed(),
+            }],
+        };
+        let overlapping = vec![
+            store(MemType::I32, frame_at(8), read(0)),
+            narrow_read(frame_at(9)),
+        ];
+        assert!(touches_memory(&with_frame(overlapping)));
+        let leaving = vec![
+            store(MemType::Ptr, read(2), frame_at(8)),
+            store(MemType::I32, frame_at(8), read(0)),
+            narrow_read(frame_at(8)),
+        ];
+        let kept = with_frame(leaving);
+        assert!(kept.body.contains(&set(1, FRAME)), "{kept:#?}");
+        let either_address = vec![
+            store(MemType::I32, frame_at(8), read(0)),
+            set(2, frame_at(8)),
+            Op::JmpIf {
+                cond: read(0),
+                target: 1,
+            },
+            set(2, frame_at(12)),
+            label(1),
+            narrow_read(read(2)),
+        ];
+        assert!(touches_memory(&with_frame(either_address)));
+    }
+
+    #[test]
+    fn frame_memory_narrower_than_a_register_keeps_its_wrapping() {
+        let f = with_frame(vec![
+            store(MemType::U8, frame_at(0), i32c(0x1ff)),
+            Op::Return {
+                vals: vec![Expr::Convert {
+                    from: Type::I8,
+                    to: Type::I32,
+                    val: load(MemType::I8, frame_at(0)).boxed(),
+                }],
+            },
+        ]);
+        assert_eq!(
+            f.body.as_slice(),
+            [Op::Return {
+                vals: vec![i32c(-1)]
+            }]
+        );
+    }
+
+    #[test]
+    fn integers_round_once_to_single_precision() {
+        let mut e = Expr::Convert {
+            from: Type::U64,
+            to: Type::F32,
+            val: Expr::Const {
+                ty: Type::U64,
+                val: ConstVal::I64(0x8000_0080_0000_0001u64 as i64),
             }
-        ));
+            .boxed(),
+        };
+        assert!(fold::expr(&mut e));
+        let rounded = 0x8000_0080_0000_0001u64 as f32;
+        assert!(matches!(e, Expr::Const { val: ConstVal::F32(b), .. } if b == rounded.to_bits()));
     }
 
     /// A function with nothing to inline keeps its body: the pass must not
@@ -546,7 +917,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, other]);
-        assert!(!inline::module(&mut m));
+        assert!(!inline::module(&mut m, Level::O2.inline()));
         assert_eq!(m.functions[1].body.len(), 2, "{:#?}", m.functions[1].body);
     }
 
@@ -566,7 +937,7 @@ mod tests {
             },
         }];
         let mut m = module_of(vec![callee, main]);
-        assert!(!inline::module(&mut m));
+        assert!(!inline::module(&mut m, Level::O2.inline()));
     }
 
     /// A small callee that only makes an external CallC (cold helper) is still
@@ -598,7 +969,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, main]);
-        assert!(inline::module(&mut m));
+        assert!(inline::module(&mut m, Level::O2.inline()));
         assert!(!m.functions[1].body.iter().any(|o| matches!(
             o,
             Op::LocalSet {
@@ -613,7 +984,8 @@ mod tests {
     }
 
     /// Inlining a callee with `__wcc_frame_16` into a caller with `__wcc_frame_16`
-    /// merges the frames into `__wcc_frame_32` and offsets the callee's frame slice.
+    /// merges the frames into `__wcc_frame_32` and offsets the callee's frame slice,
+    /// which every inlined call takes.
     #[test]
     fn inlines_callee_with_wcc_frame_merging_slices() {
         use crate::module::ExternGlobal;
@@ -628,18 +1000,20 @@ mod tests {
             },
         ];
         let mut caller = Function::new(vec![], vec![Type::I32], vec![Type::Ptr, Type::I32]);
+        let call = Op::LocalSet {
+            idx: 1,
+            val: Expr::Call {
+                func_idx: 0,
+                args: vec![i32c(42)],
+            },
+        };
         caller.body = vec![
             Op::LocalSet {
                 idx: 0,
                 val: Expr::ExternGlobalAddr(0),
             },
-            Op::LocalSet {
-                idx: 1,
-                val: Expr::Call {
-                    func_idx: 0,
-                    args: vec![i32c(42)],
-                },
-            },
+            call.clone(),
+            call,
             Op::Return {
                 vals: vec![read(1)],
             },
@@ -652,7 +1026,7 @@ mod tests {
             size: 16,
             align: 16,
         });
-        assert!(inline::module(&mut m));
+        assert!(inline::module(&mut m, Level::O2.inline()));
         let Op::LocalSet {
             idx: 0,
             val: Expr::ExternGlobalAddr(merged_gid),
@@ -667,7 +1041,6 @@ mod tests {
     /// At O2, a small constant-trip counted loop is fully unrolled.
     #[test]
     fn unrolls_small_constant_counted_loop_at_o2() {
-        // locals: 0 = acc, 1 = k
         let body = vec![
             set(0, i32c(0)),
             set(1, i32c(0)),
@@ -704,8 +1077,6 @@ mod tests {
         use crate::types::{MemType, SimdBinaryOp, SimdLaneShape};
 
         let make_axpy = || {
-            // params: 0 = dst (Ptr), 1 = src (Ptr), 2 = lim (I32), 3 = scalar (F64)
-            // locals: 4 = k (I32)
             let mut f = Function::new(
                 vec![Type::Ptr, Type::Ptr, Type::I32, Type::F64],
                 vec![],

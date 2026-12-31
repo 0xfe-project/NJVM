@@ -201,6 +201,7 @@ fn compile_function_impl<'a, A: ArchBackend<'a>>(
     let edge_start = b.core().text.len();
     let edges = core::mem::take(&mut b.core_mut().edge_stubs);
     for edge in edges {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(edge.label);
         b.core_mut().current_block = None;
         b.core_mut().current_op_index = None;
@@ -261,6 +262,7 @@ fn compile_function_impl<'a, A: ArchBackend<'a>>(
 
     let deferred = core::mem::take(&mut b.core_mut().deferred_traps);
     for (label, kind) in deferred {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(label);
         b.lower_trap(kind);
     }
@@ -357,6 +359,7 @@ pub(crate) fn compile_native_function<'a, A: ArchBackend<'a>>(
 
     let edges = core::mem::take(&mut b.core_mut().edge_stubs);
     for edge in edges {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(edge.label);
         b.core_mut().current_block = None;
         b.core_mut().current_op_index = None;
@@ -375,6 +378,7 @@ pub(crate) fn compile_native_function<'a, A: ArchBackend<'a>>(
 
     let deferred = core::mem::take(&mut b.core_mut().deferred_traps);
     for (label, kind) in deferred {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(label);
         b.lower_trap(kind);
     }
@@ -466,6 +470,7 @@ where
 
     let deferred = core::mem::take(&mut b.core_mut().deferred_traps);
     for (label, kind) in deferred {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(label);
         b.lower_trap(kind);
     }
@@ -583,23 +588,17 @@ pub(crate) fn emit_parallel_moves<'a, A: ArchBackend<'a>>(
             continue;
         };
 
-        if dst.ty == MachineStorageType::V128 {
-            let scratch_id = backend.alloc_fp_scratch();
-            backend.lower_fp_cycle_break(dst, src_reg, None, scratch_id)?;
-            for (_, source) in pending.iter_mut() {
-                if matches!(*source, ParallelSource::Reg { reg, .. } if reg == dst.reg) {
-                    *source = ParallelSource::VecTemp(scratch_id);
-                }
-            }
-        } else if dst.ty.is_fp() {
+        if dst.ty.is_fp() || dst.ty == MachineStorageType::V128 {
             let scratch_id = backend.alloc_fp_scratch();
             backend.lower_fp_cycle_break(dst, src_reg, float_width, scratch_id)?;
-            for (_, source) in pending.iter_mut() {
-                if matches!(*source, ParallelSource::Reg { reg, .. } if reg == dst.reg) {
-                    *source = ParallelSource::FpTemp(
-                        scratch_id,
-                        dst.ty.float_width().expect("FP temp width"),
-                    );
+            for (reader, source) in pending.iter_mut() {
+                if let ParallelSource::Reg { reg, float_width } = *source {
+                    if reg == dst.reg {
+                        *source = match reader.ty.float_width().or(float_width) {
+                            Some(width) => ParallelSource::FpTemp(scratch_id, width),
+                            None => ParallelSource::VecTemp(scratch_id),
+                        };
+                    }
                 }
             }
         } else {

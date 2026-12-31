@@ -9,6 +9,7 @@
 mod block_lists;
 mod call_abi;
 mod gp32;
+mod layout;
 #[cfg(any())]
 pub mod low32_liveness;
 mod lower_cache_layout;
@@ -50,7 +51,9 @@ pub use lower_native::{
     lower_native_ssa_module, LoweredNativeMachineModule, NativeMachineFunctionMeta,
 };
 pub use optimize::{optimize_function, optimize_function_with_regalloc, optimize_module};
-pub use regalloc::{FunctionRegallocRecord, RegallocOutcome, RegallocRunConfig, SpillArea};
+pub use regalloc::{
+    FunctionRegallocRecord, NativeAbiRegs, RegallocOutcome, RegallocRunConfig, SpillArea,
+};
 
 /// Compile a standalone SSA function through shared lowering and object emission.
 /// The SSA uses the selected target's ABI and may not reference other functions.

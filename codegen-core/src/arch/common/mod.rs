@@ -1,6 +1,8 @@
 pub mod backend;
 pub mod core;
+pub(crate) mod framed_blocks;
 pub mod helpers;
+pub(crate) mod overflow;
 pub mod pipeline;
 pub mod scratch_pool;
 pub mod template;

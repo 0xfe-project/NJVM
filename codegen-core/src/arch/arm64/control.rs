@@ -255,6 +255,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             } => self.lower_branch(cond, then_edge, else_edge, fallthrough),
             MachineTerminator::Return => self.lower_return_sequence(None),
             MachineTerminator::ReturnScalar { value } => self.lower_return_sequence(Some(value)),
+            MachineTerminator::Trap { .. } if self.core.current_block_tail_calls()? => Ok(()),
             MachineTerminator::Trap { kind } => {
                 let trap_label = self.core.ensure_trap_label(*kind);
                 self.lower_b(trap_label);
@@ -449,7 +450,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
                         self.lower_b(else_label);
                     }
                 } else {
-                    self.lower_cmp_values(width, lhs, rhs)?;
+                    self.lower_cmp_values(width, kind, sign, lhs, rhs)?;
                     if else_fallthrough {
                         if let Some(label) = then_label {
                             self.lower_b_cond(map_int_cond(kind, sign), label);
@@ -564,7 +565,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
                         self.lower_cbz(reg, label);
                     }
                 } else {
-                    self.lower_cmp_values(width, lhs, rhs)?;
+                    self.lower_cmp_values(width, kind, sign, lhs, rhs)?;
                     self.lower_b_cond(map_int_cond(kind, sign).invert(), label);
                 }
             }
@@ -652,7 +653,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 lhs,
                 rhs,
             } => {
-                self.lower_cmp_values(width, lhs, rhs)?;
+                self.lower_cmp_values(width, kind, sign, lhs, rhs)?;
                 self.lower_b_cond(map_int_cond(kind, sign), trap_label);
             }
             MachineBranchCond::TestBits {
@@ -716,7 +717,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 lhs,
                 rhs,
             } => {
-                self.lower_cmp_values(width, lhs, rhs)?;
+                self.lower_cmp_values(width, kind, sign, lhs, rhs)?;
                 let skip_words = arm64_template_skip_words(self.core.text.len(), skip_bytes)?;
                 let cond = match jump_when {
                     TemplateBranchSense::IfTrue => map_int_cond(kind, sign).invert(),

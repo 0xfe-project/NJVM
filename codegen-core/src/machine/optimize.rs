@@ -26,6 +26,9 @@ pub fn optimize_function_with_regalloc(
     let pre_cfg = run_cfg.input_config.unwrap_or(config);
     peephole::optimize(&mut function.program, pre_cfg);
     let outcome = super::regalloc::allocate_machine_program(&mut function.program, config, run_cfg);
+    if run_cfg.is_native && outcome.record.whole_function {
+        super::layout::arrange_blocks(&mut function.program);
+    }
     // Note: do NOT run full peephole::optimize after regalloc2, because whole-function
     // regalloc2 clears non-entry block.params and edge.args (materializing edge moves as
     // explicit edits before branches), whereas whole-program peepholes rely on block.params.

@@ -12,6 +12,7 @@ use crate::{
         gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
         MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
     },
+    machine::NativeAbiRegs,
 };
 
 use super::callconv;
@@ -276,6 +277,32 @@ pub(super) fn map_reg_with_config(
     gp_dynamic_index(reg, config)
         .and_then(|index| bank.get(index).copied())
         .ok_or_else(|| WasmError::invalid("x86_64 has no GP mapping for machine reg"))
+}
+
+pub(crate) fn native_abi_regs(abi: crate::target::TargetAbi) -> NativeAbiRegs {
+    let config = compile_native_backend_config();
+    let gp = |reg: X86Reg| {
+        let position = NATIVE_GP_DYNAMIC.iter().position(|r| *r == reg)?;
+        Some(MachineReg(MACHINE_FIXED_REG_COUNT + position as u16))
+    };
+    let fp = |index: usize| {
+        let position = REG_PLAN
+            .fp_dynamic
+            .iter()
+            .position(|r| *r as usize == index)?;
+        Some(MachineReg(config.first_fp_reg() + position as u16))
+    };
+    let arguments = super::native::native_gp_arg_regs(abi);
+    NativeAbiRegs {
+        gp_args: core::array::from_fn(|index| gp(*arguments.get(index)?)),
+        fp_args: core::array::from_fn(|index| {
+            fp(index).filter(|_| abi != crate::target::TargetAbi::Win64 || index < 4)
+        }),
+        gp_result: gp(X86Reg::RAX),
+        fp_result: fp(0),
+        struct_result_pointer: arguments.first().and_then(|reg| gp(*reg)),
+        ..NativeAbiRegs::default()
+    }
 }
 
 #[inline]

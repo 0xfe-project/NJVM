@@ -24,6 +24,8 @@ use super::{
     abi, enc,
     reg::{Arm64FpReg, Arm64Reg},
 };
+use crate::arch::common::framed_blocks::FramedBlocks;
+use crate::arch::common::overflow::overflow_checked_arithmetic;
 #[cfg(debug_assertions)]
 #[cfg(debug_assertions)]
 use crate::arch::common::types::DebugRegion;
@@ -115,7 +117,11 @@ struct Arm64BodyAnalysis {
 #[derive(Debug)]
 pub struct Arm64Backend<'a> {
     pub core: CompilerCore<'a>,
+    pub(super) native_frame: super::native::NativeFrame,
+    pub(super) framed_blocks: FramedBlocks,
     pub(super) fixups: collections::Vec<BranchFixup>,
+    pub(super) fixups_since_island: usize,
+    pub(super) last_island_at: usize,
     pub(super) gp_scratch: ScratchPool<Arm64Reg, 2>,
     pub(super) fp_scratch: ScratchPool<Arm64FpReg, 2>,
     /// Caller-clobbered dynamic lanes that this function can actually use.
@@ -145,6 +151,7 @@ pub struct Arm64Backend<'a> {
     /// preceding And (emitted as `ands`) or comparison. Consumed by a Select
     /// or terminator on exactly that register.
     pub(super) select_flags: Option<(MachineReg, enc::Cond)>,
+    pub(super) overflow_flags_at: Option<usize>,
     /// Ring of recently dispatched `Store` ops, as `(base, offset, bytes,
     /// seq)`. Consulted by the FP load-pair fusion: an `ldp` that partially
     /// overlaps a recent store defeats store-to-load forwarding on Apple
@@ -716,7 +723,11 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         let analysis = Self::analyze_body(&core);
         Self {
             core,
+            native_frame: super::native::NativeFrame::default(),
+            framed_blocks: FramedBlocks::default(),
             fixups: collections::Vec::new(),
+            fixups_since_island: 0,
+            last_island_at: 0,
             gp_scratch: abi::new_gp_scratch_pool(),
             fp_scratch: abi::new_fp_scratch_pool(),
             helper_saved_gp: collections::Vec::with_capacity(analysis.helper_gp_candidates.len()),
@@ -728,6 +739,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
             pending_op: None,
             fused_copy_ops_remaining: 0,
             select_flags: None,
+            overflow_flags_at: None,
             recent_stores: [(MachineReg(0), 0, 0, 0); RECENT_STORE_SLOTS],
             recent_store_len: 0,
             dispatch_seq: 0,
@@ -937,7 +949,9 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         // pattern does not depend on the size of the code laid out before
         // it. The previous block's `end_block` already drained the pending
         // op, so the padding cannot split a fusion pair.
-        self.pad_to_runtime_alignment(32);
+        if self.core.native_ctx.is_none() {
+            self.pad_to_runtime_alignment(32);
+        }
     }
 
     fn align_internal_entry(&mut self) {
@@ -952,8 +966,10 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         self.core.current_edge_target = None;
         self.core.reset_block_fp_state(block)?;
         self.select_flags = None;
+        self.overflow_flags_at = None;
         self.bulk_bounds_facts = [None; 2];
         self.bulk_bounds_next = 0;
+        self.enter_native_frame_at(block.id);
         Ok(())
     }
 
@@ -971,6 +987,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     // measurements were removed as dead code; recover them from git history
     // if the tradeoff is ever revisited on a non-Apple core.
     fn emit_inst_at(&mut self, inst: &'a MachineInst, index: usize) -> Result<(), WasmError> {
+        self.place_island_when_due()?;
         self.dispatch_seq = self.dispatch_seq.wrapping_add(1);
         if self.fused_copy_ops_remaining != 0 {
             self.fused_copy_ops_remaining -= 1;
@@ -1020,7 +1037,13 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                     });
                 if bool_is_dead {
                     self.select_flags = None;
-                    self.lower_cmp_values(fusion.width, fusion.lhs, fusion.rhs)?;
+                    self.lower_cmp_values(
+                        fusion.width,
+                        fusion.kind,
+                        fusion.sign,
+                        fusion.lhs,
+                        fusion.rhs,
+                    )?;
                     let cond = super::fusion::map_int_cond(fusion.kind, fusion.sign);
                     let MachineInstKind::Select {
                         ty,
@@ -1105,11 +1128,18 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         term: &MachineTerminator,
         fallthrough: Option<MachineBlockId>,
     ) -> Result<(), WasmError> {
+        self.place_island_when_due()?;
         // Drain any final buffered op before the terminator; nothing else can
         // arrive to fuse with it.
         if let Some((prev, prev_index)) = self.pending_op.take() {
             self.core.current_op_index = Some(prev_index);
-            self.lower_inst(prev)?;
+            match overflow_checked_arithmetic(prev, term) {
+                Some(checked) => {
+                    self.lower_overflow_checked(&checked, Some(self.map_gp_reg(checked.dst)?))?;
+                    self.overflow_flags_at = Some(self.core.text.len());
+                }
+                None => self.lower_inst(prev)?,
+            }
             self.gp_scratch.assert_all_free();
             self.fp_scratch.assert_all_free();
         }
@@ -1122,6 +1152,10 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         let result = self.lower_terminator(term, fallthrough);
         self.core.current_block = None;
         result
+    }
+
+    fn keep_branches_in_reach(&mut self) -> Result<(), WasmError> {
+        self.place_island_when_due()
     }
 
     fn lower_inst(&mut self, inst: &MachineInst) -> Result<(), WasmError> {
@@ -1145,15 +1179,6 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     }
 
     fn patch_fixups(&mut self) -> Result<(), WasmError> {
-        // arm64 PC-relative branch reach in instruction words:
-        //   b / bl              imm26 signed → ±2^25 words = ±128 MiB bytes
-        //   b.cond / cbz / cbnz imm19 signed → ±2^18 words = ±1 MiB bytes
-        // The encoders mask the immediate silently (`& 0x...`), so we
-        // must validate the delta here or out-of-range targets become
-        // wrong addresses at runtime. None of the current fixups should
-        // ever exceed these bounds (functions are far smaller than
-        // 1 MiB), but failing fast is the only safe option until a
-        // veneer/island pass is added.
         const IMM19_WORD_MIN: isize = -(1 << 18);
         const IMM19_WORD_MAX: isize = (1 << 18) - 1;
         const IMM26_WORD_MIN: isize = -(1 << 25);
@@ -1200,14 +1225,9 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                 ));
             }
             let delta_i32 = delta_words as i32;
-            let patched = match fixup.kind {
-                BranchFixupKind::B => enc::b(delta_i32),
-                BranchFixupKind::BCond(cond) => enc::b_cond(cond, delta_i32),
-                BranchFixupKind::Cbz(reg) => enc::cbz_64(reg, delta_i32),
-                BranchFixupKind::Cbnz(reg) => enc::cbnz_64(reg, delta_i32),
-                BranchFixupKind::Bl => enc::bl(delta_i32),
-            };
-            self.core.text.patch_u32(fixup.inst_offset, patched);
+            self.core
+                .text
+                .patch_u32(fixup.inst_offset, fixup.kind.encode(delta_i32));
         }
         Ok(())
     }
@@ -1256,20 +1276,15 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     ) -> Result<(), WasmError> {
         let temp = self.fp_scratch.reg(scratch_id);
         let dst_fp = self.map_fp_reg(dst.reg)?;
+        self.core.text.emit_u32(enc::orr_16b(temp, dst_fp, dst_fp));
         if dst.ty == MachineStorageType::V128 {
-            // `fmov d` would keep only the low 64 bits; copy the whole vector.
             let src_fp = self.map_fp_reg(src)?;
-            self.core.text.emit_u32(enc::orr_16b(temp, dst_fp, dst_fp));
             self.core
                 .text
                 .emit_u32(enc::orr_16b(dst_fp, src_fp, src_fp));
             return Ok(());
         }
         let width = dst.ty.float_width().expect("FP param width");
-        self.core.text.emit_u32(match width {
-            MachineFloatWidth::F32 => enc::fmov_s(temp, dst_fp),
-            MachineFloatWidth::F64 => enc::fmov_d(temp, dst_fp),
-        });
         let src_fp = self.map_fp_reg(src)?;
         self.core.text.emit_u32(match width {
             MachineFloatWidth::F32 => enc::fmov_s(dst_fp, src_fp),

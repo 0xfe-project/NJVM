@@ -287,6 +287,53 @@ fn macho_x86_64_and_arm64_valid() {
 }
 
 #[test]
+fn macho_data_section_is_not_split_at_its_symbols() {
+    const N_ALT_ENTRY: u16 = 0x0200;
+    let mut object = make_sample_arm64(TargetSpec::darwin_arm64_aot(), true);
+    let linkages = [
+        SymbolLinkage::Local,
+        SymbolLinkage::Global,
+        SymbolLinkage::Weak,
+    ];
+    for (i, linkage) in linkages.into_iter().enumerate() {
+        for offset in [0, 8] {
+            object.symbols.push(SymbolDef {
+                id: SymbolId(10 + 2 * i as u32 + u32::from(offset == 8)),
+                name: format!("data_{i}_{offset}"),
+                section: SectionId(2),
+                offset,
+                size: 8,
+                linkage,
+                kind: SymbolKind::Data,
+            });
+        }
+    }
+    let bytes = emit_macho(&object).unwrap();
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let segment_size = word(32 + 4);
+    let symtab = 32 + segment_size + word(32 + segment_size + 4);
+    let (symbols, count, strings) = (word(symtab + 8), word(symtab + 12), word(symtab + 16));
+    let mut seen = 0;
+    for symbol in (0..count).map(|i| symbols + 16 * i) {
+        let name = bytes[strings + word(symbol)..]
+            .split(|b| *b == 0)
+            .next()
+            .unwrap();
+        let name = std::str::from_utf8(name).unwrap();
+        if name.starts_with("_data_") {
+            let description = u16::from_le_bytes(bytes[symbol + 6..symbol + 8].try_into().unwrap());
+            assert_eq!(
+                description & N_ALT_ENTRY != 0,
+                name.ends_with("_8"),
+                "{name}"
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 6);
+}
+
+#[test]
 fn coff_x86_64_and_arm64_valid() {
     let x64 = make_sample_x64(TargetSpec::windows_x86_64_aot());
     assert_eq!(format_for_target(x64.target), Ok(ObjectFormat::Coff));

@@ -751,6 +751,10 @@ pub enum MachineInstKind {
         dst: MachineReg,
         global_idx: u32,
     },
+    NativeThreadLocalLookup {
+        dst: MachineReg,
+        global_idx: u32,
+    },
     /// Address of a local function in this module (resolved via PC-rel LEA / ADRP+ADD).
     NativeLocalFuncAddr {
         dst: MachineReg,
@@ -773,8 +777,11 @@ pub enum MachineInstKind {
         args: collections::Vec<(NativeCallCArg, MachineStorageType)>,
         sret_dst: Option<MachineValue>,
         result: Option<(MachineReg, MachineStorageType)>,
+        is_tail: bool,
     },
 }
+
+pub const NATIVE_CALL_WITHOUT_C_SIGNATURE: u32 = u32::MAX;
 
 /// Target of a `MachineInstKind::NativeCallC` instruction.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -887,6 +894,7 @@ impl MachineInstKind {
             | Self::AtomicNotify { .. }
             | Self::NativeFrameAddr { .. }
             | Self::NativeExternGlobalAddr { .. }
+            | Self::NativeThreadLocalLookup { .. }
             | Self::NativeLocalFuncAddr { .. } => Some(MachineRegOwner::LinearValue),
             Self::NativeCallC { result, .. } => match result {
                 Some(_) => Some(MachineRegOwner::LinearValue),
@@ -977,6 +985,7 @@ impl MachineInstKind {
             | Self::AtomicNotify { dst, .. }
             | Self::NativeFrameAddr { dst, .. }
             | Self::NativeExternGlobalAddr { dst, .. }
+            | Self::NativeThreadLocalLookup { dst, .. }
             | Self::NativeLocalFuncAddr { dst, .. } => f(*dst),
             Self::NativeCallC { result, .. } => {
                 if let Some((dst, _)) = result {

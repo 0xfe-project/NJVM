@@ -186,7 +186,6 @@ pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> V
     push_opt_u32(&mut out, module.tls_base);
     push_u64(&mut out, module.tls_bss_size);
 
-    // types
     out.push(module.types.len() as u32);
     for FunctionType { params, results } in &module.types {
         out.push(params.len() as u32);
@@ -199,7 +198,6 @@ pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> V
         }
     }
 
-    // imports
     out.push(module.imports.len() as u32);
     for Import {
         module: m,
@@ -233,32 +231,27 @@ pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> V
         }
     }
 
-    // tables
     out.push(module.tables.len() as u32);
     for &t in &module.tables {
         push_table_type(&mut out, t);
     }
 
-    // memories
     out.push(module.memories.len() as u32);
     for &m in &module.memories {
         push_memory_type(&mut out, m);
     }
 
-    // globals
     out.push(module.globals.len() as u32);
     for Global { ty, init } in &module.globals {
         push_global_type(&mut out, *ty);
         push_init_expr(&mut out, *init);
     }
 
-    // tags
     out.push(module.tags.len() as u32);
     for tag in &module.tags {
         push_tag(&mut out, tag);
     }
 
-    // exports
     out.push(module.exports.len() as u32);
     for Export { name, kind, index } in &module.exports {
         out.push(strtab.intern(name));
@@ -266,7 +259,6 @@ pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> V
         out.push(*index);
     }
 
-    // elements
     out.push(module.elements.len() as u32);
     for ElementSegment { mode, funcs } in &module.elements {
         push_segment_mode(&mut out, *mode);
@@ -274,20 +266,17 @@ pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> V
         out.extend_from_slice(funcs);
     }
 
-    // weak_exports
     out.push(module.weak_exports.len() as u32);
     for name in &module.weak_exports {
         out.push(strtab.intern(name));
     }
 
-    // func_c_abi_sigs
     out.push(module.func_c_abi_sigs.len() as u32);
     for &(func_idx, sig_idx) in &module.func_c_abi_sigs {
         out.push(func_idx);
         out.push(sig_idx);
     }
 
-    // extern_tls_globals
     out.push(module.extern_tls_globals.len() as u32);
     out.extend_from_slice(&module.extern_tls_globals);
 
@@ -328,7 +317,6 @@ pub(crate) fn encode_gpu_meta(module: &Module, strtab: &mut StringTable) -> Vec<
 pub(crate) fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
     let mut out = Vec::new();
 
-    // abi_structs
     out.push(module.abi_structs.len() as u32);
     for AbiStructLayout {
         size,
@@ -345,7 +333,6 @@ pub(crate) fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<
         }
     }
 
-    // call_c_sigs
     out.push(module.call_c_sigs.len() as u32);
     for CallCSig {
         params,
@@ -361,14 +348,12 @@ pub(crate) fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<
         push_opt_u32(&mut out, *fixed_args);
     }
 
-    // extern_funcs
     out.push(module.extern_funcs.len() as u32);
     for ExternFunc { name, sig } in &module.extern_funcs {
         out.push(strtab.intern(name));
         out.push(*sig);
     }
 
-    // extern_globals
     out.push(module.extern_globals.len() as u32);
     for ExternGlobal {
         name,
@@ -402,7 +387,6 @@ pub(crate) fn encode_data(module: &Module) -> Vec<u32> {
 pub(crate) fn encode_data_meta(module: &Module, strtab: &mut StringTable) -> Vec<u32> {
     let mut out = Vec::new();
 
-    // data_label_fixups
     out.push(module.data_label_fixups.len() as u32);
     for DataLabelFixup {
         segment,
@@ -417,7 +401,6 @@ pub(crate) fn encode_data_meta(module: &Module, strtab: &mut StringTable) -> Vec
         out.push(*label);
     }
 
-    // data_relocs
     out.push(module.data_relocs.len() as u32);
     for DataReloc {
         offset,
@@ -447,7 +430,6 @@ pub(crate) fn encode_data_meta(module: &Module, strtab: &mut StringTable) -> Vec
         push_i64(&mut out, *addend);
     }
 
-    // data_symbols
     out.push(module.data_symbols.len() as u32);
     for DataSymbol {
         name,
@@ -988,6 +970,47 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             }
             OP_CALL_C_INDIRECT
         }
+        Op::ReturnCall { func_idx, args } | Op::ReturnCallC { func_idx, args } => {
+            p.push(*func_idx);
+            p.push(args.len() as u32);
+            for a in args {
+                p.push(exprs.emit_expr(a));
+            }
+            if matches!(op, Op::ReturnCall { .. }) {
+                OP_RETURN_CALL
+            } else {
+                OP_RETURN_CALL_C
+            }
+        }
+        Op::ReturnCallCIndirect {
+            sig_idx,
+            callee,
+            args,
+        } => {
+            p.push(*sig_idx);
+            p.push(exprs.emit_expr(callee));
+            p.push(args.len() as u32);
+            for a in args {
+                p.push(exprs.emit_expr(a));
+            }
+            OP_RETURN_CALL_C_INDIRECT
+        }
+        Op::OverflowArith {
+            op,
+            ty,
+            lhs,
+            rhs,
+            value,
+            overflowed,
+        } => {
+            p.push(encode_overflow_op(*op));
+            p.push(encode_type(*ty));
+            p.push(exprs.emit_expr(lhs));
+            p.push(exprs.emit_expr(rhs));
+            p.push(*value);
+            p.push(*overflowed);
+            OP_OVERFLOW_ARITH
+        }
         Op::Throw { tag_idx, args } => {
             p.push(*tag_idx);
             p.push(args.len() as u32);
@@ -1122,12 +1145,10 @@ pub(crate) fn encode_function(func: &Function) -> Vec<u32> {
     out
 }
 
-/// Encode a `Module` into the `.nir` v1 little-endian 32-bit word stream.
 pub fn encode_module(module: &Module) -> Vec<u8> {
     encode_module_with_generator(module, GEN_NJVM_IO)
 }
 
-/// Encode a `Module` with an explicit generator ID.
 pub fn encode_module_with_generator(module: &Module, generator: u32) -> Vec<u8> {
     let mut strtab = StringTable::new();
 
@@ -1174,14 +1195,12 @@ pub fn encode_module_with_generator(module: &Module, generator: u32) -> Vec<u8> 
     let total_words = HEADER_WORDS + dir_words + total_payload_words;
 
     let mut words = Vec::with_capacity(total_words);
-    // 5-word header
     words.push(NIR_MAGIC);
     words.push(FORMAT_VERSION);
     words.push(generator);
     words.push(0); // flags
     words.push(sections.len() as u32);
 
-    // Section directory
     let mut cursor = (HEADER_WORDS + dir_words) as u32;
     for (kind, data) in &sections {
         words.push(*kind);
@@ -1190,7 +1209,6 @@ pub fn encode_module_with_generator(module: &Module, generator: u32) -> Vec<u8> 
         cursor += data.len() as u32;
     }
 
-    // Section payloads
     for (_, data) in sections {
         words.extend_from_slice(&data);
     }

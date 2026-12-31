@@ -16,17 +16,20 @@ use super::{
     reg::{Arm64FpReg, Arm64Reg},
 };
 
-use super::backend::BranchFixup;
 use super::fusion::{
     add_sub_imm_pair, cmp_imm_inst, int_binary_imm_inst, map_float_cond, map_int_cond, ExactCopy18,
 };
+use super::native::TEMPORARY;
+use super::native_moves::ADDRESS_SCRATCH;
 use crate::arch::common::helpers::convert_result_float_width;
+use crate::arch::common::overflow::OverflowChecked;
 use crate::arch::common::scratch_pool::ScratchPool;
 use crate::arch::common::text_emitter::TextEmitter;
 use crate::arch::common::types::ParallelSource;
 use crate::backend::BackendConfig;
 use crate::machine::machine_ir::{fp_reg_index, is_fp_reg};
 use crate::runtime_abi::preserved::{io as preserved_io, op as preserved_op};
+use njvm_ir::OverflowOp;
 
 // ── Operand preparation (free functions) ─────────────────────────────────────
 //
@@ -179,6 +182,33 @@ fn encode_load_imm12(offset: i32, width: MachineMemWidth) -> Option<u32> {
     Some(off >> scale_log2)
 }
 
+fn is_scaled_by_access_size(
+    extend: MachineIndexExtend,
+    width: MachineMemWidth,
+    offset: i32,
+) -> Result<bool, WasmError> {
+    match extend {
+        MachineIndexExtend::ShiftLeft(by) if 1 << by == width.bytes() && offset == 0 => Ok(true),
+        MachineIndexExtend::ShiftLeft(_) => Err(WasmError::internal(
+            "arm64 scales an index by the access size only, without an offset",
+        )),
+        MachineIndexExtend::None | MachineIndexExtend::ZeroExtend32 => Ok(false),
+    }
+}
+
+fn quotient_inst(
+    width: MachineIntWidth,
+    op: MachineIntBinaryOp,
+) -> fn(Arm64Reg, Arm64Reg, Arm64Reg) -> u32 {
+    let is_signed = matches!(op, MachineIntBinaryOp::DivS | MachineIntBinaryOp::RemS);
+    match (width, is_signed) {
+        (MachineIntWidth::I32, true) => enc::sdiv_32,
+        (MachineIntWidth::I32, false) => enc::udiv_32,
+        (MachineIntWidth::I64, true) => enc::sdiv_64,
+        (MachineIntWidth::I64, false) => enc::udiv_64,
+    }
+}
+
 impl<'a> super::backend::Arm64Backend<'a> {
     // ── Register mapping ─────────────────────────────────────────────────
 
@@ -199,63 +229,29 @@ impl<'a> super::backend::Arm64Backend<'a> {
         materialize_u64_into(&mut self.core.text, dst, value);
     }
 
-    // ── Branch emission ──────────────────────────────────────────────────
-
-    pub(super) fn lower_b(&mut self, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::b(0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::B,
-        });
-    }
-
-    /// `bl <label>` — branch with link, populates LR. Used by the public-
-    /// entry caller stub and by direct-target `Call` lowering. Resolved at
-    /// `patch_fixups()` time.
-    pub(super) fn lower_bl(&mut self, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::bl(0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::Bl,
-        });
-    }
-
-    pub(super) fn lower_b_cond(&mut self, cond: enc::Cond, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::b_cond(cond, 0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::BCond(cond),
-        });
-    }
-
-    pub(super) fn lower_cbnz(&mut self, reg: Arm64Reg, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::cbnz_64(reg, 0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::Cbnz(reg),
-        });
-    }
-
-    pub(super) fn lower_cbz(&mut self, reg: Arm64Reg, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::cbz_64(reg, 0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::Cbz(reg),
-        });
-    }
-
     /// Emit a CMP/CMP-imm for two integer operands, setting flags.
     pub(super) fn lower_cmp_values(
         &mut self,
         width: MachineIntWidth,
+        kind: MachineCompareKind,
+        sign: MachineSign,
         lhs: MachineValue,
         rhs: MachineValue,
     ) -> Result<(), WasmError> {
+        if let MachineCompareKind::Overflows(op) = kind {
+            if self.overflow_flags_at.take() == Some(self.core.text.len()) {
+                return Ok(());
+            }
+            let checked = OverflowChecked {
+                op,
+                width,
+                sign,
+                dst: MachineReg::default(),
+                lhs,
+                rhs,
+            };
+            return self.lower_overflow_checked(&checked, None);
+        }
         if let (MachineValue::Reg(lhs_reg), MachineValue::Imm64(imm)) = (lhs, rhs) {
             let lhs_phys = map_gp(self.core.compiled.backend(), lhs_reg)?;
             if let Some(inst) = cmp_imm_inst(width, lhs_phys, imm) {
@@ -281,6 +277,76 @@ impl<'a> super::backend::Arm64Backend<'a> {
             MachineIntWidth::I32 => self.core.text.emit_u32(enc::cmp_reg_32(*lhs, *rhs)),
             MachineIntWidth::I64 => self.core.text.emit_u32(enc::cmp_reg_64(*lhs, *rhs)),
         };
+        Ok(())
+    }
+
+    pub(super) fn lower_overflow_checked(
+        &mut self,
+        checked: &OverflowChecked,
+        dst: Option<Arm64Reg>,
+    ) -> Result<(), WasmError> {
+        let wide = checked.width == MachineIntWidth::I64;
+        let signed = checked.sign == MachineSign::Signed;
+        let is_sub = checked.op == OverflowOp::Sub;
+        let operand = |backend: &mut Self, value| {
+            prepare_gp(
+                backend.core.compiled.backend(),
+                &backend.core.fp_reg_widths,
+                &mut backend.core.text,
+                &backend.gp_scratch,
+                value,
+            )
+            .map(|prepared| prepared.detach())
+        };
+        let lhs = operand(self, checked.lhs)?;
+        if checked.op != OverflowOp::Mul {
+            let dst = dst.unwrap_or(super::abi::zero_reg());
+            if let MachineValue::Imm64(imm) = checked.rhs {
+                let imm = if wide {
+                    imm as i64
+                } else {
+                    i64::from(imm as i32)
+                };
+                let (is_sub, imm) = if signed && (-4095..0).contains(&imm) {
+                    (!is_sub, -imm)
+                } else {
+                    (is_sub, imm)
+                };
+                if (0..4096).contains(&imm) {
+                    self.core
+                        .text
+                        .emit_u32(enc::add_sub_imm_flags(wide, is_sub, dst, *lhs, imm as u32));
+                    return Ok(());
+                }
+            }
+            let rhs = operand(self, checked.rhs)?;
+            self.core
+                .text
+                .emit_u32(enc::add_sub_reg_flags(wide, is_sub, dst, *lhs, *rhs));
+            return Ok(());
+        }
+        let rhs = operand(self, checked.rhs)?;
+        let text = &mut self.core.text;
+        if !wide {
+            text.emit_u32(enc::mul_widening_32(signed, TEMPORARY, *lhs, *rhs));
+            if let Some(dst) = dst {
+                text.emit_u32(enc::mov_reg_32(dst, TEMPORARY));
+            }
+            text.emit_u32(enc::cmp_ext_word(signed, TEMPORARY, TEMPORARY));
+            return Ok(());
+        }
+        text.emit_u32(enc::mul_high_64(signed, TEMPORARY, *lhs, *rhs));
+        let low = match dst {
+            Some(dst) => dst,
+            None if signed => ADDRESS_SCRATCH,
+            None => super::abi::zero_reg(),
+        };
+        text.emit_u32(enc::mul_64(low, *lhs, *rhs));
+        text.emit_u32(if signed {
+            enc::cmp_reg_asr_63(TEMPORARY, low)
+        } else {
+            enc::cmp_imm_64(TEMPORARY, 0)
+        });
         Ok(())
     }
 
@@ -497,8 +563,9 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 extension,
             } => {
                 let uxtw = *index_extend == MachineIndexExtend::ZeroExtend32;
+                let scaled = is_scaled_by_access_size(*index_extend, *width, *offset)?;
                 if *offset == 0 {
-                    self.lower_indexed_load(*dst, *base, *index, *width, *extension, false, uxtw)
+                    self.lower_indexed_load(*dst, *base, *index, *width, *extension, scaled, uxtw)
                 } else {
                     self.lower_indexed_load_with_offset(
                         *dst, *base, *index, *offset, *width, *extension, uxtw,
@@ -514,8 +581,9 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 src,
             } => {
                 let uxtw = *index_extend == MachineIndexExtend::ZeroExtend32;
+                let scaled = is_scaled_by_access_size(*index_extend, *width, *offset)?;
                 if *offset == 0 {
-                    self.lower_indexed_store(*base, *index, *width, *src, false, uxtw)
+                    self.lower_indexed_store(*base, *index, *width, *src, scaled, uxtw)
                 } else {
                     self.lower_indexed_store_with_offset(*base, *index, *offset, *width, *src, uxtw)
                 }
@@ -1027,6 +1095,9 @@ impl<'a> super::backend::Arm64Backend<'a> {
             MachineInstKind::NativeExternGlobalAddr { dst, global_idx } => {
                 self.lower_native_extern_global_addr_arm64(*dst, *global_idx)
             }
+            MachineInstKind::NativeThreadLocalLookup { dst, global_idx } => {
+                self.lower_native_thread_local_lookup_arm64(*dst, *global_idx)
+            }
             MachineInstKind::NativeLocalFuncAddr { dst, func_idx } => {
                 self.lower_native_local_func_addr_arm64(*dst, *func_idx)
             }
@@ -1040,6 +1111,14 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 abi,
                 sig_idx,
                 args,
+                is_tail: true,
+                ..
+            } => self.lower_native_tail_call_arm64(target, abi, *sig_idx, args),
+            MachineInstKind::NativeCallC {
+                target,
+                abi,
+                sig_idx,
+                args,
                 sret_dst,
                 result,
                 ..
@@ -1048,7 +1127,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
     }
 
     pub(super) fn lower_atomic(&mut self, inst: &MachineInst) -> Result<(), WasmError> {
-        use crate::machine::machine_ir::{AtomicRmwOp, MachineMemWidth, MachineValue};
+        use crate::machine::machine_ir::{AtomicRmwOp, MachineMemWidth};
         match inst.kind {
             MachineInstKind::AtomicFence => {
                 self.core.text.emit_u32(0xd5033bbf); // dmb ish
@@ -1076,51 +1155,27 @@ impl<'a> super::backend::Arm64Backend<'a> {
             } => self.lower_atomic_notify(mem_idx, dst, offset, count),
             MachineInstKind::AtomicLoad { dst, addr, width } => {
                 let dst_phys = self.map_gp_reg(dst)?;
-                let base_phys = self.map_gp_reg(addr.base)?;
-                let the_offset = addr.offset;
+                let base_phys = self.atomic_address_reg(addr)?;
                 let size = match width {
                     MachineMemWidth::U8 => 0u32,
                     MachineMemWidth::U16 => 1,
                     MachineMemWidth::U32 => 2,
                     MachineMemWidth::U64 => 3,
                 };
-                if the_offset != 0 {
-                    let s = *self.gp_scratch.scoped_alloc();
-                    self.materialize_u64(s, the_offset as u64);
-                    self.core
-                        .text
-                        .emit_u32(enc::add_reg_64(base_phys, base_phys, s));
-                }
                 self.core
                     .text
                     .emit_u32(enc::ldar(size, base_phys, dst_phys));
                 Ok(())
             }
             MachineInstKind::AtomicStore { addr, width, src } => {
-                let base_phys = self.map_gp_reg(addr.base)?;
-                let the_offset = addr.offset;
+                let base_phys = self.atomic_address_reg(addr)?;
                 let size = match width {
                     MachineMemWidth::U8 => 0u32,
                     MachineMemWidth::U16 => 1,
                     MachineMemWidth::U32 => 2,
                     MachineMemWidth::U64 => 3,
                 };
-                let src_phys = match src {
-                    MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                    MachineValue::Imm64(v) => {
-                        let s = *self.gp_scratch.scoped_alloc();
-                        self.materialize_u64(s, v);
-                        s
-                    }
-                    _ => return Err(WasmError::internal("arm64 atomic store: unsupported src")),
-                };
-                if the_offset != 0 {
-                    let s = *self.gp_scratch.scoped_alloc();
-                    self.materialize_u64(s, the_offset as u64);
-                    self.core
-                        .text
-                        .emit_u32(enc::add_reg_64(base_phys, base_phys, s));
-                }
+                let src_phys = self.atomic_operand_reg(src)?;
                 self.core
                     .text
                     .emit_u32(enc::stlr(size, base_phys, src_phys));
@@ -1134,30 +1189,14 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 src,
             } => {
                 let dst_phys = self.map_gp_reg(dst)?;
-                let base_phys = self.map_gp_reg(addr.base)?;
-                let the_offset = addr.offset;
+                let base_phys = self.atomic_address_reg(addr)?;
                 let size = match width {
                     MachineMemWidth::U8 => 0u32,
                     MachineMemWidth::U16 => 1,
                     MachineMemWidth::U32 => 2,
                     MachineMemWidth::U64 => 3,
                 };
-                let src_phys = match src {
-                    MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                    MachineValue::Imm64(v) => {
-                        let s = *self.gp_scratch.scoped_alloc();
-                        self.materialize_u64(s, v);
-                        s
-                    }
-                    _ => return Err(WasmError::internal("arm64 atomic rmw: unsupported src")),
-                };
-                if the_offset != 0 {
-                    let s = *self.gp_scratch.scoped_alloc();
-                    self.materialize_u64(s, the_offset as u64);
-                    self.core
-                        .text
-                        .emit_u32(enc::add_reg_64(base_phys, base_phys, s));
-                }
+                let src_phys = self.atomic_operand_reg(src)?;
                 let tmp = *self.gp_scratch.scoped_alloc();
                 let status = *self.gp_scratch.scoped_alloc();
                 let loop_start = self.core.text.len();
@@ -1231,43 +1270,15 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 replacement,
             } => {
                 let dst_phys = self.map_gp_reg(dst)?;
-                let base_phys = self.map_gp_reg(addr.base)?;
-                let the_offset = addr.offset;
+                let base_phys = self.atomic_address_reg(addr)?;
                 let size = match width {
                     MachineMemWidth::U8 => 0u32,
                     MachineMemWidth::U16 => 1,
                     MachineMemWidth::U32 => 2,
                     MachineMemWidth::U64 => 3,
                 };
-                let expected_phys = match expected {
-                    MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                    MachineValue::Imm64(v) => {
-                        let s = *self.gp_scratch.scoped_alloc();
-                        self.materialize_u64(s, v);
-                        s
-                    }
-                    _ => return Err(WasmError::internal("arm64 cmpxchg: unsupported expected")),
-                };
-                let replacement_phys = match replacement {
-                    MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                    MachineValue::Imm64(v) => {
-                        let s = *self.gp_scratch.scoped_alloc();
-                        self.materialize_u64(s, v);
-                        s
-                    }
-                    _ => {
-                        return Err(WasmError::internal(
-                            "arm64 cmpxchg: unsupported replacement",
-                        ))
-                    }
-                };
-                if the_offset != 0 {
-                    let s = *self.gp_scratch.scoped_alloc();
-                    self.materialize_u64(s, the_offset as u64);
-                    self.core
-                        .text
-                        .emit_u32(enc::add_reg_64(base_phys, base_phys, s));
-                }
+                let expected_phys = self.atomic_operand_reg(expected)?;
+                let replacement_phys = self.atomic_operand_reg(replacement)?;
                 let status = *self.gp_scratch.scoped_alloc();
                 let loop_start = self.core.text.len();
                 self.core
@@ -1296,6 +1307,22 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 Ok(())
             }
             _ => Err(WasmError::internal("arm64 lower_atomic: non-atomic inst")),
+        }
+    }
+
+    fn atomic_address_reg(&self, addr: MachineAddr) -> Result<Arm64Reg, WasmError> {
+        if addr.offset != 0 {
+            return Err(WasmError::internal("arm64 atomic address has an offset"));
+        }
+        self.map_gp_reg(addr.base)
+    }
+
+    fn atomic_operand_reg(&self, operand: MachineValue) -> Result<Arm64Reg, WasmError> {
+        match operand {
+            MachineValue::Reg(reg) => self.map_gp_reg(reg),
+            _ => Err(WasmError::internal(
+                "arm64 atomic operand must be a register",
+            )),
         }
     }
 
@@ -1434,8 +1461,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             match src {
                 MachineValue::Reg(src_reg) if self.core.is_fp_reg(src_reg) => {
                     let src_fp = self.map_fp_reg(src_reg)?;
-                    let src_width = self.core.fp_reg_width(src_reg)?;
-                    if src_width != width {
+                    if self.core.native_ctx.is_none() && self.core.fp_reg_width(src_reg)? != width {
                         return Err(WasmError::invalid(
                             "arm64 typed float move width mismatch: dst expects , src is",
                         ));
@@ -1556,7 +1582,11 @@ impl<'a> super::backend::Arm64Backend<'a> {
 
     /// Compute an effective address into `dst`. May use an additional scratch
     /// register from the pool for large offsets.
-    fn lower_addr_into(&mut self, dst: Arm64Reg, addr: MachineAddr) -> Result<(), WasmError> {
+    pub(super) fn lower_addr_into(
+        &mut self,
+        dst: Arm64Reg,
+        addr: MachineAddr,
+    ) -> Result<(), WasmError> {
         let base = self.map_gp_reg(addr.base)?;
         let offset = addr.offset as i64;
         if offset == 0 {
@@ -2729,6 +2759,11 @@ impl<'a> super::backend::Arm64Backend<'a> {
         } else {
             lhs
         };
+        let divisor = match (rhs, width) {
+            (MachineValue::Imm64(value), MachineIntWidth::I32) => Some(i64::from(value as i32)),
+            (MachineValue::Imm64(value), MachineIntWidth::I64) => Some(value as i64),
+            _ => None,
+        };
         let lhs = prepare_gp(
             self.core.compiled.backend(),
             &self.core.fp_reg_widths,
@@ -2817,140 +2852,72 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 self.core.text.emit_u32(enc::neg_reg_64(neg_dst, *rhs));
                 self.core.text.emit_u32(enc::rorv_64(dst, *lhs, neg_dst));
             }
-            (MachineIntWidth::I32, MachineIntBinaryOp::DivS) => {
-                self.lower_div_s_32(dst, *lhs, *rhs);
+            (_, MachineIntBinaryOp::DivS | MachineIntBinaryOp::DivU) => {
+                self.trap_unless_divisible(width, op, *lhs, *rhs, divisor);
+                let divide = quotient_inst(width, op);
+                self.core.text.emit_u32(divide(dst, *lhs, *rhs));
             }
-            (MachineIntWidth::I64, MachineIntBinaryOp::DivS) => {
-                self.lower_div_s_64(dst, *lhs, *rhs);
-            }
-            (MachineIntWidth::I32, MachineIntBinaryOp::DivU) => {
-                self.lower_div_u_check(*lhs, *rhs, MachineIntWidth::I32);
-                self.core.text.emit_u32(enc::udiv_32(dst, *lhs, *rhs));
-            }
-            (MachineIntWidth::I64, MachineIntBinaryOp::DivU) => {
-                self.lower_div_u_check(*lhs, *rhs, MachineIntWidth::I64);
-                self.core.text.emit_u32(enc::udiv_64(dst, *lhs, *rhs));
-            }
-            (MachineIntWidth::I32, MachineIntBinaryOp::RemS) => {
-                self.lower_rem_s_32(dst, *lhs, *rhs);
-            }
-            (MachineIntWidth::I64, MachineIntBinaryOp::RemS) => {
-                self.lower_rem_s_64(dst, *lhs, *rhs);
-            }
-            (MachineIntWidth::I32, MachineIntBinaryOp::RemU) => {
-                self.lower_div_u_check(*lhs, *rhs, MachineIntWidth::I32);
-                // rem = lhs - (lhs / rhs) * rhs
-                let tmp = *self.gp_scratch.scoped_alloc();
-                self.core.text.emit_u32(enc::udiv_32(tmp, *lhs, *rhs));
-                self.core.text.emit_u32(enc::msub_32(dst, tmp, *rhs, *lhs));
-            }
-            (MachineIntWidth::I64, MachineIntBinaryOp::RemU) => {
-                self.lower_div_u_check(*lhs, *rhs, MachineIntWidth::I64);
-                let tmp = *self.gp_scratch.scoped_alloc();
-                self.core.text.emit_u32(enc::udiv_64(tmp, *lhs, *rhs));
-                self.core.text.emit_u32(enc::msub_64(dst, tmp, *rhs, *lhs));
+            (_, MachineIntBinaryOp::RemS | MachineIntBinaryOp::RemU) => {
+                self.trap_unless_divisible(width, op, *lhs, *rhs, divisor);
+                let divide = quotient_inst(width, op);
+                let quotient = *self.gp_scratch.scoped_alloc();
+                self.core.text.emit_u32(divide(quotient, *lhs, *rhs));
+                self.core.text.emit_u32(match width {
+                    MachineIntWidth::I32 => enc::msub_32(dst, quotient, *rhs, *lhs),
+                    MachineIntWidth::I64 => enc::msub_64(dst, quotient, *rhs, *lhs),
+                });
             }
         };
         Ok(())
     }
 
-    // ── Division / remainder helpers with trap checks ────────────────────────────
+    fn trap_if_equal(&mut self, kind: MachineTrapKind) {
+        let trap = self.core.new_label();
+        self.lower_b_cond(enc::Cond::Eq, trap);
+        self.core.deferred_traps.push((trap, kind));
+    }
 
-    fn lower_div_u_check(&mut self, _lhs: Arm64Reg, rhs: Arm64Reg, width: MachineIntWidth) {
-        // rhs == 0 => trap IntegerDivideByZero
+    fn compare_with(&mut self, width: MachineIntWidth, reg: Arm64Reg, value: i64) {
+        let expected = *self.gp_scratch.scoped_alloc();
         match width {
-            MachineIntWidth::I32 => self.core.text.emit_u32(enc::cmp_zero_32(rhs)),
-            MachineIntWidth::I64 => self.core.text.emit_u32(enc::cmp_zero_64(rhs)),
-        };
-        // Branch to a trap stub
-        let trap_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, trap_label);
-        self.core
-            .deferred_traps
-            .push((trap_label, MachineTrapKind::IntegerDivideByZero));
+            MachineIntWidth::I32 => {
+                self.materialize_u64(expected, u64::from(value as u32));
+                self.core.text.emit_u32(enc::cmp_reg_32(reg, expected));
+            }
+            MachineIntWidth::I64 => {
+                self.materialize_u64(expected, value as u64);
+                self.core.text.emit_u32(enc::cmp_reg_64(reg, expected));
+            }
+        }
     }
 
-    fn lower_div_s_32(&mut self, dst: Arm64Reg, lhs: Arm64Reg, rhs: Arm64Reg) {
-        // Check rhs == 0 => IntegerDivideByZero
-        self.core.text.emit_u32(enc::cmp_zero_32(rhs));
-        let div_zero_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, div_zero_label);
-        self.core
-            .deferred_traps
-            .push((div_zero_label, MachineTrapKind::IntegerDivideByZero));
-
-        // Check lhs == i32::MIN && rhs == -1 => IntegerOverflow
-        let scratch = *self.gp_scratch.scoped_alloc();
-        self.materialize_u64(scratch, i32::MIN as u32 as u64);
-        self.core.text.emit_u32(enc::cmp_reg_32(lhs, scratch));
-        let not_min = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Ne, not_min);
-        // lhs is MIN, check rhs == -1
-        self.materialize_u64(scratch, (-1i32) as u32 as u64);
-        self.core.text.emit_u32(enc::cmp_reg_32(rhs, scratch));
-        let overflow_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, overflow_label);
-        self.core
-            .deferred_traps
-            .push((overflow_label, MachineTrapKind::IntegerOverflow));
-
-        self.core.bind_label(not_min);
-        self.core.text.emit_u32(enc::sdiv_32(dst, lhs, rhs));
-    }
-
-    fn lower_div_s_64(&mut self, dst: Arm64Reg, lhs: Arm64Reg, rhs: Arm64Reg) {
-        self.core.text.emit_u32(enc::cmp_zero_64(rhs));
-        let div_zero_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, div_zero_label);
-        self.core
-            .deferred_traps
-            .push((div_zero_label, MachineTrapKind::IntegerDivideByZero));
-        let scratch = *self.gp_scratch.scoped_alloc();
-        self.materialize_u64(scratch, i64::MIN as u64);
-        self.core.text.emit_u32(enc::cmp_reg_64(lhs, scratch));
-        let not_min = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Ne, not_min);
-        self.materialize_u64(scratch, (-1i64) as u64);
-        self.core.text.emit_u32(enc::cmp_reg_64(rhs, scratch));
-        let overflow_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, overflow_label);
-        self.core
-            .deferred_traps
-            .push((overflow_label, MachineTrapKind::IntegerOverflow));
-
-        self.core.bind_label(not_min);
-        self.core.text.emit_u32(enc::sdiv_64(dst, lhs, rhs));
-    }
-
-    fn lower_rem_s_32(&mut self, dst: Arm64Reg, lhs: Arm64Reg, rhs: Arm64Reg) {
-        // Check rhs == 0 => IntegerDivideByZero
-        self.core.text.emit_u32(enc::cmp_zero_32(rhs));
-        let div_zero_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, div_zero_label);
-        self.core
-            .deferred_traps
-            .push((div_zero_label, MachineTrapKind::IntegerDivideByZero));
-
-        // rem = lhs - (lhs / rhs) * rhs  (wrapping, so MIN % -1 = 0, no trap)
-        let scratch = *self.gp_scratch.scoped_alloc();
-        self.core.text.emit_u32(enc::sdiv_32(scratch, lhs, rhs));
-        self.core
-            .text
-            .emit_u32(enc::msub_32(dst, scratch, rhs, lhs));
-    }
-
-    fn lower_rem_s_64(&mut self, dst: Arm64Reg, lhs: Arm64Reg, rhs: Arm64Reg) {
-        self.core.text.emit_u32(enc::cmp_zero_64(rhs));
-        let div_zero_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, div_zero_label);
-        self.core
-            .deferred_traps
-            .push((div_zero_label, MachineTrapKind::IntegerDivideByZero));
-        let scratch = *self.gp_scratch.scoped_alloc();
-        self.core.text.emit_u32(enc::sdiv_64(scratch, lhs, rhs));
-        self.core
-            .text
-            .emit_u32(enc::msub_64(dst, scratch, rhs, lhs));
+    fn trap_unless_divisible(
+        &mut self,
+        width: MachineIntWidth,
+        op: MachineIntBinaryOp,
+        lhs: Arm64Reg,
+        rhs: Arm64Reg,
+        divisor: Option<i64>,
+    ) {
+        if divisor.is_none_or(|divisor| divisor == 0) {
+            self.core.text.emit_u32(match width {
+                MachineIntWidth::I32 => enc::cmp_zero_32(rhs),
+                MachineIntWidth::I64 => enc::cmp_zero_64(rhs),
+            });
+            self.trap_if_equal(MachineTrapKind::IntegerDivideByZero);
+        }
+        if op == MachineIntBinaryOp::DivS && divisor.is_none_or(|divisor| divisor == -1) {
+            let least = match width {
+                MachineIntWidth::I32 => i64::from(i32::MIN),
+                MachineIntWidth::I64 => i64::MIN,
+            };
+            self.compare_with(width, lhs, least);
+            let divisible = self.core.new_label();
+            self.lower_b_cond(enc::Cond::Ne, divisible);
+            self.compare_with(width, rhs, -1);
+            self.trap_if_equal(MachineTrapKind::IntegerOverflow);
+            self.core.bind_label(divisible);
+        }
     }
 
     // ── Integer compare ──────────────────────────────────────────────────────────
@@ -3023,7 +2990,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
         rhs: MachineValue,
     ) -> Result<(), WasmError> {
         let dst_m = dst;
-        self.lower_cmp_values(width, lhs, rhs)?;
+        self.lower_cmp_values(width, kind, sign, lhs, rhs)?;
         let dst = self.map_gp_reg(dst)?;
         let cond = map_int_cond(kind, sign);
         match width {
@@ -3797,6 +3764,20 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 .detach();
                 let dst_gp = self.map_gp_reg(dst)?;
                 self.core.text.emit_u32(enc::mov_reg_32(dst_gp, *src_gp));
+            }
+            MachineConvertOp::I32ReinterpretF32 | MachineConvertOp::I64ReinterpretF64 if matches!(src, MachineValue::Reg(reg) if self.core.is_fp_reg(reg)) =>
+            {
+                let MachineValue::Reg(src) = src else {
+                    unreachable!()
+                };
+                let (dst, src) = (self.map_gp_reg(dst)?, self.map_fp_reg(src)?);
+                self.core
+                    .text
+                    .emit_u32(if matches!(op, MachineConvertOp::I32ReinterpretF32) {
+                        enc::fmov_gp_from_s(dst, src)
+                    } else {
+                        enc::fmov_gp_from_d(dst, src)
+                    });
             }
             MachineConvertOp::I32ReinterpretF32 => {
                 let dst_gp = self.map_gp_reg(dst)?;

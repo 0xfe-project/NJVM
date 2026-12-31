@@ -668,6 +668,12 @@ impl<'a> FlattenCtx<'a> {
                 Op::DataDrop { .. } => {
                     return Err("unsupported op in GPU kernel: DataDrop".into());
                 }
+                Op::ReturnCall { .. } | Op::ReturnCallC { .. } | Op::ReturnCallCIndirect { .. } => {
+                    return Err("unsupported op in GPU kernel: tail call".into());
+                }
+                Op::OverflowArith { .. } => {
+                    return Err("unsupported op in GPU kernel: OverflowArith".into());
+                }
                 Op::MemorySize => {
                     return Err("unsupported op in GPU kernel: MemorySize".into());
                 }

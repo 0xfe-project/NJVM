@@ -199,6 +199,11 @@ impl<'a> ObjectLinker<'a> {
                 };
                 rel as u32
             }
+            Arm64TlvpAdrpPage21 | Arm64TlvpLdPageOff12 => {
+                return Err(JitError::new(
+                    "Mach-O thread-locals cannot be loaded in process",
+                ));
+            }
             kind => {
                 if site & 3 != 0 {
                     return Err(invalid);

@@ -178,6 +178,10 @@ pub enum VerifyErrorKind {
     },
     /// `Struct` return missing `sret_dst`, non-`Struct` return providing `sret_dst`, or `Struct`/`Void` `ret_local` mismatch.
     CallCSretMismatch,
+    ReturnCallAggregateMismatch,
+    OverflowArithShape {
+        ty: Type,
+    },
     CallCArgMismatch {
         arg_index: u32,
         expected: AbiType,
@@ -603,6 +607,31 @@ impl<'m> Env<'m> {
             })
     }
 
+    fn declared_c_abi(&self, func_idx: u32) -> Option<&'m CallCSig> {
+        let defined = func_idx.checked_sub(self.imported_funcs)?;
+        self.module
+            .func_c_abi_sigs
+            .iter()
+            .find(|&&(func, _)| func == defined)
+            .and_then(|&(_, sig)| self.module.call_c_sigs.get(sig as usize))
+    }
+
+    fn aggregate_return(&self, func_idx: u32) -> Option<AbiStructId> {
+        match self.declared_c_abi(func_idx)?.ret {
+            AbiType::Struct(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn passes_aggregates(&self, func_idx: u32) -> bool {
+        self.declared_c_abi(func_idx).is_some_and(|sig| {
+            sig.params
+                .iter()
+                .chain([&sig.ret])
+                .any(|ty| matches!(ty, AbiType::Struct(_)))
+        })
+    }
+
     fn call_c_sig(&self, idx: u32) -> Result<&'m CallCSig, VerifyErrorKind> {
         self.module
             .call_c_sigs
@@ -867,14 +896,16 @@ struct LabelInfo {
 
 struct FnCx<'a, 'm> {
     env: &'a Env<'m>,
+    func_idx: u32,
     func: &'a Function,
     labels: BTreeMap<LabelId, LabelInfo>,
     next_try: u32,
 }
 
-fn verify_function(env: &Env<'_>, _idx: u32, func: &Function) -> Result<(), Fail> {
+fn verify_function(env: &Env<'_>, func_idx: u32, func: &Function) -> Result<(), Fail> {
     let mut cx = FnCx {
         env,
+        func_idx,
         func,
         labels: BTreeMap::new(),
         next_try: 0,
@@ -1157,6 +1188,33 @@ impl FnCx<'_, '_> {
         Ok(())
     }
 
+    fn check_return_call_c(&self, sig: &CallCSig, args: &[Expr]) -> Result<(), VerifyErrorKind> {
+        self.check_call_c_args(sig, args)?;
+        let caller_aggregate = self.env.aggregate_return(self.func_idx);
+        if let AbiType::Struct(callee_aggregate) = sig.ret {
+            let layouts = &self.env.module.abi_structs;
+            let same_layout = caller_aggregate.is_some_and(|caller| {
+                layouts[caller.0 as usize] == layouts[callee_aggregate.0 as usize]
+            });
+            return if same_layout {
+                Ok(())
+            } else {
+                Err(VerifyErrorKind::ReturnCallAggregateMismatch)
+            };
+        }
+        if caller_aggregate.is_some() {
+            return Err(VerifyErrorKind::ReturnCallAggregateMismatch);
+        }
+        let got: Vec<Type> = sig.ret.to_ir_type().into_iter().collect();
+        if got != self.func.results {
+            return Err(VerifyErrorKind::ReturnMismatch {
+                expected: self.func.results.clone(),
+                got,
+            });
+        }
+        Ok(())
+    }
+
     fn check_call_c_expr(&self, sig: &CallCSig, args: &[Expr]) -> Result<Type, VerifyErrorKind> {
         self.check_call_c_args(sig, args)?;
         match sig.ret {
@@ -1292,6 +1350,57 @@ impl FnCx<'_, '_> {
                 let sig = self.env.call_c_sig(*sig_idx)?;
                 self.expect(callee, self.env.addr_types())?;
                 self.check_call_c_op(sig, args, sret_dst.as_ref(), *ret_local)?;
+            }
+            Op::ReturnCall { func_idx, args } => {
+                let sig = self.call(*func_idx, args)?;
+                if self.func.results != sig.results {
+                    return Err(VerifyErrorKind::ReturnMismatch {
+                        expected: self.func.results.clone(),
+                        got: sig.results,
+                    });
+                }
+                if self.env.aggregate_return(self.func_idx).is_some()
+                    || self.env.passes_aggregates(*func_idx)
+                {
+                    return Err(VerifyErrorKind::ReturnCallAggregateMismatch);
+                }
+            }
+            Op::ReturnCallC { func_idx, args } => {
+                let sig = self.env.extern_func_sig(*func_idx, None)?;
+                self.check_return_call_c(sig, args)?;
+            }
+            Op::ReturnCallCIndirect {
+                sig_idx,
+                callee,
+                args,
+            } => {
+                let sig = self.env.call_c_sig(*sig_idx)?;
+                self.expect(callee, self.env.addr_types())?;
+                self.check_return_call_c(sig, args)?;
+            }
+            Op::OverflowArith {
+                ty,
+                lhs,
+                rhs,
+                value,
+                overflowed,
+                ..
+            } => {
+                let is_word = matches!(ty, Type::I32 | Type::U32 | Type::I64 | Type::U64);
+                if !is_word || value == overflowed {
+                    return Err(VerifyErrorKind::OverflowArithShape { ty: *ty });
+                }
+                self.expect(lhs, &[*ty])?;
+                self.expect(rhs, &[*ty])?;
+                for (local, expected) in [(*value, *ty), (*overflowed, Type::I32)] {
+                    let got = self.local(local)?;
+                    if got != expected {
+                        return Err(VerifyErrorKind::TypeMismatch {
+                            expected: vec![expected],
+                            got,
+                        });
+                    }
+                }
             }
             Op::TryTable { catches, .. } => {
                 for c in catches {
@@ -1855,6 +1964,9 @@ impl CfgBuilder {
                     self.edges.push((n, To::Label(*default)));
                 }
                 Op::Return { .. }
+                | Op::ReturnCall { .. }
+                | Op::ReturnCallC { .. }
+                | Op::ReturnCallCIndirect { .. }
                 | Op::Unreachable
                 | Op::Throw { .. }
                 | Op::Longjmp { .. }

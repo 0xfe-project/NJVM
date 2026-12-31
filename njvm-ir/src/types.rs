@@ -285,6 +285,24 @@ pub enum AtomicOp {
     Fence,
 }
 
+/// Arithmetic of `Op::OverflowArith`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OverflowOp {
+    Add,
+    Sub,
+    Mul,
+}
+
+impl OverflowOp {
+    pub fn wrapping(self) -> BinaryOp {
+        match self {
+            OverflowOp::Add => BinaryOp::Add,
+            OverflowOp::Sub => BinaryOp::Sub,
+            OverflowOp::Mul => BinaryOp::Mul,
+        }
+    }
+}
+
 /// A constant literal (group H Const).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ConstVal {

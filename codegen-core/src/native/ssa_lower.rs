@@ -11,19 +11,14 @@
 //!   instruction.
 //! - Native pointers preserve `Type::Ptr { address_space: AddressSpace::Native, bits: 64 }`.
 //! - Leading `__wcc_frame_<size>` local bindings are lowered to `NativeFrameAddr`.
-//! - Stage 6 switch point: `NativeSsaModule` / `NativeSsaFunction` carry the validated
-//!   shared `Program` plus per-function frame/ABI/symbol metadata. Before stage 6,
-//!   `native::compile_module_with_optimization` keeps the legacy emitter for differential
-//!   testing and exposes `lower_module_to_ssa` / `lower_function_to_ssa` as the shared
-//!   SSA entry points.
 
 use super::*;
 use crate::collections::{vec, Vec};
 use crate::middle::frame::{FrameSlot, FrameSpan};
 use crate::middle::ssa_ir::core::{AddressSpace, Type as SsaType};
 use crate::middle::ssa_ir::ir::{
-    Program, SsaCallArgs, SsaCallCAbi, SsaCallLiveArg, SsaCallOp, SsaCallOperandLoc, SsaEdge,
-    SsaInst, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
+    Program, SsaCCallee, SsaCallArgs, SsaCallCAbi, SsaCallLiveArg, SsaCallOp, SsaCallOperandLoc,
+    SsaEdge, SsaInst, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
 };
 use crate::middle::ssa_ir::target::SsaTarget;
 use crate::middle::ssa_ir::{validate_program, SsaBuilder};
@@ -31,31 +26,23 @@ use crate::simd_op::OpcodeFD;
 use crate::sir::primitive_op::PrimitiveOpKind as P;
 use alloc::{collections::BTreeMap, format};
 use njvm_ir::{
-    AbiType, BinaryOp, CallCSig, ConstVal, Expr, Function, MemType, Module, Op, SimdBinaryOp,
-    SimdLaneShape, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
+    AbiType, BinaryOp, CallCSig, ConstVal, Expr, Function, MemType, Module, Op, OverflowOp,
+    SimdBinaryOp, SimdLaneShape, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
 };
 
-/// One lowered Native64 function in shared SSA-IR, ready for shared middle
-/// optimization and stage 6 MachineIR lowering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSsaFunction {
-    /// Function index in the source `njvm_ir::Module`.
     pub func_index: u32,
     /// Exported symbol name or local label (`.Lnjvm_<i>`).
     pub name: alloc::string::String,
-    /// Whether this function is exported with global linkage.
     pub exported: bool,
-    /// C ABI signature of this function's entry/return boundary.
     pub signature: CallCSig,
-    /// Target-classified ABI plan for this function's entry/return boundary.
     pub abi_plan: Plan,
     /// Per-call stack frame reservation in bytes (from leading `__wcc_frame_<N>`).
     pub frame_bytes: u32,
-    /// Validated shared SSA-IR program.
     pub program: Program,
 }
 
-/// Complete Native64 module lowered to shared SSA-IR.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSsaModule {
     pub target: TargetSpec,
@@ -68,9 +55,7 @@ pub struct NativeSsaModule {
     pub extern_globals: Vec<alloc::string::String>,
     /// Parallel to `extern_globals`: true when the global is thread-local (`STT_TLS`).
     pub extern_globals_tls: Vec<bool>,
-    /// C ABI struct layouts referenced by `call_c_sigs`.
     pub abi_structs: Vec<njvm_ir::AbiStructLayout>,
-    /// C ABI signatures indexed by `sig_idx`.
     pub call_c_sigs: Vec<CallCSig>,
 }
 
@@ -158,12 +143,6 @@ fn check_native_target(target: TargetSpec, module: &Module) -> Result<()> {
 }
 
 /// Lower a verified Native64 NJVM-IR module into validated shared SSA-IR.
-///
-/// Stage 6 switch point: once MachineIR supports native memory, frame, external
-/// symbols, and `CallC`/`CallCIndirect`, `compile_module_with_optimization` will
-/// switch from the legacy emitter in `native/mod.rs`/`native/cfg.rs` to feeding
-/// `NativeSsaModule` directly into the shared middle optimizer and MachineIR
-/// pipeline.
 pub fn lower_module_to_ssa(
     target: TargetSpec,
     module: &Module,
@@ -289,6 +268,11 @@ pub fn lower_module_to_ssa(
         }
     }
 
+    let mut call_c_sigs = module.call_c_sigs.clone();
+    if has_local_tail_call(module) {
+        call_c_sigs.extend(functions.iter().map(|func| func.signature.clone()));
+    }
+
     Ok(NativeSsaModule {
         target,
         functions,
@@ -297,11 +281,10 @@ pub fn lower_module_to_ssa(
         extern_globals,
         extern_globals_tls,
         abi_structs: module.abi_structs.clone(),
-        call_c_sigs: module.call_c_sigs.clone(),
+        call_c_sigs,
     })
 }
 
-/// Lower a single flat Native64 function directly to shared SSA-IR via `SsaBuilder`.
 pub fn lower_function_to_ssa(
     target: TargetSpec,
     module: &Module,
@@ -336,22 +319,13 @@ pub fn lower_function_to_ssa(
         }
     }
 
-    let c_abi_sig = module
+    let has_c_abi_sig = module
         .func_c_abi_sigs
         .iter()
-        .find(|&&(fi, _)| fi == func_index)
-        .map(|&(_, si)| si);
-    let sig = if let Some(sig_idx) = c_abi_sig {
-        module
-            .call_c_sigs
-            .get(sig_idx as usize)
-            .ok_or(bad("unknown func_c_abi_sig index"))?
-            .clone()
-    } else {
-        super::function_signature(func)
-    };
+        .any(|&(declared, _)| declared == func_index);
+    let sig = local_signature(module, func_index)?;
     let abi_plan = classify(target.abi, &module.abi_structs, &sig)?;
-    if c_abi_sig.is_some() {
+    if has_c_abi_sig {
         let has_agg_ret = matches!(sig.ret, njvm_ir::AbiType::Struct(_));
         let expected_ir_params = usize::from(has_agg_ret) + sig.params.len();
         if func.params.len() != expected_ir_params {
@@ -365,7 +339,16 @@ pub fn lower_function_to_ssa(
     }
     let frame_bytes = frame_storage.map_or(0, |(_, size)| size);
 
-    let program = FunctionLowerer::new(target, module, func, body, frame_storage, level).lower()?;
+    let program = FunctionLowerer::new(
+        target,
+        module,
+        Some(func_index),
+        func,
+        body,
+        frame_storage,
+        level,
+    )
+    .lower()?;
     validate_program(&program).map_err(|_| bad("lowered native SSA failed validation"))?;
 
     Ok(NativeSsaFunction {
@@ -395,41 +378,36 @@ pub fn lower_block_to_ssa(
         results: Vec::new(),
         body: ops.to_vec(),
     };
-    let program = FunctionLowerer::new(target, module, &func, ops, None, level).lower()?;
+    let program = FunctionLowerer::new(target, module, None, &func, ops, None, level).lower()?;
     validate_program(&program).map_err(|_| bad("lowered native block SSA failed validation"))?;
     Ok(program)
 }
 
 #[derive(Clone, Debug)]
 struct BasicBlockRange {
-    /// Start index in `body` (inclusive).
     start: usize,
-    /// End index in `body` (exclusive).
     end: usize,
-    /// Optional label declared at the start of this block.
     label: Option<u32>,
 }
 
 struct FunctionLowerer<'a> {
     target: TargetSpec,
     module: &'a Module,
+    func_index: Option<u32>,
     func: &'a Function,
     body: &'a [Op],
     frame_storage: Option<(u32, u32)>,
     level: crate::OptimizationLevel,
     /// NJVM-IR types for all locals (params ++ locals).
     local_njvm_types: Vec<Type>,
-    /// Shared SSA types for all locals (params ++ locals).
     local_ssa_types: Vec<SsaType>,
     builder: SsaBuilder,
-    /// SSA block targets and their block parameter value lists.
     block_targets: Vec<SsaTarget>,
     block_params: Vec<Vec<SsaValue>>,
     /// Sorted list of local indices that are live-in to each block (parallel to `block_params`).
     block_live_in_locals: Vec<Vec<usize>>,
     /// Map NJVM LabelId -> block index in `block_targets`.
     label_to_block: BTreeMap<u32, usize>,
-    /// Current SSA values of all locals in the block being lowered.
     env: Vec<SsaValue>,
     /// Next scratch frame slot for CallC/CallDirect metadata spans.
     next_call_slot: u16,
@@ -439,6 +417,7 @@ impl<'a> FunctionLowerer<'a> {
     fn new(
         target: TargetSpec,
         module: &'a Module,
+        func_index: Option<u32>,
         func: &'a Function,
         body: &'a [Op],
         frame_storage: Option<(u32, u32)>,
@@ -456,6 +435,7 @@ impl<'a> FunctionLowerer<'a> {
         Self {
             target,
             module,
+            func_index,
             func,
             body,
             frame_storage,
@@ -484,7 +464,6 @@ impl<'a> FunctionLowerer<'a> {
 
         let ranges = self.split_basic_blocks();
 
-        // Create entry block: parameters are the function's formal parameters.
         let param_ssa_types: Vec<SsaType> = self
             .func
             .params
@@ -551,7 +530,6 @@ impl<'a> FunctionLowerer<'a> {
                 .map_err(|_| bad("failed to terminate entry block"))?;
         }
 
-        // Lower each basic block in order.
         for (idx, range) in ranges.iter().enumerate() {
             if idx > 0 || block0_has_separate_header {
                 self.builder
@@ -622,6 +600,9 @@ impl<'a> FunctionLowerer<'a> {
                     | Op::JmpIf { .. }
                     | Op::BrTable { .. }
                     | Op::Return { .. }
+                    | Op::ReturnCall { .. }
+                    | Op::ReturnCallC { .. }
+                    | Op::ReturnCallCIndirect { .. }
                     | Op::Unreachable
             )
         };
@@ -815,6 +796,33 @@ impl<'a> FunctionLowerer<'a> {
                             scan_expr(a, ub, db, n_locals);
                         }
                     }
+                    Op::ReturnCall { args, .. } | Op::ReturnCallC { args, .. } => {
+                        for a in args {
+                            scan_expr(a, ub, db, n_locals);
+                        }
+                        terminated = true;
+                        break;
+                    }
+                    Op::ReturnCallCIndirect { callee, args, .. } => {
+                        scan_expr(callee, ub, db, n_locals);
+                        for a in args {
+                            scan_expr(a, ub, db, n_locals);
+                        }
+                        terminated = true;
+                        break;
+                    }
+                    Op::OverflowArith {
+                        lhs,
+                        rhs,
+                        value,
+                        overflowed,
+                        ..
+                    } => {
+                        scan_expr(lhs, ub, db, n_locals);
+                        scan_expr(rhs, ub, db, n_locals);
+                        mark_def(db, *value, n_locals);
+                        mark_def(db, *overflowed, n_locals);
+                    }
                     Op::CallIndirect { callee, args, .. } => {
                         scan_expr(callee, ub, db, n_locals);
                         for a in args {
@@ -991,7 +999,6 @@ impl<'a> FunctionLowerer<'a> {
             }
         }
 
-        // Convert bitsets to sorted Vec<usize> of live-in local indices.
         let mut result = Vec::with_capacity(n_blocks);
         for bi in 0..n_blocks {
             let mut locals = Vec::new();
@@ -1107,7 +1114,6 @@ impl<'a> FunctionLowerer<'a> {
         FrameSpan::new(start, count)
     }
 
-    /// Mask an i32 SSA value to match narrow NJVM integer wrap semantics.
     fn mask_narrow(&mut self, val: SsaValue, ty: Type) -> Result<SsaValue> {
         match ty {
             Type::I8 | Type::U8 => {
@@ -1176,7 +1182,6 @@ impl<'a> FunctionLowerer<'a> {
         (ptr, total as u32)
     }
 
-    /// Sign- or zero-extend a narrow integer in i32 for signed/unsigned comparisons/divisions.
     fn normalize_narrow(&mut self, val: SsaValue, ty: Type) -> Result<SsaValue> {
         match ty {
             Type::I8 => self.emit_prim(P::I32Extend8S, &[val], SsaType::I32),
@@ -1280,6 +1285,7 @@ impl<'a> FunctionLowerer<'a> {
                     args,
                     sret_dst.as_ref(),
                     ret_local.is_some(),
+                    false,
                 )?;
                 if let Some(idx) = *ret_local {
                     let v = res.ok_or(bad("CallC ret_local missing scalar result"))?;
@@ -1306,6 +1312,7 @@ impl<'a> FunctionLowerer<'a> {
                     args,
                     sret_dst.as_ref(),
                     ret_local.is_some(),
+                    false,
                 )?;
                 if let Some(idx) = *ret_local {
                     let v = res.ok_or(bad("CallCIndirect ret_local missing scalar result"))?;
@@ -1314,6 +1321,65 @@ impl<'a> FunctionLowerer<'a> {
                         .get_mut(idx as usize)
                         .ok_or(bad("ret_local out of range"))?;
                     *slot = v;
+                }
+                Ok(false)
+            }
+            Op::ReturnCall { func_idx, args } => {
+                self.lower_tail_call(CallCKind::Local(*func_idx), args)?;
+                Ok(true)
+            }
+            Op::ReturnCallC { func_idx, args } => {
+                let kind = CallCKind::Direct {
+                    func_idx: *func_idx,
+                    sig_override: None,
+                };
+                self.lower_tail_call(kind, args)?;
+                Ok(true)
+            }
+            Op::ReturnCallCIndirect {
+                sig_idx,
+                callee,
+                args,
+            } => {
+                let kind = CallCKind::Indirect {
+                    sig_idx: *sig_idx,
+                    callee,
+                };
+                self.lower_tail_call(kind, args)?;
+                Ok(true)
+            }
+            Op::OverflowArith {
+                op,
+                ty,
+                lhs,
+                rhs,
+                value,
+                overflowed,
+            } => {
+                let (lhs, _) = self.lower_expr(lhs)?;
+                let (rhs, _) = self.lower_expr(rhs)?;
+                let wide = matches!(ty, Type::I64 | Type::U64);
+                let signed = matches!(ty, Type::I32 | Type::I64);
+                let flag = P::IntOverflows {
+                    op: *op,
+                    wide,
+                    signed,
+                };
+                let (wrapping, result) = match (op, wide) {
+                    (OverflowOp::Add, false) => (P::I32Add, SsaType::I32),
+                    (OverflowOp::Sub, false) => (P::I32Sub, SsaType::I32),
+                    (OverflowOp::Mul, false) => (P::I32Mul, SsaType::I32),
+                    (OverflowOp::Add, true) => (P::I64Add, SsaType::I64),
+                    (OverflowOp::Sub, true) => (P::I64Sub, SsaType::I64),
+                    (OverflowOp::Mul, true) => (P::I64Mul, SsaType::I64),
+                };
+                let result = self.emit_prim(wrapping, &[lhs, rhs], result)?;
+                let flag = self.emit_prim(flag, &[lhs, rhs], SsaType::I32)?;
+                for (idx, val) in [(*value, result), (*overflowed, flag)] {
+                    *self
+                        .env
+                        .get_mut(idx as usize)
+                        .ok_or(bad("local index out of range"))? = val;
                 }
                 Ok(false)
             }
@@ -1388,6 +1454,7 @@ impl<'a> FunctionLowerer<'a> {
             Op::Return { vals } => {
                 let term = if let Some(expr) = vals.first() {
                     let (v, ty) = self.lower_expr(expr)?;
+                    let v = self.normalize_narrow(v, self.func.results[0])?;
                     let span = FrameSpan::new(FrameSlot(0), 1);
                     SsaTerminator::ReturnScalar {
                         result: SsaScalarResultLoc::Live {
@@ -1583,11 +1650,12 @@ impl<'a> FunctionLowerer<'a> {
                 if self.module.extern_globals.get(*idx as usize).is_none() {
                     return Err(bad("unknown external global"));
                 }
-                let ptr = self.emit_prim(
-                    P::NativeExternGlobalAddr { global_idx: *idx },
-                    &[],
-                    native_ptr_type(),
-                )?;
+                let address = if self.module.extern_tls_globals.contains(idx) {
+                    self.thread_local_address(*idx)?
+                } else {
+                    P::NativeExternGlobalAddr { global_idx: *idx }
+                };
+                let ptr = self.emit_prim(address, &[], native_ptr_type())?;
                 Ok((ptr, native_ptr_type()))
             }
             Expr::FuncAddr(idx) => {
@@ -1792,6 +1860,7 @@ impl<'a> FunctionLowerer<'a> {
                         args,
                         None,
                         true,
+                        false,
                     )?
                     .ok_or(bad("CallC expression produced no value"))?;
                 Ok((val, ty))
@@ -1817,11 +1886,24 @@ impl<'a> FunctionLowerer<'a> {
                         args,
                         None,
                         true,
+                        false,
                     )?
                     .ok_or(bad("CallCIndirect expression produced no value"))?;
                 Ok((val, ty))
             }
             _ => Err(bad("unsupported native operand")),
+        }
+    }
+
+    fn thread_local_address(&self, global_idx: u32) -> Result<P> {
+        match (self.target.os, self.target.arch) {
+            (TargetOs::Linux, _) => Ok(P::NativeExternGlobalAddr { global_idx }),
+            (TargetOs::Darwin | TargetOs::Ios, TargetArch::AArch64) => {
+                Ok(P::NativeThreadLocalLookup { global_idx })
+            }
+            _ => Err(bad(
+                "thread-local variables are not supported on this target",
+            )),
         }
     }
 
@@ -1952,12 +2034,12 @@ impl<'a> FunctionLowerer<'a> {
                 let v = self.emit_prim(prim, &[l_i64, r_i64], SsaType::I32)?;
                 return Ok((v, SsaType::I32));
             }
-            if op == BinaryOp::Add && matches!(l_ty, SsaType::Ptr { .. }) && r_ty == SsaType::I64 {
-                let v = self.emit_prim(P::NativePtrAdd, &[l, r], native_ptr_type())?;
+            if op == BinaryOp::Add && matches!(l_ty, SsaType::Ptr { .. }) {
+                let v = self.emit_prim(P::NativePtrAdd, &[l, r_i64], native_ptr_type())?;
                 return Ok((v, native_ptr_type()));
             }
-            if op == BinaryOp::Sub && matches!(l_ty, SsaType::Ptr { .. }) && r_ty == SsaType::I64 {
-                let v = self.emit_prim(P::NativePtrSub, &[l, r], native_ptr_type())?;
+            if op == BinaryOp::Sub && matches!(l_ty, SsaType::Ptr { .. }) {
+                let v = self.emit_prim(P::NativePtrSub, &[l, r_i64], native_ptr_type())?;
                 return Ok((v, native_ptr_type()));
             }
             let prim = match op {
@@ -2172,7 +2254,6 @@ impl<'a> FunctionLowerer<'a> {
             return Ok((v, to_ssa));
         }
 
-        // Pointer <-> integer conversions
         if from == Type::Ptr {
             let as_i64 = self.emit_prim(P::NativePtrToInt, &[v], SsaType::I64)?;
             return self.convert_non_ptr(Type::U64, to, as_i64);
@@ -2272,7 +2353,6 @@ impl<'a> FunctionLowerer<'a> {
             return Ok((res, to_ssa));
         }
 
-        // Integer <-> Integer
         let from_wide = is_int64(from);
         let to_wide = is_int64(to);
         let res = match (from_wide, to_wide) {
@@ -2553,14 +2633,45 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn lower_tail_call(&mut self, kind: CallCKind<'_>, args: &[Expr]) -> Result<()> {
+        self.lower_call_c(kind, args, None, false, true)?;
+        self.builder
+            .set_terminator(SsaTerminator::TrapUnreachable)
+            .map_err(|_| bad("failed to end a block at a tail call"))
+    }
+
+    fn check_tail_call(&self, callee: &super::Plan) -> Result<()> {
+        if callee.args.iter().any(|argument| argument.copy.is_some()) {
+            return Err(bad(
+                "tail call passes an aggregate through a copy in the caller's frame",
+            ));
+        }
+        let func_index = self.func_index.ok_or(bad("tail call outside a function"))?;
+        let caller_sig = local_signature(self.module, func_index)?;
+        let caller = classify(self.target.abi, &self.module.abi_structs, &caller_sig)?;
+        if callee.frame > caller.frame {
+            return Err(bad(
+                "tail call needs more stack for arguments than its caller received",
+            ));
+        }
+        Ok(())
+    }
+
     fn lower_call_c(
         &mut self,
         kind: CallCKind<'_>,
         args: &[Expr],
         sret_dst: Option<&Expr>,
         wants_scalar_result: bool,
+        is_tail: bool,
     ) -> Result<Option<SsaValue>> {
-        let (sig_idx, extern_func_idx, callee_expr) = match kind {
+        let local_sig;
+        let (sig_idx, direct_callee, callee_expr) = match kind {
+            CallCKind::Local(func_idx) => (
+                self.module.call_c_sigs.len() as u32 + func_idx,
+                Some(SsaCCallee::Local(func_idx)),
+                None,
+            ),
             CallCKind::Direct {
                 func_idx,
                 sig_override,
@@ -2570,19 +2681,31 @@ impl<'a> FunctionLowerer<'a> {
                     .extern_funcs
                     .get(func_idx as usize)
                     .ok_or(bad("unknown external function"))?;
-                (sig_override.unwrap_or(f.sig), Some(func_idx), None)
+                (
+                    sig_override.unwrap_or(f.sig),
+                    Some(SsaCCallee::Extern(func_idx)),
+                    None,
+                )
             }
+            CallCKind::Indirect {
+                sig_idx,
+                callee: Expr::FuncAddr(func_idx),
+            } => (sig_idx, Some(SsaCCallee::Local(*func_idx)), None),
             CallCKind::Indirect { sig_idx, callee } => (sig_idx, None, Some(callee)),
         };
 
-        let sig = self
-            .module
-            .call_c_sigs
-            .get(sig_idx as usize)
-            .ok_or(bad("unknown C signature"))?;
+        let sig = if let CallCKind::Local(func_idx) = kind {
+            local_sig = local_signature(self.module, func_idx)?;
+            &local_sig
+        } else {
+            self.module
+                .call_c_sigs
+                .get(sig_idx as usize)
+                .ok_or(bad("unknown C signature"))?
+        };
         let aggregate_ret = matches!(sig.ret, AbiType::Struct(_));
         if args.len() != sig.params.len()
-            || aggregate_ret != sret_dst.is_some()
+            || (aggregate_ret && !is_tail) != sret_dst.is_some()
             || (aggregate_ret || sig.ret == AbiType::Void) && wants_scalar_result
         {
             return Err(bad("invalid CallC arguments or result"));
@@ -2591,6 +2714,9 @@ impl<'a> FunctionLowerer<'a> {
         let plan = classify(self.target.abi, &self.module.abi_structs, sig)?;
         if plan.frame > 1024 * 1024 {
             return Err(bad("native call frame exceeds 1 MiB"));
+        }
+        if is_tail {
+            self.check_tail_call(&plan)?;
         }
 
         // Strict C evaluation order matching native::Emitter::call:
@@ -2668,11 +2794,12 @@ impl<'a> FunctionLowerer<'a> {
             fixed_args: sig.fixed_args,
             plan,
             sret_dst: sret_val,
+            is_tail,
         };
 
-        let call_op = match (extern_func_idx, callee_loc) {
-            (Some(extern_func_idx), None) => SsaCallOp::CallC {
-                extern_func_idx,
+        let call_op = match (direct_callee, callee_loc) {
+            (Some(callee), None) => SsaCallOp::CallC {
+                callee,
                 abi,
                 args: call_args,
                 results,
@@ -2709,7 +2836,36 @@ impl<'a> FunctionLowerer<'a> {
     }
 }
 
+fn local_signature(module: &Module, func_idx: u32) -> Result<CallCSig> {
+    let func = module
+        .functions
+        .get(func_idx as usize)
+        .ok_or(bad("unknown function"))?;
+    let declared = module
+        .func_c_abi_sigs
+        .iter()
+        .find(|&&(declared, _)| declared == func_idx);
+    match declared {
+        Some(&(_, sig)) => module
+            .call_c_sigs
+            .get(sig as usize)
+            .cloned()
+            .ok_or(bad("unknown func_c_abi_sig index")),
+        None => Ok(super::function_signature(func)),
+    }
+}
+
+fn has_local_tail_call(module: &Module) -> bool {
+    module.functions.iter().any(|func| {
+        func.body
+            .iter()
+            .any(|op| matches!(op, Op::ReturnCall { .. }))
+    })
+}
+
+#[derive(Clone, Copy)]
 enum CallCKind<'a> {
+    Local(u32),
     Direct {
         func_idx: u32,
         sig_override: Option<u32>,

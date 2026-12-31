@@ -204,6 +204,15 @@ impl<'a> CompilerCore<'a> {
             .mir_function()
             .ok_or_else(|| WasmError::internal("template emission does not have a MachineFunction"))
     }
+    pub(crate) fn current_block_tail_calls(&self) -> Result<bool, WasmError> {
+        let Some(block) = self.current_block else {
+            return Ok(false);
+        };
+        Ok(self
+            .mir_blocks()?
+            .get(block.as_usize())
+            .is_some_and(MachineBlock::ends_in_tail_call))
+    }
     #[inline]
     pub(crate) fn preserved_clobbers(&self) -> &[MachineReg] {
         self.body

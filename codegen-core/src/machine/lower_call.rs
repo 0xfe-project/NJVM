@@ -10,7 +10,7 @@ use crate::{
     },
     middle::{
         frame::{FrameSlot, FrameSpan},
-        ssa_ir::ir::{SsaCallArgs, SsaCallOperandLoc, SsaValue},
+        ssa_ir::ir::{SsaCCallee, SsaCallArgs, SsaCallOperandLoc, SsaValue},
     },
     runtime_abi::{
         RuntimeCallFrameRegion, RuntimeCallMeta, RuntimeCallTargetKind, RuntimeCallTypeCheckKind,
@@ -356,11 +356,12 @@ impl<'a> BlockLowerContext<'a> {
             kind: MachineInstKind::NativeCallC {
                 target: crate::machine::machine_ir::NativeCallCTarget::LocalFunc(callee),
                 abi: plan.clone(),
-                sig_idx: u32::MAX,
+                sig_idx: crate::machine::machine_ir::NATIVE_CALL_WITHOUT_C_SIGNATURE,
                 fixed_args: None,
                 args: call_args,
                 sret_dst: None,
                 result,
+                is_tail: false,
             },
         });
         self.release_dead_values()?;
@@ -369,15 +370,20 @@ impl<'a> BlockLowerContext<'a> {
 
     pub(super) fn lower_call_c(
         &mut self,
-        extern_func_idx: Option<u32>,
+        callee: Option<SsaCCallee>,
         callee_ptr: Option<&SsaCallOperandLoc>,
         abi: &crate::middle::ssa_ir::ir::SsaCallCAbi,
         args: &SsaCallArgs,
         live_result: Option<SsaValue>,
     ) -> Result<(), WasmError> {
         let mut dead = collections::Vec::new();
-        let target = match (extern_func_idx, callee_ptr) {
-            (Some(idx), None) => crate::machine::machine_ir::NativeCallCTarget::ExternFunc(idx),
+        let target = match (callee, callee_ptr) {
+            (Some(SsaCCallee::Extern(idx)), None) => {
+                crate::machine::machine_ir::NativeCallCTarget::ExternFunc(idx)
+            }
+            (Some(SsaCCallee::Local(idx)), None) => {
+                crate::machine::machine_ir::NativeCallCTarget::LocalFunc(MachineFuncId(idx))
+            }
             (None, Some(loc)) => match loc {
                 SsaCallOperandLoc::Live { value, .. } => {
                     let reg = self.use_value(*value)?;
@@ -451,6 +457,7 @@ impl<'a> BlockLowerContext<'a> {
                 args: call_args,
                 sret_dst,
                 result,
+                is_tail: abi.is_tail,
             },
         });
         self.release_dead_values()?;

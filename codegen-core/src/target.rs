@@ -273,6 +273,14 @@ impl TargetSpec {
         }
     }
 
+    pub(crate) fn native_abi_regs(&self) -> crate::machine::NativeAbiRegs {
+        match self.arch {
+            TargetArch::X86_64 => crate::arch::x86_64::abi::native_abi_regs(self.abi),
+            TargetArch::AArch64 => crate::arch::arm64::abi::native_abi_regs(),
+            TargetArch::Riscv64 => crate::machine::NativeAbiRegs::default(),
+        }
+    }
+
     #[inline]
     pub const fn arch_name(&self) -> &'static str {
         match self.arch {

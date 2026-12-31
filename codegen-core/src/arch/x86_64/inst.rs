@@ -20,6 +20,8 @@ use super::{
     reg::X86Reg,
 };
 use crate::arch::common::helpers::convert_result_float_width;
+use crate::arch::common::overflow::OverflowChecked;
+use njvm_ir::OverflowOp;
 
 use crate::machine::machine_ir::MachineAddr;
 
@@ -667,6 +669,9 @@ impl<'a> X86_64Backend<'a> {
             MachineInstKind::NativeExternGlobalAddr { dst, global_idx } => {
                 self.lower_native_extern_global_addr_x64(*dst, *global_idx)
             }
+            MachineInstKind::NativeThreadLocalLookup { .. } => Err(WasmError::internal(
+                "x86_64 has no thread-local descriptor lookup",
+            )),
             MachineInstKind::NativeLocalFuncAddr { dst, func_idx } => {
                 self.lower_native_local_func_addr_x64(*dst, *func_idx)
             }
@@ -682,8 +687,11 @@ impl<'a> X86_64Backend<'a> {
                 args,
                 sret_dst,
                 result,
-                ..
-            } => self.lower_native_call_c_x64(target, abi, *sig_idx, args, *sret_dst, *result),
+                is_tail,
+                fixed_args: _,
+            } => self.lower_native_call_c_x64(
+                target, abi, *sig_idx, args, *sret_dst, *result, *is_tail,
+            ),
         }
     }
     // ── Move / const ────────────────────────────────────────────────────────
@@ -699,8 +707,7 @@ impl<'a> X86_64Backend<'a> {
             match src {
                 MachineValue::Reg(src_reg) if self.core.is_fp_reg(src_reg) => {
                     let src_fp = self.map_fp_reg(src_reg)? as u8;
-                    let src_width = self.core.fp_reg_width(src_reg)?;
-                    if src_width != width {
+                    if self.core.native_ctx.is_none() && self.core.fp_reg_width(src_reg)? != width {
                         return Err(WasmError::invalid(
                             "x86_64 typed float move width mismatch: dst expects , src is",
                         ));
@@ -939,7 +946,7 @@ impl<'a> X86_64Backend<'a> {
                 let scratch1 = self.gp_scratch.scoped_alloc().detach();
                 let idx = match extend {
                     MachineIndexExtend::None => index_x86,
-                    MachineIndexExtend::ZeroExtend32 => {
+                    MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
                         let idx = if base_x86 == *scratch0 {
                             *scratch1
                         } else {
@@ -949,7 +956,7 @@ impl<'a> X86_64Backend<'a> {
                             idx != dst,
                             "x86_64 load+ALU fusion scratch must not alias the ALU destination"
                         );
-                        enc::mov_rr_32(&mut self.core.text, idx, index_x86);
+                        self.extend_index(idx, index_x86, *extend);
                         idx
                     }
                 };
@@ -995,8 +1002,8 @@ impl<'a> X86_64Backend<'a> {
                 let index = self.map_gp_reg(*index)?;
                 let index = match extend {
                     MachineIndexExtend::None => index,
-                    MachineIndexExtend::ZeroExtend32 => {
-                        enc::mov_rr_32(&mut self.core.text, *scratch, index);
+                    MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
+                        self.extend_index(*scratch, index, *extend);
                         *scratch
                     }
                 };
@@ -1863,11 +1870,11 @@ impl<'a> X86_64Backend<'a> {
         // operand.
         if !self.value_maps_to_gp(&lhs, dst) && !self.value_maps_to_gp(&rhs, dst) {
             enc::xor_rr_32(&mut self.core.text, dst, dst);
-            self.lower_cmp_values(width, lhs, rhs)?;
+            self.lower_cmp_values(width, kind, sign, lhs, rhs)?;
             enc::setcc(&mut self.core.text, cc, dst);
             return Ok(());
         }
-        self.lower_cmp_values(width, lhs, rhs)?;
+        self.lower_cmp_values(width, kind, sign, lhs, rhs)?;
         enc::setcc(&mut self.core.text, cc, dst);
         enc::movzx_r32_r8(&mut self.core.text, dst, dst);
         Ok(())
@@ -1907,9 +1914,25 @@ impl<'a> X86_64Backend<'a> {
     pub(super) fn lower_cmp_values(
         &mut self,
         width: MachineIntWidth,
+        kind: MachineCompareKind,
+        sign: MachineSign,
         lhs: MachineValue,
         rhs: MachineValue,
     ) -> Result<(), WasmError> {
+        if let MachineCompareKind::Overflows(op) = kind {
+            if self.overflow_flags_at.take() == Some(self.core.text.len()) {
+                return Ok(());
+            }
+            let checked = OverflowChecked {
+                op,
+                width,
+                sign,
+                dst: MachineReg::default(),
+                lhs,
+                rhs,
+            };
+            return self.lower_overflow_checked(&checked, None);
+        }
         let (lhs_gp, _lhs_scratch) = self.gp_operand(lhs)?;
         if rhs == MachineValue::Reg(MACHINE_MEM0_SIZE_REG) {
             // A 32-bit compare would read only the low half of a length
@@ -1940,6 +1963,65 @@ impl<'a> X86_64Backend<'a> {
             MachineIntWidth::I64 => enc::cmp_rr_64(&mut self.core.text, lhs_gp, rhs_gp),
             MachineIntWidth::I32 => enc::cmp_rr_32(&mut self.core.text, lhs_gp, rhs_gp),
         };
+        Ok(())
+    }
+
+    pub(super) fn lower_overflow_checked(
+        &mut self,
+        checked: &OverflowChecked,
+        dst: Option<X86Reg>,
+    ) -> Result<(), WasmError> {
+        let wide = checked.width == MachineIntWidth::I64;
+        let (lhs, lhs_scratch) = self.gp_operand(checked.lhs)?;
+        let widens_through_rax =
+            checked.op == OverflowOp::Mul && checked.sign == MachineSign::Unsigned;
+        let immediate = match checked.rhs {
+            MachineValue::Imm64(imm) if !widens_through_rax => {
+                super::fusion::compare_immediate(checked.width, imm)
+            }
+            _ => None,
+        };
+        let (rhs, _rhs_scratch) = match immediate {
+            Some(_) => (lhs, None),
+            None => self.gp_operand(checked.rhs)?,
+        };
+        if widens_through_rax {
+            let factor = if rhs == X86Reg::RAX { lhs } else { rhs };
+            if rhs != X86Reg::RAX && lhs != X86Reg::RAX {
+                self.emit_gp_move_width(checked.width, X86Reg::RAX, lhs);
+            }
+            enc::mul_rax(&mut self.core.text, wide, factor);
+            if let Some(dst) = dst {
+                self.emit_gp_move_width(checked.width, dst, X86Reg::RAX);
+            }
+            return Ok(());
+        }
+        let owned;
+        let result = match (dst, &lhs_scratch) {
+            (Some(dst), _) => dst,
+            (None, Some(_)) => lhs,
+            (None, None) => {
+                owned = self.gp_scratch.scoped_alloc().detach();
+                *owned
+            }
+        };
+        if result != lhs {
+            self.emit_gp_move_width(checked.width, result, lhs);
+        }
+        let text = &mut self.core.text;
+        match (checked.op, wide, immediate) {
+            (OverflowOp::Add, true, Some(imm)) => enc::add_ri_64(text, result, imm),
+            (OverflowOp::Add, false, Some(imm)) => enc::add_ri_32(text, result, imm),
+            (OverflowOp::Sub, true, Some(imm)) => enc::sub_ri_64(text, result, imm),
+            (OverflowOp::Sub, false, Some(imm)) => enc::sub_ri_32(text, result, imm),
+            (OverflowOp::Mul, _, Some(imm)) => enc::imul_rri(text, wide, result, result, imm),
+            (OverflowOp::Add, true, None) => enc::add_rr_64(text, result, rhs),
+            (OverflowOp::Add, false, None) => enc::add_rr_32(text, result, rhs),
+            (OverflowOp::Sub, true, None) => enc::sub_rr_64(text, result, rhs),
+            (OverflowOp::Sub, false, None) => enc::sub_rr_32(text, result, rhs),
+            (OverflowOp::Mul, true, None) => enc::imul_rr_64(text, result, rhs),
+            (OverflowOp::Mul, false, None) => enc::imul_rr_32(text, result, rhs),
+        }
         Ok(())
     }
 
@@ -2303,7 +2385,13 @@ impl<'a> X86_64Backend<'a> {
             pre_guard = Some(guard);
         }
 
-        self.lower_cmp_values(fusion.width, fusion.lhs, fusion.rhs)?;
+        self.lower_cmp_values(
+            fusion.width,
+            fusion.kind,
+            fusion.sign,
+            fusion.lhs,
+            fusion.rhs,
+        )?;
         let cc = super::fusion::map_int_cond(fusion.kind, fusion.sign);
 
         // --- flags live from here to the CMOV ---
@@ -2347,11 +2435,11 @@ impl<'a> X86_64Backend<'a> {
             MachineCompareKind::Gt => (fusion.rhs, fusion.lhs, true),
             MachineCompareKind::Ge => (fusion.lhs, fusion.rhs, false),
             MachineCompareKind::Le => (fusion.rhs, fusion.lhs, false),
-            MachineCompareKind::Eq | MachineCompareKind::Ne => {
+            MachineCompareKind::Eq | MachineCompareKind::Ne | MachineCompareKind::Overflows(_) => {
                 unreachable!("carry fusion admits only ordering compares")
             }
         };
-        self.lower_cmp_values(fusion.width, lhs, rhs)?;
+        self.lower_cmp_values(fusion.width, fusion.kind, MachineSign::Unsigned, lhs, rhs)?;
         // MOV leaves EFLAGS intact, so the copy follows the compare and may
         // overwrite one of its operands.
         if dst != acc {
@@ -2474,7 +2562,11 @@ impl<'a> X86_64Backend<'a> {
                 // MOV r32, r32 zero-extends
                 enc::mov_rr_32(&mut self.core.text, dst_gp, src_gp);
             }
-            MachineConvertOp::I32ReinterpretF32 | MachineConvertOp::I64ReinterpretF64 => {
+            MachineConvertOp::I32ReinterpretF32 => {
+                let dst_gp = self.map_gp_reg(dst)?;
+                enc::mov_rr_32(&mut self.core.text, dst_gp, src_gp);
+            }
+            MachineConvertOp::I64ReinterpretF64 => {
                 let dst_gp = self.map_gp_reg(dst)?;
                 if dst_gp != src_gp {
                     enc::mov_rr_64(&mut self.core.text, dst_gp, src_gp);
@@ -3162,6 +3254,23 @@ impl<'a> X86_64Backend<'a> {
         enc::pop(&mut self.core.text, X86Reg::RSI);
     }
 
+    pub(super) fn extend_index(
+        &mut self,
+        extended: X86Reg,
+        index: X86Reg,
+        extend: MachineIndexExtend,
+    ) {
+        match extend {
+            MachineIndexExtend::None => enc::mov_rr_64(&mut self.core.text, extended, index),
+            MachineIndexExtend::ZeroExtend32 => {
+                enc::mov_rr_32(&mut self.core.text, extended, index);
+            }
+            MachineIndexExtend::ShiftLeft(by) => {
+                enc::lea_scaled(&mut self.core.text, extended, index, by);
+            }
+        }
+    }
+
     /// Indexed load through one [base + index + disp] instruction. A
     /// ZeroExtend32 index is first zero-extended into a backend scratch —
     /// the MachineIR contract leaves its upper half undefined — while a
@@ -3183,7 +3292,7 @@ impl<'a> X86_64Backend<'a> {
             MachineIndexExtend::None => {
                 self.lower_load_from_idx(dst, base_x86, index_x86, offset, width, extension)
             }
-            MachineIndexExtend::ZeroExtend32 => {
+            MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
                 let scratch0 = self.gp_scratch.scoped_alloc().detach();
                 let scratch1 = self.gp_scratch.scoped_alloc().detach();
                 let idx = if base_x86 == *scratch0 {
@@ -3191,7 +3300,7 @@ impl<'a> X86_64Backend<'a> {
                 } else {
                     *scratch0
                 };
-                enc::mov_rr_32(&mut self.core.text, idx, index_x86);
+                self.extend_index(idx, index_x86, index_extend);
                 self.lower_load_from_idx(dst, base_x86, idx, offset, width, extension)
             }
         }
@@ -3224,7 +3333,7 @@ impl<'a> X86_64Backend<'a> {
                 };
                 (index_x86, materialize)
             }
-            MachineIndexExtend::ZeroExtend32 => {
+            MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
                 // One scratch holds the extended index; the other
                 // materializes the source. Neither may be the base, and
                 // the three-register pool minus at most one base overlap
@@ -3242,7 +3351,7 @@ impl<'a> X86_64Backend<'a> {
                 } else {
                     (*scratch0, *scratch1)
                 };
-                enc::mov_rr_32(&mut self.core.text, idx, index_x86);
+                self.extend_index(idx, index_x86, index_extend);
                 (idx, materialize)
             }
         };

@@ -6,8 +6,8 @@ use crate::{
         MachineBlockId, MachineBranchCond, MachineCallArgs, MachineCallResults, MachineCallTarget,
         MachineCompareKind, MachineConstId, MachineEdge, MachineFloatWidth, MachineIndexExtend,
         MachineIntWidth, MachineMemWidth, MachineResultDst, MachineResultSrc, MachineReturnValue,
-        MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue, MACHINE_CTX_REG,
-        MACHINE_FP_REG,
+        MachineSign, MachineStorageType, MachineTerminator, MachineTrapKind, MachineValue,
+        MACHINE_CTX_REG, MACHINE_FP_REG,
     },
 };
 
@@ -43,6 +43,7 @@ impl<'a> X86_64Backend<'a> {
         &mut self,
         width: MachineIntWidth,
         kind: MachineCompareKind,
+        sign: MachineSign,
         lhs: MachineValue,
         rhs: MachineValue,
     ) -> Result<(), WasmError> {
@@ -58,7 +59,7 @@ impl<'a> X86_64Backend<'a> {
                 }
             }
         }
-        self.lower_cmp_values(width, lhs, rhs)
+        self.lower_cmp_values(width, kind, sign, lhs, rhs)
     }
 
     /// Compare with the loaded operand read from memory in place: the flags
@@ -87,8 +88,8 @@ impl<'a> X86_64Backend<'a> {
                 let index = self.map_gp_reg(*index)?;
                 let index = match extend {
                     MachineIndexExtend::None => index,
-                    MachineIndexExtend::ZeroExtend32 => {
-                        enc::mov_rr_32(&mut self.core.text, *scratch, index);
+                    MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
+                        self.extend_index(*scratch, index, *extend);
                         *scratch
                     }
                 };
@@ -155,6 +156,7 @@ impl<'a> X86_64Backend<'a> {
             } => self.lower_branch(cond, then_edge, else_edge, fallthrough),
             MachineTerminator::Return => self.lower_return_sequence(None),
             MachineTerminator::ReturnScalar { value } => self.lower_return_sequence(Some(value)),
+            MachineTerminator::Trap { .. } if self.core.current_block_tail_calls()? => Ok(()),
             MachineTerminator::Trap { kind } => {
                 let trap_label = self.core.ensure_trap_label(*kind);
                 self.emit_jmp(trap_label);
@@ -297,7 +299,7 @@ impl<'a> X86_64Backend<'a> {
                 } else if let Some(plan) = self.branch_load_compare.take() {
                     self.lower_branch_load_compare(&plan, width, lhs, rhs)?;
                 } else {
-                    self.lower_branch_compare(width, kind, lhs, rhs)?;
+                    self.lower_branch_compare(width, kind, sign, lhs, rhs)?;
                 }
                 let cc = map_int_cond(kind, sign);
                 if else_fallthrough {
@@ -379,7 +381,7 @@ impl<'a> X86_64Backend<'a> {
                 lhs,
                 rhs,
             } => {
-                self.lower_branch_compare(width, kind, lhs, rhs)?;
+                self.lower_branch_compare(width, kind, sign, lhs, rhs)?;
                 self.emit_jcc(map_int_cond(kind, sign), trap_label);
             }
             MachineBranchCond::TestBits {
@@ -445,7 +447,7 @@ impl<'a> X86_64Backend<'a> {
                 lhs,
                 rhs,
             } => {
-                self.lower_branch_compare(width, kind, lhs, rhs)?;
+                self.lower_branch_compare(width, kind, sign, lhs, rhs)?;
                 let cc = match jump_when {
                     TemplateBranchSense::IfTrue => map_int_cond(kind, sign).invert(),
                     TemplateBranchSense::IfFalse => map_int_cond(kind, sign),

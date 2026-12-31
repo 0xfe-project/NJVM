@@ -1,3 +1,5 @@
+use njvm_ir::OverflowOp;
+
 /// One generic machine register.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MachineReg(pub u16);
@@ -105,6 +107,7 @@ pub enum MachineIndexExtend {
     /// Zero-extend the index from 32-bit to 64-bit.
     /// ARM64: UXTW addressing. x86_64: use the 32-bit sub-register.
     ZeroExtend32,
+    ShiftLeft(u8),
 }
 
 /// Scalar integer width.
@@ -289,6 +292,7 @@ pub enum MachineCompareKind {
     Gt,
     Le,
     Ge,
+    Overflows(OverflowOp),
 }
 
 /// One conversion / reinterpret op.

@@ -1,16 +1,10 @@
 //! Middle SSA optimization passes.
 //!
-//! These passes are still middle-layer transforms: they rewrite prepared
-//! SSA-IR without relying on backend-specific peepholes. The current pass
-//! restores the old inline-constant absorption path:
-//!
-//! - single-use constant producers can become `SsaOperand::Const(bits)` in a
-//!   later leaf op
-//! - fully constant pure leaf ops can fold to one constant producer
-//! - dead constant producers are then removed from the block
-//!
+//! Constants are absorbed into the operands of the operations that use them.
 //! This keeps immediates explicit in SSA so the backend can use native
 //! immediates directly instead of materializing them as transient registers.
+
+use alloc::collections::{btree_map::Entry, BTreeMap};
 
 use crate::collections;
 
@@ -18,8 +12,8 @@ use crate::middle::ssa_ir::core::{AliasClass, Effect};
 
 use crate::{
     middle::ssa_ir::ir::{
-        SsaCallArgs, SsaCallOp, SsaCallOperandLoc, SsaInst, SsaOp, SsaOperand, SsaProgram,
-        SsaScalarResultLoc, SsaTerminator, SsaValue,
+        SsaBlock, SsaCallArgs, SsaCallOp, SsaCallOperandLoc, SsaInst, SsaOp, SsaOperand,
+        SsaProgram, SsaScalarResultLoc, SsaTerminator, SsaValue,
     },
     sir::primitive_op::{self, PrimitiveOpKind},
     value_type::ValueType,
@@ -75,12 +69,13 @@ fn optimize_program_inner(
         let mut changed = false;
         if schedule.supports(crate::Pass::CopyPropagation) {
             changed |= super::ssa_passes::copy_propagation(program);
+            changed |= super::bits::drop_unneeded_masks(program);
+            changed |= super::truth::branch_where_the_truth_is_known(program);
             changed |= super::ssa_passes::fold_compare_inversions(program);
+            changed |= super::divide::divide_by_constants(program);
         }
         if schedule.supports(crate::Pass::LocalCse) {
-            for block_idx in 0..program.blocks.len() {
-                changed |= local_cse(program, block_idx);
-            }
+            changed |= local_cse(program);
         }
         if schedule.supports(crate::Pass::ConstantFolding) {
             let ext = cross_block_uses(program);
@@ -156,47 +151,17 @@ fn cross_block_uses(program: &SsaProgram) -> collections::Vec<bool> {
 }
 
 /// Block-local value numbering for pure, non-trapping primitive expressions.
-fn local_cse(program: &mut SsaProgram, block_idx: usize) -> bool {
+fn local_cse(program: &mut SsaProgram) -> bool {
     let value_count = program.value_types.len();
     let mut aliases: collections::Vec<Option<SsaValue>> = collections::vec![None; value_count];
-    let mut seen: collections::Vec<(SsaOp, SsaOperand, SsaOperand, SsaValue)> =
-        collections::Vec::new();
-    let mut remove: collections::Vec<bool> =
-        collections::vec![false; program.blocks[block_idx].ops.len()];
-    let block = &mut program.blocks[block_idx];
-    for (index, inst) in block.ops.iter_mut().enumerate() {
-        rewrite_operand(&mut inst.args[0], &aliases);
-        rewrite_operand(&mut inst.args[1], &aliases);
-        let Some(pool_idx) = inst.op.as_primitive_idx() else {
-            continue;
-        };
-        let kind = &program.primitive_pool[pool_idx as usize];
-        if inst.result.is_none()
-            || !is_cse_safe(kind)
-            || !Effect::for_primitive(kind).can_eliminate(AliasClass::Unknown)
-            || primitive_op::stack_effect(kind).0 > 2
-        {
-            continue;
-        }
-        let key = (inst.op, inst.args[0], inst.args[1]);
-        if let Some((_, _, _, existing)) = seen
-            .iter()
-            .find(|entry| entry.0 == key.0 && entry.1 == key.1 && entry.2 == key.2)
-        {
-            if let Some(alias) = aliases.get_mut(inst.result.0 as usize) {
-                *alias = Some(*existing);
-            }
-            remove[index] = true;
-        } else {
-            seen.push((key.0, key.1, key.2, inst.result));
-        }
+    for block in &mut program.blocks {
+        find_repeats(
+            block,
+            &program.primitive_pool,
+            &program.const_pool,
+            &mut aliases,
+        );
     }
-    let mut index = 0;
-    block.ops.retain(|_| {
-        let keep = !remove[index];
-        index += 1;
-        keep
-    });
     if !aliases.iter().any(Option::is_some) {
         return false;
     }
@@ -216,6 +181,73 @@ fn local_cse(program: &mut SsaProgram, block_idx: usize) -> bool {
         rewrite_call(call, &aliases);
     }
     true
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Meaning {
+    Constant(u64),
+    Operand(SsaOperand),
+}
+
+fn find_repeats(
+    block: &mut SsaBlock,
+    primitive_pool: &[PrimitiveOpKind],
+    const_pool: &[u64],
+    aliases: &mut [Option<SsaValue>],
+) {
+    let meaning = |operand: SsaOperand| match operand.decode() {
+        crate::middle::ssa_ir::ir::DecodedOperand::Const(idx) => {
+            Meaning::Constant(const_pool[idx as usize])
+        }
+        _ => Meaning::Operand(operand),
+    };
+    let mut seen: BTreeMap<(SsaOp, [Meaning; 2]), SsaValue> = BTreeMap::new();
+    block.ops.retain_mut(|inst| {
+        rewrite_operand(&mut inst.args[0], aliases);
+        rewrite_operand(&mut inst.args[1], aliases);
+        let Some(pool_idx) = inst.op.as_primitive_idx() else {
+            return true;
+        };
+        let kind = &primitive_pool[pool_idx as usize];
+        if inst.result.is_none()
+            || !is_cse_safe(kind)
+            || !Effect::for_primitive(kind).can_eliminate(AliasClass::Unknown)
+            || primitive_op::stack_effect(kind).0 > 2
+        {
+            return true;
+        }
+        match seen.entry((inst.op, inst.args.map(meaning))) {
+            Entry::Vacant(first) => {
+                first.insert(inst.result);
+                true
+            }
+            Entry::Occupied(existing) => {
+                if let Some(alias) = aliases.get_mut(inst.result.0 as usize) {
+                    *alias = Some(*existing.get());
+                }
+                false
+            }
+        }
+    });
+}
+
+pub(super) fn rewrite_uses_in_block(
+    program: &mut SsaProgram,
+    block: usize,
+    aliases: &[Option<SsaValue>],
+) {
+    let block = &mut program.blocks[block];
+    for inst in &mut block.ops {
+        rewrite_operand(&mut inst.args[0], aliases);
+        rewrite_operand(&mut inst.args[1], aliases);
+        if inst.op == SsaOp::CALL {
+            rewrite_call(&mut program.call_ops[inst.meta as usize], aliases);
+        }
+    }
+    for operand in &mut block.extra_args {
+        rewrite_operand(operand, aliases);
+    }
+    rewrite_terminator(&mut block.terminator, aliases);
 }
 
 fn rewrite_operand(operand: &mut SsaOperand, aliases: &[Option<SsaValue>]) {
@@ -339,6 +371,11 @@ fn is_cse_safe(kind: &PrimitiveOpKind) -> bool {
             | P::I32Or
             | P::I32Xor
             | P::I32Shl
+            | P::I32ShrS
+            | P::I32ShrU
+            | P::I32Extend8S
+            | P::I32Extend16S
+            | P::I32WrapI64
             | P::I64Add
             | P::I64Sub
             | P::I64Mul
@@ -346,9 +383,15 @@ fn is_cse_safe(kind: &PrimitiveOpKind) -> bool {
             | P::I64Or
             | P::I64Xor
             | P::I64Shl
+            | P::I64ShrS
+            | P::I64ShrU
+            | P::I64Extend8S
+            | P::I64Extend16S
+            | P::I64Extend32S
             | P::I64ExtendI32S
             | P::I64ExtendI32U
             | P::NativeExternGlobalAddr { .. }
+            | P::NativeThreadLocalLookup { .. }
             | P::NativeLocalFuncAddr { .. }
             | P::NativePtrAdd
             | P::NativePtrSub
@@ -375,8 +418,6 @@ fn fold_constants(
     fold_branches: bool,
     externally_used: &[bool],
 ) {
-    // Detach the mutable block pieces so we can freely borrow the rest of the
-    // program (const_pool, primitive_pool) while rewriting them.
     let mut ops = core::mem::take(&mut program.blocks[block_idx].ops);
     let extra_args = core::mem::take(&mut program.blocks[block_idx].extra_args);
     let params = core::mem::take(&mut program.blocks[block_idx].params);
@@ -399,7 +440,6 @@ fn fold_constants(
     let mut known_const: collections::Vec<Option<u64>> = collections::vec![None; value_count];
     let mut used_in_terminator = collections::vec![false; value_count];
 
-    // Pass 1: collect Const producers.
     for inst in &ops {
         if !inst.op.is_primitive() {
             continue;
@@ -428,7 +468,6 @@ fn fold_constants(
         }
     }
 
-    // Pass 2: try to fold fully-constant ops and absorb const operands.
     for inst in ops.iter_mut() {
         let Some(pool_idx) = inst.op.as_primitive_idx() else {
             continue;
@@ -441,7 +480,6 @@ fn fold_constants(
             && primitive_op::stack_effect(&current_kind).0 <= 2
             && can_accept_const_operand(&current_kind)
         {
-            // Gather const bit values for each arg. Fully evaluating an op is
             // restricted to one- and two-input primitives; three-input select
             // may still absorb constants from its two inline value operands
             // in the separate pass below.
@@ -550,6 +588,21 @@ fn fold_constants(
                 }
             }
         }
+
+        if matches!(
+            current_kind,
+            PrimitiveOpKind::NativeIntToPtr | PrimitiveOpKind::NativePtrToInt
+        ) {
+            let bits = match inst.args[0].decode() {
+                super::ssa_ir::ir::DecodedOperand::Const(idx) => {
+                    Some(program.const_pool[idx as usize])
+                }
+                _ => None,
+            };
+            if let Some(slot) = value_slot_mut(&mut known_const, value_base, inst.result) {
+                *slot = bits;
+            }
+        }
     }
 
     let mut branch_folded = false;
@@ -630,7 +683,6 @@ fn fold_constants(
         let Some(pool_idx) = inst.op.as_primitive_idx() else {
             return true;
         };
-        // Candidate for removal only if this is a 0-arg 1-result op.
         if !inst.args[0].is_none() || !inst.args[1].is_none() {
             return true;
         }
@@ -654,13 +706,11 @@ fn fold_constants(
         {
             return true;
         }
-        // Keep the producer if the value is still consumed anywhere.
         value_slot(&still_used, value_base, inst.result)
             .copied()
             .unwrap_or(true)
     });
 
-    // Reattach the block pieces.
     program.blocks[block_idx].ops = ops;
     program.blocks[block_idx].extra_args = extra_args;
     program.blocks[block_idx].params = params;
@@ -771,6 +821,7 @@ fn can_accept_const_operand(kind: &PrimitiveOpKind) -> bool {
             | P::I64LeU
             | P::I64GeS
             | P::I64GeU
+            | P::IntOverflows { .. }
             | P::F32Eq
             | P::F32Ne
             | P::F32Lt
@@ -991,6 +1042,21 @@ fn try_eval(kind: &PrimitiveOpKind, args: &[u64]) -> Option<(u64, PrimitiveOpKin
         P::F64Gt => bool32(f64::from_bits(args[0]) > f64::from_bits(args[1])),
         P::F64Le => bool32(f64::from_bits(args[0]) <= f64::from_bits(args[1])),
         P::F64Ge => bool32(f64::from_bits(args[0]) >= f64::from_bits(args[1])),
+        P::IntOverflows { op, wide, signed } => {
+            let read = |bits: u64| match (wide, signed) {
+                (true, true) => i128::from(bits as i64),
+                (true, false) => i128::from(bits),
+                (false, true) => i128::from(bits as u32 as i32),
+                (false, false) => i128::from(bits as u32),
+            };
+            let (a, b) = (read(args[0]), read(args[1]));
+            let exact = match op {
+                njvm_ir::OverflowOp::Add => Some(a + b),
+                njvm_ir::OverflowOp::Sub => Some(a - b),
+                njvm_ir::OverflowOp::Mul => a.checked_mul(b),
+            };
+            bool32(exact.is_none_or(|exact| read(exact as u64) != exact))
+        }
         P::I32Eqz => bool32(args[0] as u32 == 0),
         P::I64Eqz => bool32(args[0] == 0),
         P::I32Clz => (args[0] as u32).leading_zeros() as u64,
@@ -1948,7 +2014,7 @@ mod tests {
                 },
             },
         });
-        local_cse(&mut p, 0);
+        local_cse(&mut p);
         let b = &p.blocks[0];
         assert_eq!(b.ops[0].args[0].as_value(), Some(SsaValue(0)));
         assert_eq!(b.ops[2].args[0].as_value(), Some(SsaValue(0)));
@@ -2015,7 +2081,7 @@ mod tests {
                 },
             },
         });
-        assert!(local_cse(&mut p, 0));
+        assert!(local_cse(&mut p));
         assert_eq!(p.blocks[0].ops.len(), 3);
         assert_eq!(p.blocks[0].ops[2].args[0].as_value(), Some(SsaValue(1)));
         assert_eq!(p.blocks[0].ops[2].args[1].as_value(), Some(SsaValue(1)));

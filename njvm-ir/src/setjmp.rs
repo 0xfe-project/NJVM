@@ -514,6 +514,9 @@ fn is_terminator(op: &Op) -> bool {
             | Op::JmpIf { .. }
             | Op::BrTable { .. }
             | Op::Return { .. }
+            | Op::ReturnCall { .. }
+            | Op::ReturnCallC { .. }
+            | Op::ReturnCallCIndirect { .. }
             | Op::Unreachable
             | Op::Throw { .. }
             | Op::Longjmp { .. }

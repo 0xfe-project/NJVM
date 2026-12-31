@@ -200,7 +200,7 @@ fn build_blocks(body: &[Op]) -> Result<Vec<Block>, StackifyError> {
                     leader[i + 1] = true;
                 }
             }
-            Op::Return { .. } | Op::Unreachable | Op::Throw { .. } => {
+            Op::Return { .. } | Op::ReturnCall { .. } | Op::Unreachable | Op::Throw { .. } => {
                 if i + 1 < n {
                     leader[i + 1] = true;
                 }
@@ -275,7 +275,7 @@ fn build_blocks(body: &[Op]) -> Result<Vec<Block>, StackifyError> {
                     };
                     ended = true;
                 }
-                Op::Return { .. } | Op::Unreachable | Op::Throw { .. } => {
+                Op::Return { .. } | Op::ReturnCall { .. } | Op::Unreachable | Op::Throw { .. } => {
                     stmts.push(i);
                     term = Term::Stop;
                     ended = true;

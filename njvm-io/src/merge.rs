@@ -41,7 +41,6 @@ pub struct MergeOptions {
     pub generator: Option<u32>,
 }
 
-/// Statistics produced by a merge operation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MergeStats {
     pub input_modules: usize,
@@ -53,7 +52,6 @@ pub struct MergeStats {
     pub output_bytes: usize,
 }
 
-/// Output of merging multiple `.nir` modules.
 #[derive(Clone, Debug)]
 pub struct MergeOutput {
     pub bytes: Vec<u8>,
@@ -200,7 +198,6 @@ fn read_record_span(words: &[u32], pos: usize) -> Result<(u16, usize, usize, usi
     Ok((opcode, payload_start, payload_len, next_pos))
 }
 
-/// Locate the start of the expr stream inside a raw function word slice.
 /// Returns `(expr_count_pos, expr_count, exprs_start)`.
 fn locate_func_streams(fn_words: &[u32]) -> Result<(usize, usize, usize), Error> {
     let mut pos = 0usize;
@@ -252,8 +249,8 @@ fn scan_function_refs(fn_words: &[u32]) -> Result<FuncRefs, Error> {
         let (opcode, p_start, p_len, next) = read_record_span(fn_words, pos)?;
         if p_len >= 1 {
             match opcode {
-                OP_CALL => refs.local_funcs.push(fn_words[p_start]),
-                OP_CALL_C => refs.extern_funcs.push(fn_words[p_start]),
+                OP_CALL | OP_RETURN_CALL => refs.local_funcs.push(fn_words[p_start]),
+                OP_CALL_C | OP_RETURN_CALL_C => refs.extern_funcs.push(fn_words[p_start]),
                 _ => {}
             }
         }
@@ -268,7 +265,10 @@ enum ExternFuncRemap {
     KeepExtern(u32),
     /// Resolved to an internal function in the merged module.
     /// `default_sig` is the merged `call_c_sigs` index of the `ExternFunc.sig`.
-    Internalized { new_func_idx: u32, default_sig: u32 },
+    Internalized {
+        new_func_idx: u32,
+        default_sig: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -298,14 +298,16 @@ fn remap_function_words(
 ) -> Result<(Vec<u32>, usize), Error> {
     let (expr_count_pos, expr_count, exprs_start) = locate_func_streams(fn_words)?;
 
-    // Quick check: does any EXPR_CALL_C get internalized?
     let mut pos = exprs_start;
     let mut has_internalized_expr_call_c = false;
     for _ in 0..expr_count {
         let (opcode, p_start, p_len, next) = read_record_span(fn_words, pos)?;
         if opcode == EXPR_CALL_C && p_len >= 1 {
             let old_ef = fn_words[p_start] as usize;
-            if matches!(ctx.ext_func_map.get(old_ef), Some(ExternFuncRemap::Internalized { .. })) {
+            if matches!(
+                ctx.ext_func_map.get(old_ef),
+                Some(ExternFuncRemap::Internalized { .. })
+            ) {
                 has_internalized_expr_call_c = true;
                 break;
             }
@@ -327,7 +329,6 @@ fn remap_function_words(
     }
 
     let mut out = Vec::with_capacity(fn_words.len() + 16);
-    // Copy params/results/locals + expr_count + raw expr stream
     out.extend_from_slice(&fn_words[..ops_start]);
 
     // Patch expr stream indices in-place inside `out`
@@ -354,7 +355,6 @@ fn remap_function_words(
                         out[p_start] = new_gi;
                     }
                     ExternGlobalRemap::InternalizedFunc(new_fid) => {
-                        // Both EXPR_EXTERN_GLOBAL_ADDR and EXPR_FUNC_ADDR have 1-word u32 payload.
                         let hdr = out[epos];
                         out[epos] = (hdr & 0xFFFF_0000) | (EXPR_FUNC_ADDR as u32);
                         out[p_start] = new_fid;
@@ -398,7 +398,7 @@ fn remap_function_words(
         let op_p = rec_start_in_ops + header_words;
 
         match opcode {
-            OP_CALL if p_len >= 1 => {
+            OP_CALL | OP_RETURN_CALL if p_len >= 1 => {
                 let old = ops_out[op_p] as usize;
                 ops_out[op_p] = ctx.func_map[old];
             }
@@ -430,10 +430,27 @@ fn remap_function_words(
             OP_MEMORY_INIT | OP_DATA_DROP if p_len >= 1 => {
                 ops_out[op_p] = ops_out[op_p].wrapping_add(ctx.data_seg_offset);
             }
-            OP_CALL_C_INDIRECT if p_len >= 1 => {
+            OP_CALL_C_INDIRECT | OP_RETURN_CALL_C_INDIRECT if p_len >= 1 => {
                 let old_sig = ops_out[op_p] as usize;
                 ops_out[op_p] = ctx.sig_map[old_sig];
             }
+            OP_RETURN_CALL_C if p_len >= 2 => match ctx.ext_func_map[ops_out[op_p] as usize] {
+                ExternFuncRemap::KeepExtern(new_ef) => ops_out[op_p] = new_ef,
+                ExternFuncRemap::Internalized {
+                    new_func_idx,
+                    default_sig,
+                } => {
+                    let callee_expr_id = next_expr_id;
+                    next_expr_id += 1;
+                    push_record(&mut out, EXPR_FUNC_ADDR, &[new_func_idx]);
+                    let args_with_count = &fn_words[p_start + 1..next];
+                    let mut payload = vec![default_sig, callee_expr_id];
+                    payload.extend_from_slice(args_with_count);
+                    ops_out.truncate(rec_start_in_ops);
+                    push_record(&mut ops_out, OP_RETURN_CALL_C_INDIRECT, &payload);
+                    internalized_count += 1;
+                }
+            },
             OP_CALL_C if p_len >= 2 => {
                 let old_ef = ops_out[op_p] as usize;
                 let sig_ov = ops_out[op_p + 1];
@@ -463,7 +480,8 @@ fn remap_function_words(
 
                         // Patch opcode in header word (low 16 bits)
                         let hdr = ops_out[rec_start_in_ops];
-                        ops_out[rec_start_in_ops] = (hdr & 0xFFFF_0000) | (OP_CALL_C_INDIRECT as u32);
+                        ops_out[rec_start_in_ops] =
+                            (hdr & 0xFFFF_0000) | (OP_CALL_C_INDIRECT as u32);
                         ops_out[op_p] = resolved_sig;
                         ops_out[op_p + 1] = callee_expr_id;
                         internalized_count += 1;
@@ -563,7 +581,7 @@ fn remap_expr_ast(e: &mut Expr, ctx: &FuncRemapCtx<'_>, internalized: &mut usize
 fn remap_ops_ast(ops: &mut [Op], ctx: &FuncRemapCtx<'_>, internalized: &mut usize) {
     for op in ops {
         match op {
-            Op::Call { func_idx, args } => {
+            Op::Call { func_idx, args } | Op::ReturnCall { func_idx, args } => {
                 *func_idx = ctx.func_map[*func_idx as usize];
                 for a in args {
                     remap_expr_ast(a, ctx, internalized);
@@ -581,6 +599,40 @@ fn remap_ops_ast(ops: &mut [Op], ctx: &FuncRemapCtx<'_>, internalized: &mut usiz
                 for a in args {
                     remap_expr_ast(a, ctx, internalized);
                 }
+            }
+            Op::ReturnCallC { func_idx, args } => {
+                for a in args.iter_mut() {
+                    remap_expr_ast(a, ctx, internalized);
+                }
+                match ctx.ext_func_map[*func_idx as usize] {
+                    ExternFuncRemap::KeepExtern(new_ef) => *func_idx = new_ef,
+                    ExternFuncRemap::Internalized {
+                        new_func_idx,
+                        default_sig,
+                    } => {
+                        *op = Op::ReturnCallCIndirect {
+                            sig_idx: default_sig,
+                            callee: Expr::FuncAddr(new_func_idx),
+                            args: std::mem::take(args),
+                        };
+                        *internalized += 1;
+                    }
+                }
+            }
+            Op::ReturnCallCIndirect {
+                sig_idx,
+                callee,
+                args,
+            } => {
+                *sig_idx = ctx.sig_map[*sig_idx as usize];
+                remap_expr_ast(callee, ctx, internalized);
+                for a in args {
+                    remap_expr_ast(a, ctx, internalized);
+                }
+            }
+            Op::OverflowArith { lhs, rhs, .. } => {
+                remap_expr_ast(lhs, ctx, internalized);
+                remap_expr_ast(rhs, ctx, internalized);
             }
             Op::CallC {
                 func_idx,
@@ -737,7 +789,6 @@ fn remap_abi_type(ty: AbiType, struct_map: &[u32]) -> AbiType {
     }
 }
 
-/// Merge multiple `.nir` v1 byte buffers into a single `.nir` v1 binary.
 pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<MergeOutput, Error> {
     if inputs.is_empty() {
         return Err(err("merge_nir_bytes requires at least one input module"));
@@ -854,7 +905,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             }
         };
 
-        // Seed from explicit root names
         for root in roots {
             if let Some(&(wm, wf, _)) = func_winners.get(root) {
                 enqueue_fn(
@@ -872,7 +922,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
                 }
             }
         }
-        // Seed from module.start if present
         for (m, p) in parsed.iter().enumerate() {
             if let Some(s) = p.meta.start {
                 enqueue_fn(
@@ -1025,7 +1074,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         }
         live_data_filter = Some(live_data_syms);
     } else {
-        // No GC: keep every non-losing function in module order
         for (m, p) in parsed.iter().enumerate() {
             for f in 0..p.func_slices.len() {
                 if func_redirect[m][f].is_none() {
@@ -1036,7 +1084,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         }
     }
 
-    // Assign dense new function indices 0..live_order.len()
     let mut new_func_id: Vec<Vec<u32>> = parsed
         .iter()
         .map(|p| vec![NONE_U32; p.func_slices.len()])
@@ -1056,7 +1103,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
     // ---- 3. Build merged metadata tables (types, ABI structs, call_c_sigs, externs, data) ----
     let mut merged = Module::with_target_layout(target_layout);
 
-    // 3a. Deduplicate types
     let mut type_intern: HashMap<FunctionType, u32> = HashMap::new();
     let mut type_maps: Vec<Vec<u32>> = Vec::with_capacity(parsed.len());
     for p in &parsed {
@@ -1075,7 +1121,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         type_maps.push(tm);
     }
 
-    // 3b. Deduplicate abi_structs and call_c_sigs
     let mut struct_intern: HashMap<AbiStructLayout, u32> = HashMap::new();
     let mut sig_intern: HashMap<CallCSig, u32> = HashMap::new();
     let mut sig_maps: Vec<Vec<u32>> = Vec::with_capacity(parsed.len());
@@ -1129,7 +1174,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         sig_maps.push(sm);
     }
 
-    // 3c. Extern functions: internalize those defined by any live winner, deduplicate the rest
     let mut ext_func_intern: HashMap<String, u32> = HashMap::new();
     let mut ext_func_maps: Vec<Vec<ExternFuncRemap>> = Vec::with_capacity(parsed.len());
     for (m, p) in parsed.iter().enumerate() {
@@ -1208,7 +1252,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
     merged.extern_tls_globals = merged_ext_tls.into_iter().collect();
     merged.extern_tls_globals.sort_unstable();
 
-    // 3e. Tables, globals, tags, imports, memories
     let mut table_offsets = Vec::with_capacity(parsed.len());
     let mut global_offsets = Vec::with_capacity(parsed.len());
     let mut tag_offsets = Vec::with_capacity(parsed.len());
@@ -1371,7 +1414,9 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
                 }
             }
             let target = match &rel.target {
-                DataRelocTarget::DataOffset(off) => DataRelocTarget::DataOffset(off + data_bases[m]),
+                DataRelocTarget::DataOffset(off) => {
+                    DataRelocTarget::DataOffset(off + data_bases[m])
+                }
                 DataRelocTarget::BssOffset(off) => DataRelocTarget::BssOffset(off + bss_bases[m]),
                 DataRelocTarget::LocalFunc(lf) => {
                     let nf = new_func_id[m][*lf as usize];
@@ -1402,7 +1447,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             });
         }
 
-        // Rebase data_label_fixups
         for fix in &p.meta.data_label_fixups {
             let nf = new_func_id[m][fix.function as usize];
             if nf == NONE_U32 {
@@ -1417,7 +1461,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         }
     }
 
-    // 3g. Exports, weak_exports, func_c_abi_sigs, elements
     let mut exported_func_names: HashSet<String> = HashSet::new();
     for (m, p) in parsed.iter().enumerate() {
         for exp in &p.meta.exports {
@@ -1502,7 +1545,8 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             ext_global_map: &ext_global_maps[m],
         };
         let (start, len) = parsed[m].func_slices[f as usize];
-        let (remapped, intern_cnt) = remap_function_words(&parsed[m].words[start..start + len], &ctx)?;
+        let (remapped, intern_cnt) =
+            remap_function_words(&parsed[m].words[start..start + len], &ctx)?;
         total_internalized += intern_cnt;
         let off = sec_func_bodies.len() as u32;
         let rlen = remapped.len() as u32;
@@ -1511,7 +1555,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         sec_func_bodies.extend_from_slice(&remapped);
     }
 
-    // ---- 5. Assemble final .nir v1 binary ----
     let mut strtab = StringTable::new();
     let sec_module_meta = encode_module_meta(&merged, &mut strtab);
     let sec_abi_info = encode_abi_info(&merged, &mut strtab);

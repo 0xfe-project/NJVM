@@ -68,7 +68,7 @@ impl SsaValue {
 ///
 /// Use [`SsaOperand::value`] / [`SsaOperand::const_idx`] to construct and
 /// [`SsaOperand::decode`] / [`SsaOperand::as_value`] to read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct SsaOperand(u32);
 
@@ -663,6 +663,13 @@ pub struct SsaCallCAbi {
     pub plan: crate::native::Plan,
     /// Optional hidden sret destination pointer evaluated before call arguments.
     pub sret_dst: Option<SsaValue>,
+    pub is_tail: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SsaCCallee {
+    Extern(u32),
+    Local(u32),
 }
 
 /// Prepared call operations.
@@ -693,7 +700,7 @@ pub enum SsaCallOp {
     },
     /// Native direct C ABI call (extern function symbol).
     CallC {
-        extern_func_idx: u32,
+        callee: SsaCCallee,
         abi: SsaCallCAbi,
         args: SsaCallArgs,
         results: SlotRange,

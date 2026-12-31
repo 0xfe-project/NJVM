@@ -30,6 +30,8 @@
 //! - Preserves IEEE-754 floating-point NaN payloads and signed-zero semantics
 //!   (no algebraic FP identity folding like `f + 0.0`).
 
+use alloc::collections::BTreeMap;
+
 use crate::collections::{vec, Vec};
 use crate::middle::ssa_ir::core::{AliasClass, Effect};
 use crate::middle::ssa_ir::ir::{
@@ -236,7 +238,7 @@ fn visit_call_uses(call: &SsaCallOp, mark: &mut impl FnMut(SsaValue)) {
     }
 }
 
-fn visit_term_uses(term: &SsaTerminator, mark: &mut impl FnMut(SsaValue)) {
+pub(crate) fn visit_term_uses(term: &SsaTerminator, mark: &mut impl FnMut(SsaValue)) {
     match term {
         SsaTerminator::Goto(edge) => visit_edge_uses(edge, mark),
         SsaTerminator::Branch {
@@ -277,7 +279,7 @@ fn visit_term_uses(term: &SsaTerminator, mark: &mut impl FnMut(SsaValue)) {
     }
 }
 
-fn visit_inst_uses(
+pub(crate) fn visit_inst_uses(
     program: &SsaProgram,
     block: &SsaBlock,
     inst: &SsaInst,
@@ -310,7 +312,7 @@ fn visit_inst_uses(
     }
 }
 
-fn visit_term_edges(term: &SsaTerminator, f: &mut impl FnMut(&SsaEdge)) {
+pub(crate) fn visit_term_edges(term: &SsaTerminator, f: &mut impl FnMut(&SsaEdge)) {
     match term {
         SsaTerminator::Goto(edge) => f(edge),
         SsaTerminator::Branch {
@@ -350,7 +352,7 @@ fn visit_term_edges_mut(term: &mut SsaTerminator, f: &mut impl FnMut(&mut SsaEdg
     }
 }
 
-fn program_has_adapter_ops(program: &SsaProgram) -> bool {
+pub(crate) fn program_has_adapter_ops(program: &SsaProgram) -> bool {
     program.blocks.iter().any(|b| {
         b.ops
             .iter()
@@ -381,7 +383,7 @@ fn const_bits_of_kind(kind: &PrimitiveOpKind) -> Option<u64> {
 /// Pure, deterministic, non-trapping integer/bitwise/compare/conversion/const
 /// primitives that have zero hidden runtime state (no globals, no tables, no
 /// GC heap, no FP NaN/rounding ambiguity, no frame-base binding).
-fn is_strictly_pure_scalar(kind: &PrimitiveOpKind) -> bool {
+pub(crate) fn is_strictly_pure_scalar(kind: &PrimitiveOpKind) -> bool {
     use PrimitiveOpKind as P;
     matches!(
         kind,
@@ -486,8 +488,8 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
         let mut remove = vec![false; block.ops.len()];
         // Track block-local NativeIntToPtr / NativePtrToInt definitions to cancel round-trips:
         // NativePtrToInt(NativeIntToPtr(x)) => x and NativeIntToPtr(NativePtrToInt(x)) => x.
-        let mut int_to_ptr_src: Vec<Option<SsaValue>> = vec![None; nv];
-        let mut ptr_to_int_src: Vec<Option<SsaValue>> = vec![None; nv];
+        let mut int_to_ptr_src: BTreeMap<u32, SsaValue> = BTreeMap::new();
+        let mut ptr_to_int_src: BTreeMap<u32, SsaValue> = BTreeMap::new();
         for (idx, inst) in block.ops.iter_mut().enumerate() {
             rewrite_operand(&mut inst.args[0], &aliases);
             rewrite_operand(&mut inst.args[1], &aliases);
@@ -512,13 +514,10 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
             let forwarded: Option<SsaValue> = match kind {
                 P::NativePtrToInt => {
                     if let Some(v) = lhs.as_value() {
-                        if let Some(orig_int) = int_to_ptr_src.get(v.0 as usize).copied().flatten()
-                        {
+                        if let Some(orig_int) = int_to_ptr_src.get(&v.0).copied() {
                             Some(orig_int)
                         } else {
-                            if let Some(slot) = ptr_to_int_src.get_mut(inst.result.0 as usize) {
-                                *slot = Some(v);
-                            }
+                            ptr_to_int_src.insert(inst.result.0, v);
                             None
                         }
                     } else {
@@ -527,13 +526,10 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
                 }
                 P::NativeIntToPtr => {
                     if let Some(v) = lhs.as_value() {
-                        if let Some(orig_ptr) = ptr_to_int_src.get(v.0 as usize).copied().flatten()
-                        {
+                        if let Some(orig_ptr) = ptr_to_int_src.get(&v.0).copied() {
                             Some(orig_ptr)
                         } else {
-                            if let Some(slot) = int_to_ptr_src.get_mut(inst.result.0 as usize) {
-                                *slot = Some(v);
-                            }
+                            int_to_ptr_src.insert(inst.result.0, v);
                             None
                         }
                     } else {
@@ -663,10 +659,6 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
     changed
 }
 
-/// Pass 2: Dead code elimination for unused pure, non-trapping primitives.
-///
-/// Drops any primitive op whose `Effect::can_eliminate(AliasClass::Unknown)` is
-/// true and whose result value has zero uses anywhere in the program.
 /// Invert an integer comparison primitive (for folding `eq(cmp(a, b), 0)` / `eqz(cmp(a, b))`).
 fn invert_int_compare(kind: &PrimitiveOpKind) -> Option<PrimitiveOpKind> {
     use PrimitiveOpKind as P;
@@ -996,7 +988,6 @@ pub(crate) fn eliminate_dead_block_params(program: &mut SsaProgram) -> bool {
         if !removed_any {
             break;
         }
-        // Strip bindings for removed params from all incoming edges.
         for block in &mut program.blocks {
             visit_term_edges_mut(&mut block.terminator, &mut |edge| {
                 edge.bindings
@@ -1038,7 +1029,6 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
     }
     let mut changed = false;
 
-    // 1. Fold Branch with identical edges to Goto.
     for block in &mut program.blocks {
         if let SsaTerminator::Branch {
             then_edge,
@@ -1053,7 +1043,6 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
         }
     }
 
-    // 2. Jump threading through empty forwarding blocks.
     let eh_handlers: Vec<bool> = {
         let mut h = vec![false; n];
         for scope in &program.try_scopes {
@@ -1142,7 +1131,6 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
         });
     }
 
-    // Re-check identical Branch targets exposed by jump threading.
     for block in &mut program.blocks {
         if let SsaTerminator::Branch {
             then_edge,
@@ -1208,7 +1196,6 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
     changed
 }
 
-/// Compute dominator sets for a CFG (Cooper-Harvey-Kennedy iterative bitset).
 fn compute_dominators(program: &SsaProgram) -> (Vec<Vec<usize>>, Vec<Vec<u64>>) {
     let n = program.blocks.len();
     let mut preds = vec![Vec::new(); n];
@@ -1274,6 +1261,7 @@ fn is_licm_hoistable(kind: &PrimitiveOpKind) -> bool {
         || matches!(
             kind,
             P::NativeExternGlobalAddr { .. }
+                | P::NativeThreadLocalLookup { .. }
                 | P::NativeLocalFuncAddr { .. }
                 | P::NativePtrAdd
                 | P::NativePtrSub
@@ -1316,7 +1304,6 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
     }
     let (preds, dom) = compute_dominators(program);
 
-    // Collect natural loops keyed by header block.
     let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
     for (tail, block) in program.blocks.iter().enumerate() {
         visit_term_edges(&block.terminator, &mut |edge| {
@@ -1376,6 +1363,11 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             continue;
         }
         let preheader = outside[0];
+        let runs_every_iteration = |block: usize| {
+            preds[header]
+                .iter()
+                .all(|&latch| !body[latch] || dominates(&dom, block, latch))
+        };
         let is_uncond_goto = matches!(
             &program.blocks[preheader].terminator,
             SsaTerminator::Goto(e) if e.target.as_usize() == header
@@ -1654,6 +1646,11 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         continue;
                     }
                     if primitive_op::stack_effect(kind).0 > 2 {
+                        continue;
+                    }
+                    if matches!(kind, PrimitiveOpKind::NativeThreadLocalLookup { .. })
+                        && !runs_every_iteration(bi)
+                    {
                         continue;
                     }
                     if matches!(
@@ -2414,7 +2411,6 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
     const MAX_CALLEE_OPS: usize = 16;
     const MAX_CALLER_OPS: usize = 256;
 
-    // Snapshot eligible single-block leaf callees.
     let eligible: Vec<Option<SsaProgram>> = programs
         .iter()
         .map(|p| {
@@ -2502,7 +2498,6 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
                     continue;
                 }
 
-                // Map callee values -> caller values.
                 let mut vmap: Vec<Option<SsaValue>> = vec![None; callee_prog.value_types.len()];
                 let mut params_ok = true;
                 for (param_val, live_arg) in callee_blk.params.iter().zip(args.live_suffix.iter()) {
@@ -2518,7 +2513,6 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
                     continue;
                 }
 
-                // Clone callee ops into caller, interning primitives & constants.
                 let mut cloned_ops = Vec::with_capacity(callee_blk.ops.len());
                 let mut clone_ok = true;
                 for c_inst in &callee_blk.ops {
@@ -2573,7 +2567,6 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
                     continue;
                 }
 
-                // Wire return value to call result.
                 match &callee_blk.terminator {
                     SsaTerminator::ReturnScalar {
                         result: SsaScalarResultLoc::Live { value, .. },

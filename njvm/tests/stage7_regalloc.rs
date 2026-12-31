@@ -1,4 +1,4 @@
-//! Stage 7 acceptance tests: Unified regalloc2 (O0 lightweight, O1 Fastalloc, O2/O3 Ion),
+//! Stage 7 acceptance tests: Unified regalloc2 (O0 lightweight, O1-O3 Ion),
 //! stress spill/reload, parallel moves, call clobbers, V128 parameter overflow, stack alignment,
 //! dual-frontend allocation records, and sum-loop disassembly + instruction/stack-access counts.
 
@@ -535,8 +535,7 @@ fn stage7_native_stress_all_opt_levels_x64_and_arm64() {
             // Verify real allocator selection per optimization level.
             let expected_alloc = match level {
                 O0 => RegisterAllocator::Legacy,
-                O1 => RegisterAllocator::Fastalloc,
-                O2 | O3 => RegisterAllocator::Ion,
+                O1 | O2 | O3 => RegisterAllocator::Ion,
             };
             for (mf, meta) in lowered
                 .module
@@ -628,6 +627,7 @@ fn stage7_forced_spill_reload_with_tight_reg_budget_executes_on_x64_and_arm64() 
                         },
                         is_native: true,
                         input_config: None,
+                        native_abi: Default::default(),
                     },
                 );
                 assert!(outcome.record.used_regalloc2);
@@ -735,8 +735,7 @@ fn stage7_dual_frontend_allocation_records_and_sum_loop_report() {
 
         let expected_alloc = match level {
             O0 => RegisterAllocator::Legacy,
-            O1 => RegisterAllocator::Fastalloc,
-            O2 | O3 => RegisterAllocator::Ion,
+            O1 | O2 | O3 => RegisterAllocator::Ion,
         };
         assert_eq!(native_rec.allocator, Some(expected_alloc));
         assert_eq!(wasm_rec.allocator, Some(expected_alloc));

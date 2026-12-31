@@ -421,6 +421,9 @@ fn falls_through(op: &Op) -> bool {
         Op::Jmp { .. }
             | Op::BrTable { .. }
             | Op::Return { .. }
+            | Op::ReturnCall { .. }
+            | Op::ReturnCallC { .. }
+            | Op::ReturnCallCIndirect { .. }
             | Op::Unreachable
             | Op::Throw { .. }
             | Op::Longjmp { .. }
@@ -438,7 +441,7 @@ fn scan(ops: &[Op], f: &mut dyn FnMut(&Op)) {
     }
 }
 
-fn child_bodies(op: &Op) -> Vec<&Vec<Op>> {
+pub(crate) fn child_bodies(op: &Op) -> Vec<&Vec<Op>> {
     let mut v = Vec::new();
     match op {
         Op::Block { body } | Op::Loop { body } => v.push(body),
@@ -465,7 +468,7 @@ fn child_bodies(op: &Op) -> Vec<&Vec<Op>> {
     v
 }
 
-fn child_bodies_mut(op: &mut Op) -> Vec<&mut Vec<Op>> {
+pub(crate) fn child_bodies_mut(op: &mut Op) -> Vec<&mut Vec<Op>> {
     let mut v = Vec::new();
     match op {
         Op::Block { body } | Op::Loop { body } => v.push(body),
@@ -510,7 +513,17 @@ macro_rules! op_exprs {
             Op::If { cond, .. } => $f(cond),
             Op::Return { vals } => vals.$iter().for_each(|e| $f(e)),
             Op::Switch { scrutinee, .. } | Op::TypeSwitch { scrutinee, .. } => $f(scrutinee),
-            Op::Call { args, .. } => args.$iter().for_each(|e| $f(e)),
+            Op::Call { args, .. } | Op::ReturnCall { args, .. } | Op::ReturnCallC { args, .. } => {
+                args.$iter().for_each(|e| $f(e))
+            }
+            Op::ReturnCallCIndirect { callee, args, .. } => {
+                $f(callee);
+                args.$iter().for_each(|e| $f(e));
+            }
+            Op::OverflowArith { lhs, rhs, .. } => {
+                $f(lhs);
+                $f(rhs);
+            }
             Op::CallIndirect { callee, args, .. } => {
                 $f(callee);
                 args.$iter().for_each(|e| $f(e));
@@ -591,7 +604,7 @@ macro_rules! op_exprs {
     };
 }
 
-fn for_each_expr(op: &Op, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn for_each_expr(op: &Op, f: &mut dyn FnMut(&Expr)) {
     op_exprs!(op, f, iter)
 }
 
@@ -669,7 +682,7 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
-fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn walk_expr_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(e);
     e.visit_operands_mut(&mut |child| walk_expr_mut(child, f));
 }

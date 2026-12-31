@@ -30,10 +30,8 @@ use crate::native::{NativeSsaFunction, NativeSsaModule, Plan};
 use crate::runtime_abi::SelfAbsoluteFunctionRange;
 use crate::sir::primitive_op::PrimitiveOpKind as P;
 use crate::target::TargetSpec;
-use alloc::collections::BTreeMap;
 use njvm_ir::{AbiStructLayout, CallCSig};
 
-/// Metadata for one lowered native function alongside its `MachineFunction`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeMachineFunctionMeta {
     pub id: MachineFuncId,
@@ -64,7 +62,6 @@ pub struct NativeMachineFunctionMeta {
     pub c_abi_param_buf_offsets: Vec<Option<u32>>,
 }
 
-/// Complete Native64 module lowered through the shared MachineIR pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoweredNativeMachineModule {
     pub target: TargetSpec,
@@ -91,7 +88,7 @@ pub fn lower_native_ssa_module(
     // Virtual-register backend config for Native64 lowering: gives lower_module a large
     // virtual GP/FP bank so SSA-to-MachineIR lowering never has to pre-spill values to
     // the stack. Real physical register assignment and selective spilling are then
-    // performed by unified regalloc2 (Fastalloc at O0/O1, Ion at O2/O3).
+    // performed by unified regalloc2 (Fastalloc at O0, Ion at O1-O3).
     let mut virtual_backend = physical_backend;
     // Functions calling `setjmp` cannot rely on transient stack-push volatile saving around
     // calls (longjmp unwinds SP after subsequent calls clobber that transient area); route
@@ -106,7 +103,6 @@ pub fn lower_native_ssa_module(
     let use_virtual_regalloc = physical_backend.gp_unit_bytes == 8
         && (level != crate::OptimizationLevel::O0 || has_setjmp);
     if use_virtual_regalloc {
-        // Reserve 128 virtual GP regs and 64 virtual FP regs (well within u8/u16 limits).
         virtual_backend.gp_volatile_dynamic = 120;
         virtual_backend.gp_preserved_dynamic = 8;
         virtual_backend.gp_internal_scratch = 2;
@@ -163,6 +159,9 @@ pub fn lower_native_ssa_module(
             },
         };
         let round16 = |n: u32| (n + 15) & !15;
+        if func.signature.ret == njvm_ir::AbiType::V128 {
+            total_frame_bytes = total_frame_bytes.max(16);
+        }
         let mut c_abi_ret_buf_offset = None;
         let mut c_abi_sret_save_offset = None;
         if let njvm_ir::AbiType::Struct(sid) = func.signature.ret {
@@ -231,7 +230,9 @@ pub fn lower_native_ssa_module(
         if threads > 1 && n >= 16 {
             let chunk = n.div_ceil(threads);
             let mut opt_progs: Vec<Option<Program>> = programs.into_iter().map(Some).collect();
-            let mut chunk_results: Vec<Result<Vec<(LowerFunctionInput, NativeMachineFunctionMeta)>, WasmError>> = Vec::new();
+            let mut chunk_results: Vec<
+                Result<Vec<(LowerFunctionInput, NativeMachineFunctionMeta)>, WasmError>,
+            > = Vec::new();
             std::thread::scope(|s| {
                 let mut handles = Vec::new();
                 for (f_chunk, p_chunk) in native_ssa
@@ -285,7 +286,7 @@ pub fn lower_native_ssa_module(
     )?;
 
     // Run shared MachineIR peepholes, unified regalloc2 (virtual -> real physical regs,
-    // Fastalloc at O0/O1, Ion at O2/O3), and preserved-clobber collection.
+    // Fastalloc at O0, Ion at O1-O3), and preserved-clobber collection.
     lowered.module.config = physical_backend;
     let run_one_regalloc = |func: &mut crate::machine::machine_ir::MachineFunction,
                             meta: &mut NativeMachineFunctionMeta|
@@ -302,6 +303,7 @@ pub fn lower_native_ssa_module(
                 },
                 is_native: true,
                 input_config: use_virtual_regalloc.then_some(virtual_backend),
+                native_abi: native_ssa.target.native_abi_regs().with_entry_params(meta),
             },
         );
         if use_virtual_regalloc && !outcome.record.whole_function {
@@ -398,6 +400,8 @@ fn needs_reg_budget_spilling(program: &Program, gp_budget: usize, fp_budget: usi
     // Reserve 2 GP and 2 FP regs for transient operands/temporaries inside ops.
     let safe_gp = gp_budget.saturating_sub(2);
     let safe_fp = fp_budget.saturating_sub(2);
+    const UNUSED: usize = usize::MAX;
+    let mut last_use = vec![UNUSED; program.value_types.len()];
 
     for block in &program.blocks {
         let mut gp_params = 0usize;
@@ -419,19 +423,17 @@ fn needs_reg_budget_spilling(program: &Program, gp_budget: usize, fp_budget: usi
         let mut live_fp = fp_params;
         let mut max_gp = gp_params;
         let mut max_fp = fp_params;
-        // Count last-use index per value in this block.
-        let mut last_use: BTreeMap<SsaValue, usize> = BTreeMap::new();
         for (i, inst) in block.ops.iter().enumerate() {
             visit_inst_uses(inst, program, block, |v| {
-                last_use.insert(v, i);
+                last_use[v.0 as usize] = i;
             });
         }
         let term_idx = block.ops.len();
         visit_term_uses(&block.terminator, |v| {
-            last_use.insert(v, term_idx);
+            last_use[v.0 as usize] = term_idx;
         });
         for &p in &block.params {
-            if !last_use.contains_key(&p) {
+            if last_use[p.0 as usize] == UNUSED {
                 if is_fp_ssa_type(program.value_types[p.0 as usize]) {
                     live_fp = live_fp.saturating_sub(1);
                 } else {
@@ -452,7 +454,7 @@ fn needs_reg_budget_spilling(program: &Program, gp_budget: usize, fp_budget: usi
                     return true;
                 }
             }
-            if inst.result.is_some() && last_use.contains_key(&inst.result) {
+            if inst.result.is_some() && last_use[inst.result.0 as usize] != UNUSED {
                 if is_fp_ssa_type(program.value_types[inst.result.0 as usize]) {
                     live_fp += 1;
                     max_fp = max_fp.max(live_fp);
@@ -461,31 +463,23 @@ fn needs_reg_budget_spilling(program: &Program, gp_budget: usize, fp_budget: usi
                     max_gp = max_gp.max(live_gp);
                 }
             }
-            // Release values whose last use is i.
             visit_inst_uses(inst, program, block, |v| {
-                if last_use.get(&v).copied() == Some(i) {
-                    // Only decrement once per value by removing from map.
+                let last = &mut last_use[v.0 as usize];
+                if *last != i {
+                    return;
                 }
-            });
-            // Exact release pass:
-            let mut freed = Vec::new();
-            for (&v, &lu) in &last_use {
-                if lu == i {
-                    freed.push(v);
-                }
-            }
-            for v in freed {
-                last_use.remove(&v);
+                *last = UNUSED;
                 if is_fp_ssa_type(program.value_types[v.0 as usize]) {
                     live_fp = live_fp.saturating_sub(1);
                 } else {
                     live_gp = live_gp.saturating_sub(1);
                 }
-            }
+            });
             if max_gp > safe_gp || max_fp > safe_fp {
                 return true;
             }
         }
+        visit_term_uses(&block.terminator, |v| last_use[v.0 as usize] = UNUSED);
     }
     false
 }
@@ -816,7 +810,6 @@ fn legalize_native_ssa_for_reg_budget(
         .checked_add((max_call_args as u32) * 16)
         .ok_or_else(|| WasmError::internal("native call arg staging overflow"))?;
 
-    // Helper to emit parallel edge copies into target block param slots.
     let emit_edge_copies = |out: &mut Program,
                             ops: &mut Vec<SsaInst>,
                             bindings: &[SsaBinding]|
@@ -905,12 +898,6 @@ fn legalize_native_ssa_for_reg_budget(
                     }
                 }
                 SsaInstView::Call(call) => {
-                    // Reload call args on demand: when a call has more live args than
-                    // the register budget, pass excess args via NativeFrameAddr spill slots
-                    // in SsaCallOperandLoc/FrameSlot? Even simpler: keep all args in
-                    // SsaCallArgs::live_suffix when they fit, and in lower_call_c_local /
-                    // lower_call_c allow NativeFrameAddr-spilled args via FrameSlot!
-                    // For now, check if we can reload directly:
                     let reload_call_args = |call_args: &SsaCallArgs,
                                             out: &mut Program,
                                             ops: &mut Vec<SsaInst>|
@@ -945,7 +932,7 @@ fn legalize_native_ssa_for_reg_budget(
                             result_types: result_types.clone(),
                         },
                         SsaCallOp::CallC {
-                            extern_func_idx,
+                            callee,
                             abi,
                             args,
                             results,
@@ -966,7 +953,7 @@ fn legalize_native_ssa_for_reg_budget(
                             let mut new_abi = abi.clone();
                             new_abi.sret_dst = sret_dst;
                             SsaCallOp::CallC {
-                                extern_func_idx: *extern_func_idx,
+                                callee: *callee,
                                 abi: new_abi,
                                 args: new_args,
                                 results: *results,

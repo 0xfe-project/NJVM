@@ -57,15 +57,14 @@ fn expect_scalar_fp_reg(
     }
 }
 
-fn encode_q_imm(addr: MachineAddr) -> Option<u32> {
-    if addr.offset < 0 {
-        return None;
+fn lane_bytes(opcode: u32) -> Result<u32, WasmError> {
+    match OpcodeFD::try_from(opcode)? {
+        OpcodeFD::V128_LOAD8_LANE | OpcodeFD::V128_STORE8_LANE => Ok(1),
+        OpcodeFD::V128_LOAD16_LANE | OpcodeFD::V128_STORE16_LANE => Ok(2),
+        OpcodeFD::V128_LOAD32_LANE | OpcodeFD::V128_STORE32_LANE => Ok(4),
+        OpcodeFD::V128_LOAD64_LANE | OpcodeFD::V128_STORE64_LANE => Ok(8),
+        _ => Err(unsupported_simd_opcode("lane access", opcode)),
     }
-    let offset = addr.offset as u32;
-    if offset > 65520 || offset & 0xf != 0 {
-        return None;
-    }
-    Some(offset / 16)
 }
 
 fn encode_scaled_imm(offset: i32, unit_bytes: u32) -> Option<u32> {
@@ -2319,6 +2318,19 @@ impl<'a> Arm64Backend<'a> {
         Ok(())
     }
 
+    fn reachable_address(
+        &mut self,
+        addr: MachineAddr,
+        unit_bytes: u32,
+    ) -> Result<(Arm64Reg, u32), WasmError> {
+        if let Some(imm12) = encode_scaled_imm(addr.offset, unit_bytes) {
+            return Ok((self.map_gp_reg(addr.base)?, imm12));
+        }
+        let address = *self.gp_scratch.scoped_alloc();
+        self.lower_addr_into(address, addr)?;
+        Ok((address, 0))
+    }
+
     fn lower_simd_load_native(
         &mut self,
         opcode: u32,
@@ -2328,23 +2340,12 @@ impl<'a> Arm64Backend<'a> {
         let dst_fp = self.map_fp_reg(dst)?;
         match OpcodeFD::try_from(opcode)? {
             OpcodeFD::V128_LOAD => {
-                if let Some(imm12) = encode_q_imm(addr) {
-                    self.core
-                        .text
-                        .emit_u32(enc::ldr_q(dst_fp, self.map_gp_reg(addr.base)?, imm12));
-                    return Ok(());
-                }
-                Err(WasmError::internal(
-                    "arm64 v128.load currently requires an immediate-offset address",
-                ))
+                let (base, imm12) = self.reachable_address(addr, 16)?;
+                self.core.text.emit_u32(enc::ldr_q(dst_fp, base, imm12));
+                Ok(())
             }
             OpcodeFD::V128_LOAD8X8_S | OpcodeFD::V128_LOAD8X8_U => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 8) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load8x8_* requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 8)?;
                 let tmp = self.fp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldr_d(*tmp, base, imm12));
                 let op = match OpcodeFD::try_from(opcode)? {
@@ -2356,12 +2357,7 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_LOAD16X4_S | OpcodeFD::V128_LOAD16X4_U => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 8) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load16x4_* requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 8)?;
                 let tmp = self.fp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldr_d(*tmp, base, imm12));
                 let op = match OpcodeFD::try_from(opcode)? {
@@ -2373,12 +2369,7 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_LOAD32X2_S | OpcodeFD::V128_LOAD32X2_U => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 8) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load32x2_* requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 8)?;
                 let tmp = self.fp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldr_d(*tmp, base, imm12));
                 let op = match OpcodeFD::try_from(opcode)? {
@@ -2390,60 +2381,35 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_LOAD8_SPLAT => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 1) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load8_splat requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 1)?;
                 let raw = self.gp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldrb_imm(*raw, base, imm12));
                 self.core.text.emit_u32(enc::dup_16b_from_gp(dst_fp, *raw));
                 Ok(())
             }
             OpcodeFD::V128_LOAD16_SPLAT => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 2) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load16_splat requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 2)?;
                 let raw = self.gp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldrh_imm(*raw, base, imm12));
                 self.core.text.emit_u32(enc::dup_8h_from_gp(dst_fp, *raw));
                 Ok(())
             }
             OpcodeFD::V128_LOAD32_SPLAT => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 4) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load32_splat requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 4)?;
                 let raw = self.gp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldr_32(*raw, base, imm12));
                 self.core.text.emit_u32(enc::dup_4s_from_gp(dst_fp, *raw));
                 Ok(())
             }
             OpcodeFD::V128_LOAD64_SPLAT => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 8) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load64_splat requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 8)?;
                 let raw = self.gp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldr_64(*raw, base, imm12));
                 self.core.text.emit_u32(enc::dup_2d_from_gp(dst_fp, *raw));
                 Ok(())
             }
             OpcodeFD::V128_LOAD32_ZERO => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 4) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load32_zero requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 4)?;
                 let raw = self.gp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldr_32(*raw, base, imm12));
                 self.core
@@ -2455,12 +2421,7 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_LOAD64_ZERO => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 8) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load64_zero requires an immediate-offset address",
-                    ));
-                };
-                let base = self.map_gp_reg(addr.base)?;
+                let (base, imm12) = self.reachable_address(addr, 8)?;
                 let raw = self.gp_scratch.scoped_alloc().detach();
                 self.core.text.emit_u32(enc::ldr_64(*raw, base, imm12));
                 self.core
@@ -2484,15 +2445,9 @@ impl<'a> Arm64Backend<'a> {
         let src_fp = expect_v128_reg(self, src, "arm64 SIMD store needs a vector source")?;
         match OpcodeFD::try_from(opcode)? {
             OpcodeFD::V128_STORE => {
-                if let Some(imm12) = encode_q_imm(addr) {
-                    self.core
-                        .text
-                        .emit_u32(enc::str_q(src_fp, self.map_gp_reg(addr.base)?, imm12));
-                    return Ok(());
-                }
-                Err(WasmError::internal(
-                    "arm64 v128.store currently requires an immediate-offset address",
-                ))
+                let (base, imm12) = self.reachable_address(addr, 16)?;
+                self.core.text.emit_u32(enc::str_q(src_fp, base, imm12));
+                Ok(())
             }
             _ => Err(unsupported_simd_opcode("store", opcode)),
         }
@@ -2513,15 +2468,10 @@ impl<'a> Arm64Backend<'a> {
                 .text
                 .emit_u32(enc::orr_16b(dst_fp, vector_fp, vector_fp));
         }
-        let base = self.map_gp_reg(addr.base)?;
-        let raw = self.gp_scratch.scoped_alloc().detach();
+        let (base, imm12) = self.reachable_address(addr, lane_bytes(opcode)?)?;
+        let raw = self.gp_scratch.scoped_alloc_excluding(base).detach();
         match OpcodeFD::try_from(opcode)? {
             OpcodeFD::V128_LOAD8_LANE => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 1) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load8_lane requires an immediate-offset address",
-                    ));
-                };
                 self.core.text.emit_u32(enc::ldrb_imm(*raw, base, imm12));
                 self.core
                     .text
@@ -2529,11 +2479,6 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_LOAD16_LANE => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 2) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load16_lane requires an immediate-offset address",
-                    ));
-                };
                 self.core.text.emit_u32(enc::ldrh_imm(*raw, base, imm12));
                 self.core
                     .text
@@ -2541,11 +2486,6 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_LOAD32_LANE => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 4) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load32_lane requires an immediate-offset address",
-                    ));
-                };
                 self.core.text.emit_u32(enc::ldr_32(*raw, base, imm12));
                 self.core
                     .text
@@ -2553,11 +2493,6 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_LOAD64_LANE => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 8) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.load64_lane requires an immediate-offset address",
-                    ));
-                };
                 self.core.text.emit_u32(enc::ldr_64(*raw, base, imm12));
                 self.core
                     .text
@@ -2577,15 +2512,10 @@ impl<'a> Arm64Backend<'a> {
     ) -> Result<(), WasmError> {
         let vector_fp =
             expect_v128_reg(self, vector, "arm64 SIMD store-lane needs a vector input")?;
-        let base = self.map_gp_reg(addr.base)?;
-        let raw = self.gp_scratch.scoped_alloc().detach();
+        let (base, imm12) = self.reachable_address(addr, lane_bytes(opcode)?)?;
+        let raw = self.gp_scratch.scoped_alloc_excluding(base).detach();
         match OpcodeFD::try_from(opcode)? {
             OpcodeFD::V128_STORE8_LANE => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 1) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.store8_lane requires an immediate-offset address",
-                    ));
-                };
                 self.core
                     .text
                     .emit_u32(enc::umov_lane_to_gp(*raw, vector_fp, lane, 1));
@@ -2593,11 +2523,6 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_STORE16_LANE => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 2) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.store16_lane requires an immediate-offset address",
-                    ));
-                };
                 self.core
                     .text
                     .emit_u32(enc::umov_lane_to_gp(*raw, vector_fp, lane, 2));
@@ -2605,11 +2530,6 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_STORE32_LANE => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 4) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.store32_lane requires an immediate-offset address",
-                    ));
-                };
                 self.core
                     .text
                     .emit_u32(enc::umov_lane_to_gp(*raw, vector_fp, lane, 4));
@@ -2617,11 +2537,6 @@ impl<'a> Arm64Backend<'a> {
                 Ok(())
             }
             OpcodeFD::V128_STORE64_LANE => {
-                let Some(imm12) = encode_scaled_imm(addr.offset, 8) else {
-                    return Err(WasmError::internal(
-                        "arm64 v128.store64_lane requires an immediate-offset address",
-                    ));
-                };
                 self.core
                     .text
                     .emit_u32(enc::umov_lane_to_gp(*raw, vector_fp, lane, 8));

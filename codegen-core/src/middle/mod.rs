@@ -19,15 +19,18 @@ pub mod ssa_ir {
 mod shared_ssa;
 pub(crate) mod wasm_types;
 
+mod bits;
 mod budget;
 mod cfg;
 mod cleanup;
 mod counter_forward;
 mod discipline;
+mod divide;
 mod final_signals;
 mod joint_plan;
 mod optimize;
 pub mod ssa_passes;
+mod truth;
 
 pub(crate) fn optimize_ssa_program_for_machine(
     program: &mut ssa_ir::SsaProgram,

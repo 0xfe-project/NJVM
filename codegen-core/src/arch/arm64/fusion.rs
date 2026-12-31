@@ -10,6 +10,8 @@ use crate::machine::machine_ir::{
     MachineSign, MachineStorageType, MachineValue, MACHINE_MEM0_BASE_REG,
 };
 
+use njvm_ir::OverflowOp;
+
 use super::{
     enc::{self, Cond},
     reg::Arm64Reg,
@@ -598,6 +600,10 @@ pub(super) fn map_int_cond(kind: MachineCompareKind, sign: MachineSign) -> Cond 
         (MachineCompareKind::Le, MachineSign::Unsigned) => Cond::Ls,
         (MachineCompareKind::Ge, MachineSign::Signed) => Cond::Ge,
         (MachineCompareKind::Ge, MachineSign::Unsigned) => Cond::Hs,
+        (MachineCompareKind::Overflows(OverflowOp::Mul), _) => Cond::Ne,
+        (MachineCompareKind::Overflows(_), MachineSign::Signed) => Cond::Vs,
+        (MachineCompareKind::Overflows(OverflowOp::Add), MachineSign::Unsigned) => Cond::Hs,
+        (MachineCompareKind::Overflows(OverflowOp::Sub), MachineSign::Unsigned) => Cond::Lo,
     }
 }
 
@@ -609,6 +615,7 @@ pub(super) fn map_float_cond(kind: MachineCompareKind) -> Cond {
         MachineCompareKind::Gt => Cond::Gt,
         MachineCompareKind::Le => Cond::Ls,
         MachineCompareKind::Ge => Cond::Ge,
+        MachineCompareKind::Overflows(_) => unreachable!("floats do not overflow into a flag"),
     }
 }
 

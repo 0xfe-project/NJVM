@@ -453,6 +453,7 @@ fn bounded_max(
             MachineCompareKind::Lt => MachineCompareKind::Ge,
             MachineCompareKind::Gt => MachineCompareKind::Le,
             MachineCompareKind::Le => MachineCompareKind::Gt,
+            MachineCompareKind::Overflows(_) => return None,
         }
     };
     match continue_kind {

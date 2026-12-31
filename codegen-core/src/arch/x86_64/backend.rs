@@ -28,6 +28,7 @@ use super::{
     gp_scratch::GpScratchPool,
     reg::X86Reg,
 };
+use crate::arch::common::overflow::overflow_checked_arithmetic;
 #[cfg(debug_assertions)]
 use crate::arch::common::types::DebugRegion;
 use crate::arch::common::{
@@ -79,6 +80,7 @@ pub struct X86_64Backend<'a> {
     /// at the recorded width, valid only while the text cursor
     /// sits at the recorded position. Emission invalidates the entry unless
     /// a flags-preserving operation explicitly carries the proof forward.
+    pub(super) overflow_flags_at: Option<usize>,
     pub(super) int_flags: Option<(MachineIntWidth, X86Reg, usize)>,
     /// Jump tables pending emission. Entry words flush after the function
     /// body next to the FP literal pool so table data never sits in the
@@ -237,6 +239,7 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
             fp_literals: collections::Vec::new(),
             fp_literal_fixups: collections::Vec::new(),
             int_flags: None,
+            overflow_flags_at: None,
             pending_jump_tables: collections::Vec::new(),
             pending_op: None,
             narrow_equality: None,
@@ -452,6 +455,7 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
         // not promise the same flags. Position stamps only prove reuse
         // within the current block.
         self.int_flags = None;
+        self.overflow_flags_at = None;
         self.core.current_block = Some(block.id);
         self.core.current_edge_target = None;
         self.core.reset_block_fp_state(block)?;
@@ -712,7 +716,13 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
                 self.branch_load_compare = plan;
             } else {
                 self.core.current_op_index = Some(prev_index);
-                self.lower_inst(prev)?;
+                match overflow_checked_arithmetic(prev, term) {
+                    Some(checked) => {
+                        self.lower_overflow_checked(&checked, Some(self.map_gp_reg(checked.dst)?))?;
+                        self.overflow_flags_at = Some(self.core.text.len());
+                    }
+                    None => self.lower_inst(prev)?,
+                }
                 self.gp_scratch.assert_all_free();
                 self.fp_scratch.assert_all_free();
             }

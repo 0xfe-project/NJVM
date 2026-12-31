@@ -1049,6 +1049,16 @@ impl<'a> BlockLowerContext<'a> {
                 });
                 LeafLowering::InPlace
             }
+            P::NativeThreadLocalLookup { global_idx } => {
+                let dst = self.alloc_result_value(single_result(results)?)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::NativeThreadLocalLookup {
+                        dst,
+                        global_idx: *global_idx,
+                    },
+                });
+                LeafLowering::InPlace
+            }
             P::NativeLocalFuncAddr { func_idx } => {
                 let dst = self.alloc_result_value(single_result(results)?)?;
                 self.emit_machine_inst(MachineInst {
@@ -1119,14 +1129,13 @@ impl<'a> BlockLowerContext<'a> {
                     8 => crate::machine::machine_ir::MachineMemWidth::U64,
                     _ => return Err(WasmError::invalid("invalid native atomic width")),
                 };
+                let scratch = self.borrow_free_gp_dynamic_regs(1)?;
+                let base = self.atomic_address(base, *offset, scratch[0]);
                 let dst = self.alloc_result_value(single_result(results)?)?;
                 self.emit_machine_inst(MachineInst {
                     kind: MachineInstKind::AtomicLoad {
                         dst,
-                        addr: MachineAddr {
-                            base,
-                            offset: *offset,
-                        },
+                        addr: MachineAddr { base, offset: 0 },
                         width: mem_width,
                     },
                 });
@@ -1143,12 +1152,11 @@ impl<'a> BlockLowerContext<'a> {
                     8 => crate::machine::machine_ir::MachineMemWidth::U64,
                     _ => return Err(WasmError::invalid("invalid native atomic width")),
                 };
+                let scratch = self.borrow_free_gp_dynamic_regs(1)?;
+                let base = self.atomic_address(base, *offset, scratch[0]);
                 self.emit_machine_inst(MachineInst {
                     kind: MachineInstKind::AtomicStore {
-                        addr: MachineAddr {
-                            base,
-                            offset: *offset,
-                        },
+                        addr: MachineAddr { base, offset: 0 },
                         src,
                         width: mem_width,
                     },
@@ -1175,17 +1183,27 @@ impl<'a> BlockLowerContext<'a> {
                     5 => crate::machine::machine_ir::AtomicRmwOp::Xchg,
                     _ => return Err(WasmError::invalid("invalid native atomic rmw op")),
                 };
-                let dst = self.alloc_result_value(single_result(results)?)?;
+                let scratch = self.borrow_free_gp_dynamic_regs(2)?;
+                let base = self.atomic_address(base, *offset, scratch[0]);
+                let old = scratch[1];
+                let result = single_result(results)?;
+                let ty = lir_value_storage_type(self.program(), result);
+                let dst = self.alloc_result_value(result)?;
                 self.emit_machine_inst(MachineInst {
                     kind: MachineInstKind::AtomicRmw {
-                        dst,
-                        addr: MachineAddr {
-                            base,
-                            offset: *offset,
-                        },
+                        dst: old,
+                        addr: MachineAddr { base, offset: 0 },
                         width: mem_width,
                         op: rmw_op,
                         src,
+                    },
+                });
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::Move {
+                        owner: MachineRegOwner::LinearValue,
+                        ty,
+                        dst,
+                        src: MachineValue::Reg(old),
                     },
                 });
                 LeafLowering::InPlace
@@ -1202,17 +1220,27 @@ impl<'a> BlockLowerContext<'a> {
                     8 => crate::machine::machine_ir::MachineMemWidth::U64,
                     _ => return Err(WasmError::invalid("invalid native atomic width")),
                 };
-                let dst = self.alloc_result_value(single_result(results)?)?;
+                let scratch = self.borrow_free_gp_dynamic_regs(2)?;
+                let base = self.atomic_address(base, *offset, scratch[0]);
+                let old = scratch[1];
+                let result = single_result(results)?;
+                let ty = lir_value_storage_type(self.program(), result);
+                let dst = self.alloc_result_value(result)?;
                 self.emit_machine_inst(MachineInst {
                     kind: MachineInstKind::AtomicCmpxchg {
-                        dst,
-                        addr: MachineAddr {
-                            base,
-                            offset: *offset,
-                        },
+                        dst: old,
+                        addr: MachineAddr { base, offset: 0 },
                         width: mem_width,
                         expected,
                         replacement,
+                    },
+                });
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::Move {
+                        owner: MachineRegOwner::LinearValue,
+                        ty,
+                        dst,
+                        src: MachineValue::Reg(old),
                     },
                 });
                 LeafLowering::InPlace
@@ -1273,6 +1301,22 @@ impl<'a> BlockLowerContext<'a> {
             }
         };
         Ok(Some(lowered))
+    }
+
+    fn atomic_address(&mut self, base: MachineReg, offset: i32, address: MachineReg) -> MachineReg {
+        if offset == 0 {
+            return base;
+        }
+        self.emit_machine_inst(MachineInst {
+            kind: MachineInstKind::IntBinary {
+                width: self.gp_word_int_width(),
+                op: crate::machine::machine_ir::MachineIntBinaryOp::Add,
+                dst: address,
+                lhs: MachineValue::Reg(base),
+                rhs: MachineValue::Imm64(offset as i64 as u64),
+            },
+        });
+        address
     }
 
     #[inline]

@@ -168,6 +168,26 @@ Each entry in `FUNC_BODIES` begins with a compact function header:
 - `0x122` (reserved — raw syscalls are disallowed to keep `.nir` strictly cross-platform)
 - `0x123 Const` (`ty, const_tag, val_words...`)
 - `0x124 Drop` (`val_id`)
+- `0x125 ReturnCall` (`func_idx, arg_count, arg_ids...`)
+- `0x126 ReturnCallC` (`func_idx, arg_count, arg_ids...`)
+- `0x127 ReturnCallCIndirect` (`sig_idx, callee_id, arg_count, arg_ids...`)
+- `0x128 OverflowArith` (`overflow_op, ty, lhs_id, rhs_id, value_local, overflowed_local`)
+
+#### Tail calls
+
+`ReturnCall`, `ReturnCallC` and `ReturnCallCIndirect` end a block as `Return` does. `func_idx` and `sig_idx` index what they index in `Call`, `CallC` and `CallCIndirect`. At every optimization level the frame of the caller is gone before control reaches the callee, so a chain of tail calls uses no stack; an address of the caller's frame passed to the callee dangles. A backend that cannot do this refuses the module, it never compiles an ordinary call instead.
+
+The verifier requires that the callee returns what the caller returns:
+
+- a scalar or void callee has the result types of the caller, and the caller has no aggregate C return;
+- a callee that returns an aggregate needs a caller whose `func_c_abi_sigs` entry returns an aggregate of the same layout. There is no destination operand: the callee writes to where the caller itself was asked to return;
+- the callee of `ReturnCall` has no aggregate parameter or result in `func_c_abi_sigs`. Name such a function with `ReturnCallCIndirect` and `FuncAddr`, as in an ordinary call.
+
+Native targets further refuse a callee whose arguments need more stack than the caller's own parameters, and an aggregate argument that the C ABI passes as a pointer to a copy (AAPCS64 over 16 bytes, Win64 other than 1, 2, 4 or 8 bytes), because the copy would have to live in the caller's frame. Wasm32 has `ReturnCall` only, as the `return_call` instruction. GPU targets have none.
+
+#### Overflow
+
+`OverflowArith` computes `lhs op rhs` with `overflow_op` `0 = Add`, `1 = Sub`, `2 = Mul` and `ty` one of `I32`, `U32`, `I64`, `U64`. Both operands are evaluated, left first, before either local is written. `value_local` (of type `ty`) receives the wrapped result, `overflowed_local` (of type `I32`, another local) receives 1 when the exact result does not fit `ty` and 0 otherwise. When the flag is only branched on, put the `JmpIf` on `LocalGet(overflowed_local)` right after the op to get one flag-setting instruction and one branch.
 
 ---
 

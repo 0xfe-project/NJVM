@@ -38,6 +38,8 @@ mod cache_loop_frame_words;
 mod copy_propagate;
 mod deduplicate_constants;
 mod eliminate_dead_params;
+pub(crate) use eliminate_dead_params::visit_edges;
+pub(in crate::machine) use eliminate_dead_params::visit_edges_mut;
 mod eliminate_overwritten_frame_stores;
 mod fold_induction_offsets;
 mod forward_edge_stored_values;

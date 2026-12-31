@@ -22,6 +22,7 @@ pub struct Argument {
     /// AAPCS64 caller-owned copy, addressed relative to outgoing SP.
     pub copy: Option<u32>,
     pub size: u32,
+    pub is_aggregate: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -271,6 +272,7 @@ fn classify_win64(ls: &[AbiStructLayout], sig: &CallCSig) -> Result<Plan> {
             pieces,
             size,
             copy: indirect.then_some(0),
+            is_aggregate: matches!(t, Struct(_)),
         });
     }
     for a in &mut args {
@@ -377,20 +379,31 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
                 }
             }
             let bytes = if indirect { 8 } else { size };
-            stack = round(stack, if indirect { 8 } else { align.max(8) });
+            let in_fp_registers = nf > 0 && ng == 0;
+            let packs_tightly = darwin_arm
+                && !force_stack
+                && !indirect
+                && (in_fp_registers || !matches!(t, Struct(_)));
+            let slot = if packs_tightly { align } else { align.max(8) };
+            stack = round(stack, if indirect { 8 } else { slot });
             pieces = vec![Piece {
                 place: Place::Stack(stack),
                 offset: 0,
                 bytes,
             }];
             stack = stack
-                .checked_add(round(bytes, 8))
+                .checked_add(if packs_tightly {
+                    bytes
+                } else {
+                    round(bytes, 8)
+                })
                 .ok_or(bad("frame overflow"))?;
         }
         args.push(Argument {
             pieces,
             size,
             copy: indirect.then_some(0),
+            is_aggregate: matches!(t, Struct(_)),
         });
     }
     for a in &mut args {

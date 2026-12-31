@@ -1,4 +1,4 @@
-use super::inst::MachineInst;
+use super::inst::{MachineInst, MachineInstKind};
 use crate::collections;
 
 use super::abi::{MachineCallArgs, MachineCallResults, MachineReturnValue};
@@ -200,4 +200,15 @@ pub struct MachineBlock {
     pub params: collections::Vec<MachineBlockParam>,
     pub ops: collections::Vec<MachineInst>,
     pub terminator: MachineTerminator,
+}
+
+impl MachineBlock {
+    pub fn ends_in_tail_call(&self) -> bool {
+        self.ops.last().is_some_and(|inst| {
+            matches!(
+                inst.kind,
+                MachineInstKind::NativeCallC { is_tail: true, .. }
+            )
+        })
+    }
 }

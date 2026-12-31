@@ -2397,6 +2397,24 @@ impl Cx<'_, '_> {
                     s.drop();
                 }
             }
+            Op::ReturnCall { func_idx, args } => {
+                let params = self.func_sig(*func_idx)?.0.to_vec();
+                self.args(s, args, &params)?;
+                s.return_call(*func_idx);
+            }
+            Op::ReturnCallC { .. } => {
+                return Err(EraseErrorKind::Unsupported { op: "ReturnCallC" })
+            }
+            Op::ReturnCallCIndirect { .. } => {
+                return Err(EraseErrorKind::Unsupported {
+                    op: "ReturnCallCIndirect",
+                })
+            }
+            Op::OverflowArith { .. } => {
+                return Err(EraseErrorKind::Unsupported {
+                    op: "OverflowArith",
+                })
+            }
             Op::CallIndirect { type_idx, table_idx, callee, args } => {
                 let r = self.call_indirect(s, *type_idx, *table_idx, callee, args)?;
                 for _ in &r {
