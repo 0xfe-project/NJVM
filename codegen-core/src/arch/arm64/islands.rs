@@ -1,5 +1,5 @@
-use alloc::collections::BTreeMap;
 use crate::error::WasmError;
+use alloc::collections::BTreeMap;
 
 use super::backend::{Arm64Backend, BranchFixup, BranchFixupKind};
 use super::{enc, reg::Arm64Reg};

@@ -8,11 +8,11 @@
 use crate::{
     backend::BackendConfig,
     error::WasmError,
-    machine::NativeAbiRegs,
     machine::machine_ir::{
         gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
         MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
     },
+    machine::NativeAbiRegs,
 };
 
 use super::callconv;

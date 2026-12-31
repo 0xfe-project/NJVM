@@ -822,10 +822,7 @@ fn lower_function(
                         }
                     }
                     SsaCallOp::CallC {
-                        callee,
-                        abi,
-                        args,
-                        ..
+                        callee, abi, args, ..
                     } => {
                         let live_result = inst.result.is_some().then_some(inst.result);
                         lower.lower_call_c(Some(*callee), None, abi, args, live_result)?;

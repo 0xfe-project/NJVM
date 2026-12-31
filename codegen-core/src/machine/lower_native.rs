@@ -233,7 +233,9 @@ pub fn lower_native_ssa_module(
         if threads > 1 && n >= 16 {
             let chunk = n.div_ceil(threads);
             let mut opt_progs: Vec<Option<Program>> = programs.into_iter().map(Some).collect();
-            let mut chunk_results: Vec<Result<Vec<(LowerFunctionInput, NativeMachineFunctionMeta)>, WasmError>> = Vec::new();
+            let mut chunk_results: Vec<
+                Result<Vec<(LowerFunctionInput, NativeMachineFunctionMeta)>, WasmError>,
+            > = Vec::new();
             std::thread::scope(|s| {
                 let mut handles = Vec::new();
                 for (f_chunk, p_chunk) in native_ssa

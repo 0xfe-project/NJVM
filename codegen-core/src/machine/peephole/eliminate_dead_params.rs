@@ -196,7 +196,10 @@ fn block_index_for_id(lookup: &[(MachineBlockId, usize)], id: MachineBlockId) ->
         .map(|index| lookup[index].1)
 }
 
-pub(in crate::machine) fn visit_edges(terminator: &MachineTerminator, mut visit: impl FnMut(&MachineEdge)) {
+pub(in crate::machine) fn visit_edges(
+    terminator: &MachineTerminator,
+    mut visit: impl FnMut(&MachineEdge),
+) {
     match terminator {
         MachineTerminator::Jump(edge) => visit(edge),
         MachineTerminator::Branch {
