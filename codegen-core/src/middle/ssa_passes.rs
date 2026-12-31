@@ -30,6 +30,8 @@
 //! - Preserves IEEE-754 floating-point NaN payloads and signed-zero semantics
 //!   (no algebraic FP identity folding like `f + 0.0`).
 
+use alloc::collections::BTreeMap;
+
 use crate::collections::{vec, Vec};
 use crate::middle::ssa_ir::core::{AliasClass, Effect};
 use crate::middle::ssa_ir::ir::{
@@ -486,8 +488,8 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
         let mut remove = vec![false; block.ops.len()];
         // Track block-local NativeIntToPtr / NativePtrToInt definitions to cancel round-trips:
         // NativePtrToInt(NativeIntToPtr(x)) => x and NativeIntToPtr(NativePtrToInt(x)) => x.
-        let mut int_to_ptr_src: Vec<Option<SsaValue>> = vec![None; nv];
-        let mut ptr_to_int_src: Vec<Option<SsaValue>> = vec![None; nv];
+        let mut int_to_ptr_src: BTreeMap<u32, SsaValue> = BTreeMap::new();
+        let mut ptr_to_int_src: BTreeMap<u32, SsaValue> = BTreeMap::new();
         for (idx, inst) in block.ops.iter_mut().enumerate() {
             rewrite_operand(&mut inst.args[0], &aliases);
             rewrite_operand(&mut inst.args[1], &aliases);
@@ -512,13 +514,10 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
             let forwarded: Option<SsaValue> = match kind {
                 P::NativePtrToInt => {
                     if let Some(v) = lhs.as_value() {
-                        if let Some(orig_int) = int_to_ptr_src.get(v.0 as usize).copied().flatten()
-                        {
+                        if let Some(orig_int) = int_to_ptr_src.get(&v.0).copied() {
                             Some(orig_int)
                         } else {
-                            if let Some(slot) = ptr_to_int_src.get_mut(inst.result.0 as usize) {
-                                *slot = Some(v);
-                            }
+                            ptr_to_int_src.insert(inst.result.0, v);
                             None
                         }
                     } else {
@@ -527,13 +526,10 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
                 }
                 P::NativeIntToPtr => {
                     if let Some(v) = lhs.as_value() {
-                        if let Some(orig_ptr) = ptr_to_int_src.get(v.0 as usize).copied().flatten()
-                        {
+                        if let Some(orig_ptr) = ptr_to_int_src.get(&v.0).copied() {
                             Some(orig_ptr)
                         } else {
-                            if let Some(slot) = int_to_ptr_src.get_mut(inst.result.0 as usize) {
-                                *slot = Some(v);
-                            }
+                            int_to_ptr_src.insert(inst.result.0, v);
                             None
                         }
                     } else {

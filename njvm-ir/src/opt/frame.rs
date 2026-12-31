@@ -1,6 +1,6 @@
 use super::cfg::{self, Block};
 use crate::collections::{vec, Vec};
-use crate::computed_goto::for_each_expr_mut;
+use crate::computed_goto::{for_each_expr, for_each_expr_mut, visit_expr};
 use crate::expr::Expr;
 use crate::module::{ExternGlobal, Function};
 use crate::op::Op;
@@ -78,8 +78,67 @@ enum Mode<'a> {
     Rewrite(&'a [Slot]),
 }
 
+struct AddressLocals {
+    places: Vec<Option<usize>>,
+    count: usize,
+}
+
+impl AddressLocals {
+    fn of(ops: &[Op], frame: u32, locals: usize) -> Self {
+        let mut found = AddressLocals {
+            places: vec![None; locals],
+            count: 0,
+        };
+        loop {
+            let before = found.count;
+            for o in ops {
+                if let Op::LocalSet { idx, val } = o {
+                    found.assigned(*idx, val, frame);
+                }
+                for_each_expr(o, &mut |e| {
+                    visit_expr(e, &mut |x| {
+                        if let Expr::LocalTee { idx, val } = x {
+                            found.assigned(*idx, val, frame);
+                        }
+                    })
+                });
+            }
+            if found.count == before {
+                return found;
+            }
+        }
+    }
+
+    fn place(&self, local: u32) -> Option<usize> {
+        self.places.get(local as usize).copied().flatten()
+    }
+
+    fn assigned(&mut self, local: u32, val: &Expr, frame: u32) {
+        if self.place(local).is_none() && self.may_be_in_frame(val, frame) {
+            self.places[local as usize] = Some(self.count);
+            self.count += 1;
+        }
+    }
+
+    fn may_be_in_frame(&self, e: &Expr, frame: u32) -> bool {
+        match e {
+            Expr::LocalGet(i) => self.place(*i).is_some(),
+            Expr::ExternGlobalAddr(global) => *global == frame,
+            Expr::LocalTee { val, .. } => self.may_be_in_frame(val, frame),
+            Expr::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub,
+                lhs,
+                ty: Type::Ptr,
+                ..
+            } => self.may_be_in_frame(lhs, frame),
+            _ => false,
+        }
+    }
+}
+
 struct Walker<'a, 'b> {
     frame: u32,
+    address_locals: &'a AddressLocals,
     locals: &'a [Type],
     addresses: &'b mut [Address],
     mode: Mode<'a>,
@@ -207,6 +266,18 @@ fn length_constant(e: &Expr) -> Option<i64> {
 }
 
 impl Walker<'_, '_> {
+    fn address_of(&self, local: u32) -> Address {
+        self.address_locals
+            .place(local)
+            .map_or(Address::Elsewhere, |place| self.addresses[place])
+    }
+
+    fn assign(&mut self, local: u32, address: Address) {
+        if let Some(place) = self.address_locals.place(local) {
+            self.addresses[place] = address;
+        }
+    }
+
     fn slot_at(&self, start: i64) -> Option<&Slot> {
         let Mode::Rewrite(slots) = &self.mode else {
             return None;
@@ -242,11 +313,11 @@ impl Walker<'_, '_> {
 
     fn expr(&mut self, e: &mut Expr) -> Address {
         match e {
-            Expr::LocalGet(i) => self.addresses[*i as usize],
+            Expr::LocalGet(i) => self.address_of(*i),
             Expr::ExternGlobalAddr(global) if *global == self.frame => Address::Frame(0),
             Expr::LocalTee { idx, val } => {
                 let address = self.expr(val);
-                self.addresses[*idx as usize] = address;
+                self.assign(*idx, address);
                 address
             }
             Expr::Binary {
@@ -303,7 +374,7 @@ impl Walker<'_, '_> {
         match o {
             Op::LocalSet { idx, val } => {
                 let address = self.expr(val);
-                self.addresses[*idx as usize] = address;
+                self.assign(*idx, address);
                 return;
             }
             Op::Drop { val } => {
@@ -355,13 +426,14 @@ impl Walker<'_, '_> {
             _ => for_each_expr_mut(o, &mut |e| self.operand(e)),
         }
         for written in o.written_locals().into_iter().flatten() {
-            self.addresses[written as usize] = Address::Elsewhere;
+            self.assign(written, Address::Elsewhere);
         }
     }
 }
 
 struct Flow {
     frame: u32,
+    address_locals: AddressLocals,
     blocks: Vec<Block>,
     entry: Vec<Vec<Address>>,
 }
@@ -370,10 +442,14 @@ impl Flow {
     fn of(ops: &mut [Op], frame: u32, locals: &[Type]) -> Flow {
         let blocks = cfg::split_basic(ops);
         let successors = cfg::successors(ops, &blocks);
-        let mut entry = vec![vec![Address::Unreached; locals.len()]; blocks.len()];
-        entry[0] = vec![Address::Elsewhere; locals.len()];
+        let address_locals = AddressLocals::of(ops, frame, locals.len());
+        let mut entry = vec![vec![Address::Unreached; address_locals.count]; blocks.len()];
+        entry[0] = vec![Address::Elsewhere; address_locals.count];
+        let mut reached = vec![false; blocks.len()];
+        reached[0] = true;
         let mut flow = Flow {
             frame,
+            address_locals,
             blocks,
             entry,
         };
@@ -383,7 +459,7 @@ impl Flow {
             queued[b] = false;
             let leaving = flow.walk(ops, b, locals, Mode::Trace);
             for s in successors[b].iter().copied() {
-                let mut changed = false;
+                let mut changed = !core::mem::replace(&mut reached[s], true);
                 for (known, incoming) in flow.entry[s].iter_mut().zip(&leaving) {
                     let joined = known.join(*incoming);
                     changed |= joined != *known;
@@ -401,6 +477,7 @@ impl Flow {
         let mut addresses = self.entry[block].clone();
         let mut walker = Walker {
             frame: self.frame,
+            address_locals: &self.address_locals,
             locals,
             addresses: &mut addresses,
             mode,
