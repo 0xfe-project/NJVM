@@ -32,7 +32,6 @@ use crate::sir::primitive_op::PrimitiveOpKind as P;
 use crate::target::TargetSpec;
 use njvm_ir::{AbiStructLayout, CallCSig};
 
-/// Metadata for one lowered native function alongside its `MachineFunction`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeMachineFunctionMeta {
     pub id: MachineFuncId,
@@ -63,7 +62,6 @@ pub struct NativeMachineFunctionMeta {
     pub c_abi_param_buf_offsets: Vec<Option<u32>>,
 }
 
-/// Complete Native64 module lowered through the shared MachineIR pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoweredNativeMachineModule {
     pub target: TargetSpec,
@@ -105,7 +103,6 @@ pub fn lower_native_ssa_module(
     let use_virtual_regalloc = physical_backend.gp_unit_bytes == 8
         && (level != crate::OptimizationLevel::O0 || has_setjmp);
     if use_virtual_regalloc {
-        // Reserve 128 virtual GP regs and 64 virtual FP regs (well within u8/u16 limits).
         virtual_backend.gp_volatile_dynamic = 120;
         virtual_backend.gp_preserved_dynamic = 8;
         virtual_backend.gp_internal_scratch = 2;
@@ -813,7 +810,6 @@ fn legalize_native_ssa_for_reg_budget(
         .checked_add((max_call_args as u32) * 16)
         .ok_or_else(|| WasmError::internal("native call arg staging overflow"))?;
 
-    // Helper to emit parallel edge copies into target block param slots.
     let emit_edge_copies = |out: &mut Program,
                             ops: &mut Vec<SsaInst>,
                             bindings: &[SsaBinding]|
@@ -902,12 +898,6 @@ fn legalize_native_ssa_for_reg_budget(
                     }
                 }
                 SsaInstView::Call(call) => {
-                    // Reload call args on demand: when a call has more live args than
-                    // the register budget, pass excess args via NativeFrameAddr spill slots
-                    // in SsaCallOperandLoc/FrameSlot? Even simpler: keep all args in
-                    // SsaCallArgs::live_suffix when they fit, and in lower_call_c_local /
-                    // lower_call_c allow NativeFrameAddr-spilled args via FrameSlot!
-                    // For now, check if we can reload directly:
                     let reload_call_args = |call_args: &SsaCallArgs,
                                             out: &mut Program,
                                             ops: &mut Vec<SsaInst>|

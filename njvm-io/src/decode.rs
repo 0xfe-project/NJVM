@@ -22,7 +22,6 @@ pub struct ModuleHeader {
     pub sections: Vec<SectionEntry>,
 }
 
-/// One entry in the `.nir` section directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SectionEntry {
     pub kind: u32,
@@ -381,7 +380,6 @@ pub(crate) fn decode_module_meta(
     module.tls_base = r.read_opt_u32()?;
     module.tls_bss_size = r.read_u64()?;
 
-    // types
     let n = r.read_u32()? as usize;
     module.types = Vec::with_capacity(n);
     for _ in 0..n {
@@ -398,7 +396,6 @@ pub(crate) fn decode_module_meta(
         module.types.push(FunctionType { params, results });
     }
 
-    // imports
     let n = r.read_u32()? as usize;
     module.imports = Vec::with_capacity(n);
     for _ in 0..n {
@@ -419,21 +416,18 @@ pub(crate) fn decode_module_meta(
         });
     }
 
-    // tables
     let n = r.read_u32()? as usize;
     module.tables = Vec::with_capacity(n);
     for _ in 0..n {
         module.tables.push(read_table_type(&mut r)?);
     }
 
-    // memories
     let n = r.read_u32()? as usize;
     module.memories = Vec::with_capacity(n);
     for _ in 0..n {
         module.memories.push(read_memory_type(&mut r)?);
     }
 
-    // globals
     let n = r.read_u32()? as usize;
     module.globals = Vec::with_capacity(n);
     for _ in 0..n {
@@ -442,14 +436,12 @@ pub(crate) fn decode_module_meta(
         module.globals.push(Global { ty, init });
     }
 
-    // tags
     let n = r.read_u32()? as usize;
     module.tags = Vec::with_capacity(n);
     for _ in 0..n {
         module.tags.push(read_tag(&mut r)?);
     }
 
-    // exports
     let n = r.read_u32()? as usize;
     module.exports = Vec::with_capacity(n);
     for _ in 0..n {
@@ -461,7 +453,6 @@ pub(crate) fn decode_module_meta(
         module.exports.push(Export { name, kind, index });
     }
 
-    // elements
     let n = r.read_u32()? as usize;
     module.elements = Vec::with_capacity(n);
     for _ in 0..n {
@@ -471,7 +462,6 @@ pub(crate) fn decode_module_meta(
         module.elements.push(ElementSegment { mode, funcs });
     }
 
-    // weak_exports
     let n = r.read_u32()? as usize;
     module.weak_exports = Vec::with_capacity(n);
     for _ in 0..n {
@@ -480,7 +470,6 @@ pub(crate) fn decode_module_meta(
             .push(get_str(strtab, r.read_u32()?)?.to_owned());
     }
 
-    // func_c_abi_sigs
     let n = r.read_u32()? as usize;
     module.func_c_abi_sigs = Vec::with_capacity(n);
     for _ in 0..n {
@@ -489,7 +478,6 @@ pub(crate) fn decode_module_meta(
         module.func_c_abi_sigs.push((fi, si));
     }
 
-    // extern_tls_globals
     let n = r.read_u32()? as usize;
     module.extern_tls_globals = r.read_slice(n)?.to_vec();
 
@@ -540,7 +528,6 @@ pub(crate) fn decode_abi_info(
 ) -> Result<(), Error> {
     let mut r = WordReader::new(words);
 
-    // abi_structs
     let n = r.read_u32()? as usize;
     module.abi_structs = Vec::with_capacity(n);
     for _ in 0..n {
@@ -560,7 +547,6 @@ pub(crate) fn decode_abi_info(
         });
     }
 
-    // call_c_sigs
     let n = r.read_u32()? as usize;
     module.call_c_sigs = Vec::with_capacity(n);
     for _ in 0..n {
@@ -578,7 +564,6 @@ pub(crate) fn decode_abi_info(
         });
     }
 
-    // extern_funcs
     let n = r.read_u32()? as usize;
     module.extern_funcs = Vec::with_capacity(n);
     for _ in 0..n {
@@ -587,7 +572,6 @@ pub(crate) fn decode_abi_info(
         module.extern_funcs.push(ExternFunc { name, sig });
     }
 
-    // extern_globals
     let n = r.read_u32()? as usize;
     module.extern_globals = Vec::with_capacity(n);
     for _ in 0..n {
@@ -628,7 +612,6 @@ pub(crate) fn decode_data_meta(
 ) -> Result<(), Error> {
     let mut r = WordReader::new(words);
 
-    // data_label_fixups
     let n = r.read_u32()? as usize;
     module.data_label_fixups = Vec::with_capacity(n);
     for _ in 0..n {
@@ -644,7 +627,6 @@ pub(crate) fn decode_data_meta(
         });
     }
 
-    // data_relocs
     let n = r.read_u32()? as usize;
     module.data_relocs = Vec::with_capacity(n);
     for _ in 0..n {
@@ -666,7 +648,6 @@ pub(crate) fn decode_data_meta(
         });
     }
 
-    // data_symbols
     let n = r.read_u32()? as usize;
     module.data_symbols = Vec::with_capacity(n);
     for _ in 0..n {

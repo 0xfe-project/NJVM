@@ -711,7 +711,6 @@ fn gather_reads(ops: &[Op], counts: &mut [u32]) {
     }
 }
 
-/// Remove stores to locals nothing reads, and drops of pure values.
 pub(crate) fn prune(ops: &mut Vec<Op>, locals: usize) -> bool {
     let mut changed = false;
     loop {

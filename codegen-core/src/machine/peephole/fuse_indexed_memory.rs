@@ -48,7 +48,6 @@ pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
     let mut write = 0;
 
     while read < len {
-        // --- Pattern C: const_move + cvt + [offset_add] + base_add + load/store ---
         if let Some(consumed) = try_fuse_const_addr(&block.ops[read..len], term) {
             block.ops[write] = consumed.fused;
             read += consumed.skip;
@@ -56,7 +55,6 @@ pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
             continue;
         }
 
-        // --- Pattern A: cvt + [offset_add] + base_add + load/store ---
         if let Some(consumed) = try_fuse_uxtw_indexed(&block.ops[read..len], term) {
             block.ops[write] = consumed.fused;
             read += consumed.skip;
@@ -64,7 +62,6 @@ pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
             continue;
         }
 
-        // --- Pattern D: NativeFrameAddr + load/store -> [fp + off] ---
         if let Some(consumed) = try_fuse_native_frame_addr(&block.ops[read..len], term) {
             block.ops[write] = consumed.fused;
             read += consumed.skip;
@@ -72,7 +69,6 @@ pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
             continue;
         }
 
-        // --- Pattern E: i64.Add(base, imm) + load/store -> [base + imm + off] ---
         if let Some(consumed) = try_fuse_add_imm_addr(&block.ops[read..len], term) {
             block.ops[write] = consumed.fused;
             read += consumed.skip;
@@ -80,7 +76,6 @@ pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
             continue;
         }
 
-        // --- Pattern E2: Move(tmp, imm) + i64.Add(ptr, base, tmp) + load/store -> [base + imm + off] ---
         if let Some(consumed) = try_fuse_move_add_imm_addr(&block.ops[read..len], term) {
             block.ops[write] = consumed.fused;
             read += consumed.skip;
@@ -95,7 +90,6 @@ pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
             continue;
         }
 
-        // --- Pattern B: base_add + load/store ---
         if let Some(consumed) = try_fuse_indexed(&block.ops[read..len], term) {
             block.ops[write] = consumed.fused;
             read += consumed.skip;
@@ -385,7 +379,6 @@ fn try_fuse_move_add_imm_addr(
 /// the memory op's immediate offset. Semantics are exact: the effective address
 /// is `base + zext32(IMM) + wasm_offset`, identical to the register sequence.
 fn try_fuse_const_addr(ops: &[MachineInst], term: &MachineTerminator) -> Option<FusedResult> {
-    // [0] move const_dst <- IMM  (GP constant materialization)
     let (const_dst, const_imm) = match ops.get(0)?.kind {
         MachineInstKind::Move {
             ty: MachineStorageType::GpWord | MachineStorageType::GpI64,
@@ -396,7 +389,6 @@ fn try_fuse_const_addr(ops: &[MachineInst], term: &MachineTerminator) -> Option<
         _ => return None,
     };
 
-    // [1] cvt.I64ExtendI32U ext_dst <- const_dst
     let ext_dst = match ops.get(1)?.kind {
         MachineInstKind::Convert {
             op: MachineConvertOp::I64ExtendI32U,
@@ -406,7 +398,6 @@ fn try_fuse_const_addr(ops: &[MachineInst], term: &MachineTerminator) -> Option<
         _ => return None,
     };
 
-    // [2] optional: i64.Add ext_dst <- ext_dst IMM  (Wasm offset)
     let (wasm_offset, offset_count) = match ops.get(2)?.kind {
         MachineInstKind::IntBinary {
             width: MachineIntWidth::I64,
@@ -420,7 +411,6 @@ fn try_fuse_const_addr(ops: &[MachineInst], term: &MachineTerminator) -> Option<
 
     let base_idx = 2 + offset_count;
 
-    // [base_idx] i64.Add ext_dst <- base ext_dst
     let base_reg = match ops.get(base_idx)?.kind {
         MachineInstKind::IntBinary {
             width: MachineIntWidth::I64,
@@ -464,7 +454,6 @@ fn try_fuse_const_addr(ops: &[MachineInst], term: &MachineTerminator) -> Option<
             width,
             extension,
         } if addr.base == ext_dst && addr.offset == 0 => {
-            // const_dst and ext_dst must both be dead after the load.
             if dst != ext_dst && reg_live_after(later, term, ext_dst) {
                 return None;
             }
@@ -521,9 +510,7 @@ fn try_fuse_const_addr(ops: &[MachineInst], term: &MachineTerminator) -> Option<
     }
 }
 
-/// Try to fuse `cvt.I64ExtendI32U + [offset_add] + base_add + load/store`.
 fn try_fuse_uxtw_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Option<FusedResult> {
-    // [0] cvt.I64ExtendI32U ext_dst <- wasm_addr
     let (ext_dst, wasm_addr) = match ops.get(0)?.kind {
         MachineInstKind::Convert {
             op: MachineConvertOp::I64ExtendI32U,
@@ -533,7 +520,6 @@ fn try_fuse_uxtw_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Optio
         _ => return None,
     };
 
-    // [1] optional: i64.Add ext_dst <- ext_dst IMM  (Wasm offset)
     let (offset, offset_count) = match ops.get(1)?.kind {
         MachineInstKind::IntBinary {
             width: MachineIntWidth::I64,
@@ -547,7 +533,6 @@ fn try_fuse_uxtw_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Optio
 
     let base_idx = 1 + offset_count;
 
-    // [base_idx] i64.Add ext_dst <- base ext_dst
     let base_reg = match ops.get(base_idx)?.kind {
         MachineInstKind::IntBinary {
             width: MachineIntWidth::I64,
@@ -566,7 +551,6 @@ fn try_fuse_uxtw_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Optio
         &[]
     };
 
-    // [mem_idx] load or store using ext_dst with addr.offset == 0
     match ops.get(mem_idx)?.kind {
         MachineInstKind::Load {
             dst,
@@ -575,7 +559,6 @@ fn try_fuse_uxtw_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Optio
             extension,
             ..
         } if addr.base == ext_dst && addr.offset == 0 => {
-            // ext_dst must be dead after the load (overwritten by dst, or unused).
             if dst != ext_dst && reg_live_after(later, term, ext_dst) {
                 return None;
             }
@@ -621,7 +604,6 @@ fn try_fuse_uxtw_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Optio
     }
 }
 
-/// Try to fuse `i64.Add(base, index) + load/store`.
 fn try_fuse_scaled_index(ops: &[MachineInst], term: &MachineTerminator) -> Option<FusedResult> {
     let [scale, add, access, later @ ..] = ops else {
         return None;
@@ -706,7 +688,6 @@ fn try_fuse_scaled_index(ops: &[MachineInst], term: &MachineTerminator) -> Optio
 }
 
 fn try_fuse_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Option<FusedResult> {
-    // [0] i64.Add add_dst <- base index
     let (add_dst, base_reg, index_reg) = match ops.get(0)?.kind {
         MachineInstKind::IntBinary {
             width: MachineIntWidth::I64,
@@ -720,7 +701,6 @@ fn try_fuse_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Option<Fus
 
     let later = if ops.len() > 2 { &ops[2..] } else { &[] };
 
-    // [1] load or store using add_dst with addr.offset == 0
     match ops.get(1)?.kind {
         MachineInstKind::Load {
             dst,

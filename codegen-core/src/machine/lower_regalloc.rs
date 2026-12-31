@@ -21,10 +21,6 @@ use crate::{
 
 use super::lower_context::BlockLowerContext;
 
-// ---------------------------------------------------------------------------
-// MachineRegFile — unified dynamic register banks used by lowering
-// ---------------------------------------------------------------------------
-
 /// Fixed machine-register layout used by lowering.
 ///
 /// `ctx`, `fp`, and the pinned `mem0` view regs are fixed MachineIR roles.
@@ -231,10 +227,6 @@ fn collect_regs(next: &mut u16, count: u8) -> collections::Vec<MachineReg> {
     regs
 }
 
-// ---------------------------------------------------------------------------
-// BlockLowerContext register allocation methods
-// ---------------------------------------------------------------------------
-
 impl<'a> BlockLowerContext<'a> {
     pub(super) fn alloc_value(&mut self, value: SsaValue) -> Result<MachineReg, WasmError> {
         self.alloc_value_in_bank(value, lir_value_storage_type(self.program(), value))
@@ -299,11 +291,6 @@ impl<'a> BlockLowerContext<'a> {
         Ok(reg)
     }
 
-    /// Resolve an operand to a machine register.
-    ///
-    /// - `SsaOperand::Value(v)` → `use_value(v)`
-    /// - `SsaOperand::Const(bits)` → allocate a linear-value reg, emit a Move with
-    ///   the constant, and return the register.
     pub(super) fn use_operand(&mut self, operand: SsaOperand) -> Result<MachineReg, WasmError> {
         match operand.decode() {
             DecodedOperand::Value(v) => self.use_value(v),
@@ -352,10 +339,6 @@ impl<'a> BlockLowerContext<'a> {
         })
     }
 
-    /// Resolve an operand into an i64 (lo, hi) machine-value pair.
-    ///
-    /// - `Value(v)` → call `use_i64_value_pair` → two register values
-    /// - `Const(bits)` → split into lo/hi immediates
     pub(super) fn use_i64_operand_pair(
         &mut self,
         operand: &SsaOperand,
@@ -871,10 +854,6 @@ pub(super) fn reserve_nonlinear_dynamic_reg(
         .ok_or_else(|| WasmError::internal("dynamic register owner count overflow"))?;
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Free functions used by register allocation
-// ---------------------------------------------------------------------------
 
 pub(super) fn canonical_storage_mem_width(ty: MachineStorageType) -> MachineMemWidth {
     match ty {
@@ -1561,10 +1540,6 @@ pub(super) fn gp_reg_mem_width(gp_reg_width: u8) -> MachineMemWidth {
 pub(super) fn gp_reg_int_width(gp_reg_width: u8) -> MachineIntWidth {
     machine_word_int_width(gp_reg_width)
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

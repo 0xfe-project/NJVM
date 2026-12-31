@@ -11,11 +11,6 @@
 //!   instruction.
 //! - Native pointers preserve `Type::Ptr { address_space: AddressSpace::Native, bits: 64 }`.
 //! - Leading `__wcc_frame_<size>` local bindings are lowered to `NativeFrameAddr`.
-//! - Stage 6 switch point: `NativeSsaModule` / `NativeSsaFunction` carry the validated
-//!   shared `Program` plus per-function frame/ABI/symbol metadata. Before stage 6,
-//!   `native::compile_module_with_optimization` keeps the legacy emitter for differential
-//!   testing and exposes `lower_module_to_ssa` / `lower_function_to_ssa` as the shared
-//!   SSA entry points.
 
 use super::*;
 use crate::collections::{vec, Vec};
@@ -35,27 +30,19 @@ use njvm_ir::{
     SimdBinaryOp, SimdLaneShape, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
 };
 
-/// One lowered Native64 function in shared SSA-IR, ready for shared middle
-/// optimization and stage 6 MachineIR lowering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSsaFunction {
-    /// Function index in the source `njvm_ir::Module`.
     pub func_index: u32,
     /// Exported symbol name or local label (`.Lnjvm_<i>`).
     pub name: alloc::string::String,
-    /// Whether this function is exported with global linkage.
     pub exported: bool,
-    /// C ABI signature of this function's entry/return boundary.
     pub signature: CallCSig,
-    /// Target-classified ABI plan for this function's entry/return boundary.
     pub abi_plan: Plan,
     /// Per-call stack frame reservation in bytes (from leading `__wcc_frame_<N>`).
     pub frame_bytes: u32,
-    /// Validated shared SSA-IR program.
     pub program: Program,
 }
 
-/// Complete Native64 module lowered to shared SSA-IR.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSsaModule {
     pub target: TargetSpec,
@@ -68,9 +55,7 @@ pub struct NativeSsaModule {
     pub extern_globals: Vec<alloc::string::String>,
     /// Parallel to `extern_globals`: true when the global is thread-local (`STT_TLS`).
     pub extern_globals_tls: Vec<bool>,
-    /// C ABI struct layouts referenced by `call_c_sigs`.
     pub abi_structs: Vec<njvm_ir::AbiStructLayout>,
-    /// C ABI signatures indexed by `sig_idx`.
     pub call_c_sigs: Vec<CallCSig>,
 }
 
@@ -158,12 +143,6 @@ fn check_native_target(target: TargetSpec, module: &Module) -> Result<()> {
 }
 
 /// Lower a verified Native64 NJVM-IR module into validated shared SSA-IR.
-///
-/// Stage 6 switch point: once MachineIR supports native memory, frame, external
-/// symbols, and `CallC`/`CallCIndirect`, `compile_module_with_optimization` will
-/// switch from the legacy emitter in `native/mod.rs`/`native/cfg.rs` to feeding
-/// `NativeSsaModule` directly into the shared middle optimizer and MachineIR
-/// pipeline.
 pub fn lower_module_to_ssa(
     target: TargetSpec,
     module: &Module,
@@ -306,7 +285,6 @@ pub fn lower_module_to_ssa(
     })
 }
 
-/// Lower a single flat Native64 function directly to shared SSA-IR via `SsaBuilder`.
 pub fn lower_function_to_ssa(
     target: TargetSpec,
     module: &Module,
@@ -407,11 +385,8 @@ pub fn lower_block_to_ssa(
 
 #[derive(Clone, Debug)]
 struct BasicBlockRange {
-    /// Start index in `body` (inclusive).
     start: usize,
-    /// End index in `body` (exclusive).
     end: usize,
-    /// Optional label declared at the start of this block.
     label: Option<u32>,
 }
 
@@ -425,17 +400,14 @@ struct FunctionLowerer<'a> {
     level: crate::OptimizationLevel,
     /// NJVM-IR types for all locals (params ++ locals).
     local_njvm_types: Vec<Type>,
-    /// Shared SSA types for all locals (params ++ locals).
     local_ssa_types: Vec<SsaType>,
     builder: SsaBuilder,
-    /// SSA block targets and their block parameter value lists.
     block_targets: Vec<SsaTarget>,
     block_params: Vec<Vec<SsaValue>>,
     /// Sorted list of local indices that are live-in to each block (parallel to `block_params`).
     block_live_in_locals: Vec<Vec<usize>>,
     /// Map NJVM LabelId -> block index in `block_targets`.
     label_to_block: BTreeMap<u32, usize>,
-    /// Current SSA values of all locals in the block being lowered.
     env: Vec<SsaValue>,
     /// Next scratch frame slot for CallC/CallDirect metadata spans.
     next_call_slot: u16,
@@ -492,7 +464,6 @@ impl<'a> FunctionLowerer<'a> {
 
         let ranges = self.split_basic_blocks();
 
-        // Create entry block: parameters are the function's formal parameters.
         let param_ssa_types: Vec<SsaType> = self
             .func
             .params
@@ -559,7 +530,6 @@ impl<'a> FunctionLowerer<'a> {
                 .map_err(|_| bad("failed to terminate entry block"))?;
         }
 
-        // Lower each basic block in order.
         for (idx, range) in ranges.iter().enumerate() {
             if idx > 0 || block0_has_separate_header {
                 self.builder
@@ -1029,7 +999,6 @@ impl<'a> FunctionLowerer<'a> {
             }
         }
 
-        // Convert bitsets to sorted Vec<usize> of live-in local indices.
         let mut result = Vec::with_capacity(n_blocks);
         for bi in 0..n_blocks {
             let mut locals = Vec::new();
@@ -1145,7 +1114,6 @@ impl<'a> FunctionLowerer<'a> {
         FrameSpan::new(start, count)
     }
 
-    /// Mask an i32 SSA value to match narrow NJVM integer wrap semantics.
     fn mask_narrow(&mut self, val: SsaValue, ty: Type) -> Result<SsaValue> {
         match ty {
             Type::I8 | Type::U8 => {
@@ -1214,7 +1182,6 @@ impl<'a> FunctionLowerer<'a> {
         (ptr, total as u32)
     }
 
-    /// Sign- or zero-extend a narrow integer in i32 for signed/unsigned comparisons/divisions.
     fn normalize_narrow(&mut self, val: SsaValue, ty: Type) -> Result<SsaValue> {
         match ty {
             Type::I8 => self.emit_prim(P::I32Extend8S, &[val], SsaType::I32),
@@ -2287,7 +2254,6 @@ impl<'a> FunctionLowerer<'a> {
             return Ok((v, to_ssa));
         }
 
-        // Pointer <-> integer conversions
         if from == Type::Ptr {
             let as_i64 = self.emit_prim(P::NativePtrToInt, &[v], SsaType::I64)?;
             return self.convert_non_ptr(Type::U64, to, as_i64);
@@ -2387,7 +2353,6 @@ impl<'a> FunctionLowerer<'a> {
             return Ok((res, to_ssa));
         }
 
-        // Integer <-> Integer
         let from_wide = is_int64(from);
         let to_wide = is_int64(to);
         let res = match (from_wide, to_wide) {

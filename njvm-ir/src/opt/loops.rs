@@ -50,7 +50,6 @@ pub(super) fn predecessors(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
     pred
 }
 
-/// Dominators of every block, as a bit set per block.
 pub(super) fn dominators(pred: &[Vec<usize>], n: usize) -> Vec<Vec<u64>> {
     let w = words(n);
     let mut all = vec![0u64; w];
@@ -89,7 +88,6 @@ pub(super) fn dominators(pred: &[Vec<usize>], n: usize) -> Vec<Vec<u64>> {
     }
 }
 
-/// Every expression a statement carries, at its top level.
 fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
     match o {
         Op::JmpIf { cond, .. } => f(cond),
@@ -188,7 +186,6 @@ fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
-/// Every local a statement writes, including a `local.tee` inside a value.
 fn writes_of(o: &Op, out: &mut Vec<u32>) {
     out.extend(o.written_locals().into_iter().flatten());
     for_each_expr(o, &mut |e| {
@@ -233,7 +230,6 @@ fn cannot_trap(e: &Expr) -> bool {
     safe
 }
 
-/// Does `block` dominate every exit of the loop it is in?
 fn must_run(dom: &[Vec<u64>], exits: &[usize], block: usize) -> bool {
     exits.iter().all(|e| has(&dom[*e], block))
 }
@@ -318,7 +314,6 @@ pub(crate) fn body(f: &mut Function) -> bool {
     }
 
     let everywhere: Vec<usize> = (0..n).collect();
-    // Where each moved statement goes: the block index, and the statements.
     let mut hoists: Vec<(usize, Vec<Op>)> = Vec::new();
     let mut moved = vec![false; ops.len()];
     for (header, members) in loops.iter() {

@@ -81,7 +81,6 @@ struct InlinableCallee {
     zeroed: Vec<u32>,
 }
 
-/// Can this function be copied into its callers?
 fn inlinable(
     f: &Function,
     m: &Module,
@@ -284,7 +283,6 @@ fn finish_in_caller(leaving: Op, dst: Option<u32>) -> Option<Op> {
     }
 }
 
-/// Copy one callee body into `out`.
 #[allow(clippy::too_many_arguments)]
 fn expand(
     callee: &InlinableCallee,
@@ -385,7 +383,6 @@ fn expand(
     });
 }
 
-/// Count direct call sites and address-taken / exported status for each function.
 fn count_uses(m: &Module) -> (Vec<u32>, Vec<bool>) {
     let n = m.functions.len();
     let mut direct_calls = vec![0u32; n];

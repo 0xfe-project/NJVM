@@ -121,7 +121,6 @@ fn emit_parallel_gp_moves(
     let mut pending: Vec<(X86Reg, X86Reg)> =
         pairs.iter().copied().filter(|(d, s)| d != s).collect();
     while !pending.is_empty() {
-        // Find a move whose dst is not read as a src by any other pending move.
         if let Some(pos) = pending
             .iter()
             .position(|(d, _)| !pending.iter().any(|(_, s)| s == d))
@@ -129,7 +128,6 @@ fn emit_parallel_gp_moves(
             let (d, s) = pending.swap_remove(pos);
             enc::mov_rr_64(e, d, s);
         } else {
-            // Cycle: break by saving pending[0].src to scratch.
             let (d, s) = pending[0];
             enc::mov_rr_64(e, scratch, s);
             pending[0] = (d, scratch);
@@ -407,7 +405,6 @@ impl<'a> X86_64Backend<'a> {
             ok && cursor == ctx.entry_params.len()
         };
         if fast_reg_prologue {
-            // 1. Store any directly-spilled incoming ABI params before reg-to-reg shuffles overwrite them.
             let mut gp_moves: Vec<(X86Reg, X86Reg)> = Vec::new();
             let mut fp_moves: Vec<(u8, u8)> = Vec::new();
             let mut fp_widths: Vec<(MachineReg, MachineFloatWidth)> = Vec::new();
@@ -459,7 +456,6 @@ impl<'a> X86_64Backend<'a> {
                     }
                 }
             }
-            // 2. Parallel register shuffles directly into regalloc2's assigned entry regs.
             if !gp_moves.is_empty() {
                 emit_parallel_gp_moves(&mut self.core.text, &gp_moves, X86Reg::RAX);
             }

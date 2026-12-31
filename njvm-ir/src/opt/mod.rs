@@ -4,13 +4,6 @@
 //! module, so the native JIT and the native AOT object share one optimizer.
 //! Level O0 leaves the module exactly as the frontend emitted it.
 //!
-//! Passes, in the order the pipeline runs them:
-//!
-//! - control-flow cleanup: jump threading, unreachable blocks, fall-through jumps
-//! - constant folding over expression trees
-//! - block-local value numbering over locals: constants, copies, reuse
-//! - dead store and dead value removal
-//!
 //! Every pass is semantics preserving for a verified module, and the module is
 //! verified again by the backend after optimization.
 
@@ -28,7 +21,6 @@ pub mod vectorize;
 
 use crate::module::{ExternFunc, ExternGlobal, Function, Module};
 
-/// Optimization level, matching the shared code generator policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     O0,
@@ -48,12 +40,10 @@ impl Level {
         }
     }
 
-    /// Reuse equal expressions already computed into a local.
     fn cse(self) -> bool {
         self >= Level::O2
     }
 
-    /// Move loop-invariant computations in front of the loop.
     fn licm(self) -> bool {
         self >= Level::O2
     }
@@ -72,7 +62,6 @@ impl Level {
     }
 }
 
-/// Optimize every function of a module in place.
 pub fn optimize_module(m: &mut Module, level: Level) -> bool {
     if level == Level::O0 {
         return false;
@@ -518,7 +507,6 @@ mod tests {
         );
     }
 
-    /// Nothing moves below O2.
     #[test]
     fn leaves_loops_alone_below_o2() {
         let body = invariant_loop(set(2, bin(BinaryOp::Mul, read(1), i32c(4))));
@@ -580,7 +568,6 @@ mod tests {
     }
 
     fn leaf(result: Expr) -> Function {
-        // locals: 0 = parameter, 1 = result
         let mut f = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
         f.body = vec![
             Op::LocalSet {
@@ -632,7 +619,6 @@ mod tests {
         assert_eq!(calls_after(Level::O2, 100), 4);
     }
 
-    /// A call to a small leaf function becomes its body.
     #[test]
     fn inlines_a_small_leaf_function() {
         let callee = leaf(bin(BinaryOp::Mul, read(0), read(0)));
@@ -1052,7 +1038,6 @@ mod tests {
     /// At O2, a small constant-trip counted loop is fully unrolled.
     #[test]
     fn unrolls_small_constant_counted_loop_at_o2() {
-        // locals: 0 = acc, 1 = k
         let body = vec![
             set(0, i32c(0)),
             set(1, i32c(0)),
@@ -1089,8 +1074,6 @@ mod tests {
         use crate::types::{MemType, SimdBinaryOp, SimdLaneShape};
 
         let make_axpy = || {
-            // params: 0 = dst (Ptr), 1 = src (Ptr), 2 = lim (I32), 3 = scalar (F64)
-            // locals: 4 = k (I32)
             let mut f = Function::new(
                 vec![Type::Ptr, Type::Ptr, Type::I32, Type::F64],
                 vec![],

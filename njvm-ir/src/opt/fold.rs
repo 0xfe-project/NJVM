@@ -12,7 +12,6 @@ use crate::expr::Expr;
 use crate::op::Op;
 use crate::types::{BinaryOp, ConstVal, Type, UnaryOp};
 
-/// Width in bits of an integer or pointer type.
 pub(crate) fn int_bits(ty: Type) -> Option<u32> {
     match ty {
         Type::I8 | Type::U8 => Some(8),
@@ -779,7 +778,6 @@ pub(crate) fn op(o: &mut Op) -> bool {
     changed
 }
 
-/// Fold a whole statement list.
 pub(crate) fn body(ops: &mut Vec<Op>) -> bool {
     let mut changed = false;
     for o in ops.iter_mut() {

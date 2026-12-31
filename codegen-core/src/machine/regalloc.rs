@@ -2,7 +2,8 @@
 //!
 //! Covers both frontends (NJVM Native and Wasm) through the exact same
 //! `MachineFunction` / `MachineProgram` / `MachineBlock` / `MachineInst` IR:
-//! - `O0`: lightweight bypass (records `RegisterAllocator::Legacy`, no regalloc2 run).
+//! - `O0`: `regalloc2::Algorithm::Fastalloc` when the input uses virtual registers,
+//!   otherwise no allocation.
 //! - `O1` / `O2` / `O3`: `regalloc2::Algorithm::Ion`.
 //!
 //! Handles integer/pointer (`RegClass::Int`), floating-point (`RegClass::Float`),
@@ -35,7 +36,6 @@ use crate::native::Place;
 use crate::optimization::RegisterAllocator;
 use crate::simd_op::OpcodeFD;
 
-/// Summary record of a real regalloc2 allocation run on one `MachineFunction`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FunctionRegallocRecord {
     pub allocator: Option<RegisterAllocator>,
@@ -73,7 +73,6 @@ pub struct RegallocRunConfig {
     pub max_gp_regs: Option<u8>,
     /// Optional cap on allocatable FP/SIMD dynamic registers (None = use full backend config).
     pub max_fp_regs: Option<u8>,
-    /// Spill area for stack edits.
     pub spill_area: SpillArea,
     /// Whether this function is a Native64 function (uses `NativeCallC` / native frame).
     pub is_native: bool,
@@ -138,7 +137,6 @@ impl NativeAbiRegs {
     }
 }
 
-/// Result of running unified regalloc2 on one `MachineProgram`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RegallocOutcome {
     pub record: FunctionRegallocRecord,
@@ -185,7 +183,6 @@ impl RegValKind {
     }
 }
 
-/// Map a dynamic `MachineReg` to a regalloc2 `PReg` for a given class.
 fn machine_reg_to_preg(reg: MachineReg, class: RegClass, config: BackendConfig) -> Option<PReg> {
     if reg.0 < MACHINE_FIXED_REG_COUNT || reg.0 >= config.total_reg_count() {
         return None;
@@ -213,7 +210,6 @@ fn machine_reg_to_preg(reg: MachineReg, class: RegClass, config: BackendConfig) 
     }
 }
 
-/// Map a regalloc2 `PReg` back to a `MachineReg`.
 fn preg_to_machine_reg(preg: PReg, config: BackendConfig) -> MachineReg {
     match preg.class() {
         RegClass::Int => MachineReg(MACHINE_FIXED_REG_COUNT + preg.hw_enc() as u16),
@@ -223,19 +219,17 @@ fn preg_to_machine_reg(preg: PReg, config: BackendConfig) -> MachineReg {
     }
 }
 
-/// Build the `MachineEnv` for regalloc2 from `BackendConfig` and optional stress caps.
-///
-/// Note on FP vs Vector aliasing: on x86-64 and AArch64, scalar FP and V128
-/// share the XMM/V register bank. To guarantee regalloc2 never assigns the
-/// same physical XMM/V register simultaneously to a `Float` vreg and a `Vector`
-/// vreg, we partition the FP bank when both classes are present, or give the
-/// full bank to the active class when only one is used.
 fn env_contains(env: &MachineEnv, preg: PReg) -> bool {
     let class = preg.class() as usize;
     env.preferred_regs_by_class[class].contains(preg)
         || env.non_preferred_regs_by_class[class].contains(preg)
 }
 
+/// On x86-64 and AArch64, scalar FP and V128
+/// share the XMM/V register bank. To guarantee regalloc2 never assigns the
+/// same physical XMM/V register simultaneously to a `Float` vreg and a `Vector`
+/// vreg, we partition the FP bank when both classes are present, or give the
+/// full bank to the active class when only one is used.
 fn build_machine_env(
     config: BackendConfig,
     run_cfg: RegallocRunConfig,
@@ -332,7 +326,6 @@ fn build_machine_env(
     (env, call_clobbers)
 }
 
-/// Function-wide regalloc2 adapter over a `MachineProgram`'s CFG.
 struct MachineRegallocAdapter {
     num_blocks: usize,
     entry: Block,
@@ -482,7 +475,6 @@ fn result_operand(kind: &MachineInstKind, v: VReg) -> Operand {
     }
 }
 
-/// Infer the `RegValKind` of a register defined by an instruction.
 fn inst_def_kind(kind: &MachineInstKind, reg: MachineReg, config: BackendConfig) -> RegValKind {
     if !is_fp_reg(reg, config) {
         return RegValKind::Int;
@@ -527,7 +519,6 @@ fn inst_def_kind(kind: &MachineInstKind, reg: MachineReg, config: BackendConfig)
     }
 }
 
-/// Check if an instruction clobbers volatile registers across a call boundary.
 fn is_call_inst(kind: &MachineInstKind) -> bool {
     matches!(
         kind,
@@ -600,11 +591,6 @@ pub fn allocate_machine_program(
     }
 }
 
-/// Whole-function regalloc2 over a `MachineProgram` CFG.
-///
-/// Supports multi-block CFGs (Jump, Branch, JumpTable, Return, ReturnScalar, Trap),
-/// block parameters, integer/pointer/float/V128 values, `NativeCallC` clobbers,
-/// and full edit materialization (moves, spills, reloads).
 /// Split any critical edges (and duplicate-target branch edges) in `program` by inserting
 /// empty trampoline blocks so regalloc2's no-critical-edge invariant always holds.
 fn split_critical_edges_in_place(program: &mut MachineProgram) {
@@ -640,7 +626,6 @@ fn split_critical_edges_in_place(program: &mut MachineProgram) {
         }
     }
 
-    // Snapshot target block param types so trampolines can forward live regs cleanly.
     let target_param_types: Vec<Vec<(MachineStorageType, MachineRegOwner)>> = program
         .blocks
         .iter()
@@ -747,7 +732,6 @@ fn try_allocate_whole_function(
                 return Err("wasm_call_term")
             }
         }
-        // Check that all instructions are rewritable by our generic operand visitor.
         for inst in &block.ops {
             if !is_rewritable_inst(&inst.kind) {
                 return Err("unrewritable_inst");
@@ -775,11 +759,9 @@ fn try_allocate_whole_function(
         }
     }
 
-    // Split any critical edges so regalloc2 always accepts loops/diamonds/switches.
     split_critical_edges_in_place(program);
     let nblocks = program.blocks.len();
 
-    // Build CFG successors & predecessors.
     let mut succs: Vec<Vec<Block>> = vec![Vec::new(); nblocks];
     let mut preds: Vec<Vec<Block>> = vec![Vec::new(); nblocks];
     for (bi, block) in program.blocks.iter().enumerate() {
@@ -824,8 +806,6 @@ fn try_allocate_whole_function(
             dfs.pop();
         }
     }
-    // Drop unreachable blocks if any (e.g. left behind by rotate_loops / CFG simplification)
-    // before building the regalloc2 CFG.
     if postorder.len() != nblocks {
         let mut remap = vec![usize::MAX; nblocks];
         let mut next_id = 0usize;
@@ -919,7 +899,6 @@ fn try_allocate_whole_function(
             let h = s.index();
             if h <= u {
                 back_edges.push((u, h));
-                // Reverse BFS from u to h to mark natural loop body.
                 let mut stack = vec![u];
                 in_loop[h] = true;
                 if !in_loop[u] {
@@ -1036,7 +1015,6 @@ fn try_allocate_whole_function(
         let mut reg_map: Vec<Option<(VReg, RegValKind)>> = vec![None; total_regs];
 
         if bi == 0 {
-            // Synthetic entry instruction defining all entry params.
             let mut ops = Vec::with_capacity(entry_param_vregs.len());
             for (index, &(v, mreg, kind)) in entry_param_vregs.iter().enumerate() {
                 if run_cfg.is_native {
@@ -1076,7 +1054,6 @@ fn try_allocate_whole_function(
             }
         }
 
-        // Process each real instruction in block.
         for (op_idx, inst) in block.ops.iter().enumerate() {
             let mut ops = Vec::new();
             let mut ok = true;
@@ -1184,7 +1161,6 @@ fn try_allocate_whole_function(
             inst_origins.push(InstOrigin::RealOp(op_idx));
         }
 
-        // Process terminator.
         let mut term_ops = Vec::new();
         let mut ok = true;
         match &block.terminator {
@@ -1370,7 +1346,6 @@ fn try_allocate_whole_function(
 
     adapter.drop_params_with_one_source();
 
-    // Run regalloc2!
     let out = regalloc2::run(
         &adapter,
         &env,
@@ -1397,18 +1372,15 @@ fn try_allocate_whole_function(
             .expect("invalid whole-function regalloc2 output");
     }
 
-    // Check if spill edits can be materialized.
     if out.num_spillslots > 0 && matches!(run_cfg.spill_area, SpillArea::None) {
         return Err("spill_area_none");
     }
 
-    // Materialize allocations and edits back into `MachineProgram`!
     let spill_base = match run_cfg.spill_area {
         SpillArea::NativeFrame { base_offset } => base_offset,
         SpillArea::None => 0,
     };
 
-    // Determine the spill-slot storage kind for each spillslot from edits.
     let mut spill_slot_kinds: Vec<RegValKind> = vec![RegValKind::Int; out.num_spillslots];
     for &(_, ref edit) in &out.edits {
         let Edit::Move { from, to } = edit;
@@ -1437,23 +1409,6 @@ fn try_allocate_whole_function(
     let mut num_reg_moves = 0usize;
     let mut num_spills = 0usize;
     let mut num_reloads = 0usize;
-
-    // Collect block-param allocated regs for non-entry blocks (we clear MachineBlock.params
-    // and edge args because regalloc2 has already inserted all block-edge parallel moves
-    // as explicit Edits before each branch terminator!).
-    // Wait: regalloc2 emits edge moves BEFORE the branch terminator! So the successor
-    // block receives its values directly in the allocated PRegs/SpillSlots!
-    // However, MachineIR's block_params metadata is still needed for entry block (native prologue)
-    // and for fp_reg_init_widths / backend FP width tracking!
-    // Let's preserve entry block params with their newly allocated regs, and for non-entry blocks
-    // keep empty params (since regalloc2 materialized all edge moves before the branch!).
-    // Wait: does arch/common/core.rs or backend need non-entry block.params for FP width?
-    // Let's check: backend.begin_block(block) sets fp_reg widths from block.params!
-    // So if a non-entry block receives an F32/F64 value in a register, keeping its
-    // live-in FP params or setting them accurately is good, OR even better: for
-    // non-entry blocks, since regalloc2 already placed all edge moves before the branch,
-    // edge.args = [] and block.params = [] works cleanly for GP and V128; for F32/F64,
-    // we track the FP width in `fp_reg_init_widths`!
 
     let mut new_blocks: Vec<Option<MachineBlock>> = vec![None; nblocks];
     let mut new_entry_params: Vec<MachineBlockParam> = Vec::new();
@@ -1491,7 +1446,6 @@ fn try_allocate_whole_function(
                             });
                         }
                         (Some(src_p), None) => {
-                            // Spill: reg -> stack slot
                             num_spills += 1;
                             let slot = to.as_stack().ok_or("spill_to_not_stack")?;
                             let src_m = preg_to_machine_reg(src_p, config);
@@ -1499,7 +1453,6 @@ fn try_allocate_whole_function(
                             emit_spill_inst(&mut new_ops, src_p.class(), src_m, offset);
                         }
                         (None, Some(dst_p)) => {
-                            // Reload: stack slot -> reg
                             num_reloads += 1;
                             let slot = from.as_stack().ok_or("reload_from_not_stack")?;
                             let dst_m = preg_to_machine_reg(dst_p, config);

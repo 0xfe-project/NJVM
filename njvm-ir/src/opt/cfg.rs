@@ -12,10 +12,8 @@ use crate::expr::Expr;
 use crate::op::{LabelId, Op};
 use crate::types::ConstVal;
 
-/// One block of a flat body, as a range of the original statement list.
 pub(crate) struct Block {
     pub(crate) label: Option<LabelId>,
-    /// Index of the label statement that opens the block.
     pub(crate) label_op: Option<usize>,
     pub(crate) start: usize,
     pub(crate) end: usize,
@@ -141,7 +139,6 @@ pub(crate) fn ends_transfer(o: &Op) -> bool {
     )
 }
 
-/// The blocks each block can go to, by index of `split`'s output.
 pub(crate) fn successors(ops: &[Op], blocks: &[Block]) -> Vec<Vec<usize>> {
     let mut successors: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
     let mut labelled: Vec<(LabelId, usize)> = blocks
@@ -248,7 +245,6 @@ pub(crate) fn simplify(ops: &mut Vec<Op>) -> bool {
         }
     }
 
-    // Which blocks can be entered at all.
     let snapshot = split(ops);
     let successors = successors(ops, &snapshot);
     let mut reachable = vec![false; snapshot.len()];

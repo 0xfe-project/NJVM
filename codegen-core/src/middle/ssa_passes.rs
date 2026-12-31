@@ -659,10 +659,6 @@ pub(crate) fn copy_propagation(program: &mut SsaProgram) -> bool {
     changed
 }
 
-/// Pass 2: Dead code elimination for unused pure, non-trapping primitives.
-///
-/// Drops any primitive op whose `Effect::can_eliminate(AliasClass::Unknown)` is
-/// true and whose result value has zero uses anywhere in the program.
 /// Invert an integer comparison primitive (for folding `eq(cmp(a, b), 0)` / `eqz(cmp(a, b))`).
 fn invert_int_compare(kind: &PrimitiveOpKind) -> Option<PrimitiveOpKind> {
     use PrimitiveOpKind as P;
@@ -992,7 +988,6 @@ pub(crate) fn eliminate_dead_block_params(program: &mut SsaProgram) -> bool {
         if !removed_any {
             break;
         }
-        // Strip bindings for removed params from all incoming edges.
         for block in &mut program.blocks {
             visit_term_edges_mut(&mut block.terminator, &mut |edge| {
                 edge.bindings
@@ -1034,7 +1029,6 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
     }
     let mut changed = false;
 
-    // 1. Fold Branch with identical edges to Goto.
     for block in &mut program.blocks {
         if let SsaTerminator::Branch {
             then_edge,
@@ -1049,7 +1043,6 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
         }
     }
 
-    // 2. Jump threading through empty forwarding blocks.
     let eh_handlers: Vec<bool> = {
         let mut h = vec![false; n];
         for scope in &program.try_scopes {
@@ -1138,7 +1131,6 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
         });
     }
 
-    // Re-check identical Branch targets exposed by jump threading.
     for block in &mut program.blocks {
         if let SsaTerminator::Branch {
             then_edge,
@@ -1204,7 +1196,6 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
     changed
 }
 
-/// Compute dominator sets for a CFG (Cooper-Harvey-Kennedy iterative bitset).
 fn compute_dominators(program: &SsaProgram) -> (Vec<Vec<usize>>, Vec<Vec<u64>>) {
     let n = program.blocks.len();
     let mut preds = vec![Vec::new(); n];
@@ -1313,7 +1304,6 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
     }
     let (preds, dom) = compute_dominators(program);
 
-    // Collect natural loops keyed by header block.
     let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
     for (tail, block) in program.blocks.iter().enumerate() {
         visit_term_edges(&block.terminator, &mut |edge| {
@@ -2421,7 +2411,6 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
     const MAX_CALLEE_OPS: usize = 16;
     const MAX_CALLER_OPS: usize = 256;
 
-    // Snapshot eligible single-block leaf callees.
     let eligible: Vec<Option<SsaProgram>> = programs
         .iter()
         .map(|p| {
@@ -2509,7 +2498,6 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
                     continue;
                 }
 
-                // Map callee values -> caller values.
                 let mut vmap: Vec<Option<SsaValue>> = vec![None; callee_prog.value_types.len()];
                 let mut params_ok = true;
                 for (param_val, live_arg) in callee_blk.params.iter().zip(args.live_suffix.iter()) {
@@ -2525,7 +2513,6 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
                     continue;
                 }
 
-                // Clone callee ops into caller, interning primitives & constants.
                 let mut cloned_ops = Vec::with_capacity(callee_blk.ops.len());
                 let mut clone_ok = true;
                 for c_inst in &callee_blk.ops {
@@ -2580,7 +2567,6 @@ pub fn inline_small_ssa_functions(programs: &mut [SsaProgram]) -> bool {
                     continue;
                 }
 
-                // Wire return value to call result.
                 match &callee_blk.terminator {
                     SsaTerminator::ReturnScalar {
                         result: SsaScalarResultLoc::Live { value, .. },

@@ -41,7 +41,6 @@ pub struct MergeOptions {
     pub generator: Option<u32>,
 }
 
-/// Statistics produced by a merge operation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MergeStats {
     pub input_modules: usize,
@@ -53,7 +52,6 @@ pub struct MergeStats {
     pub output_bytes: usize,
 }
 
-/// Output of merging multiple `.nir` modules.
 #[derive(Clone, Debug)]
 pub struct MergeOutput {
     pub bytes: Vec<u8>,
@@ -200,7 +198,6 @@ fn read_record_span(words: &[u32], pos: usize) -> Result<(u16, usize, usize, usi
     Ok((opcode, payload_start, payload_len, next_pos))
 }
 
-/// Locate the start of the expr stream inside a raw function word slice.
 /// Returns `(expr_count_pos, expr_count, exprs_start)`.
 fn locate_func_streams(fn_words: &[u32]) -> Result<(usize, usize, usize), Error> {
     let mut pos = 0usize;
@@ -301,7 +298,6 @@ fn remap_function_words(
 ) -> Result<(Vec<u32>, usize), Error> {
     let (expr_count_pos, expr_count, exprs_start) = locate_func_streams(fn_words)?;
 
-    // Quick check: does any EXPR_CALL_C get internalized?
     let mut pos = exprs_start;
     let mut has_internalized_expr_call_c = false;
     for _ in 0..expr_count {
@@ -333,7 +329,6 @@ fn remap_function_words(
     }
 
     let mut out = Vec::with_capacity(fn_words.len() + 16);
-    // Copy params/results/locals + expr_count + raw expr stream
     out.extend_from_slice(&fn_words[..ops_start]);
 
     // Patch expr stream indices in-place inside `out`
@@ -360,7 +355,6 @@ fn remap_function_words(
                         out[p_start] = new_gi;
                     }
                     ExternGlobalRemap::InternalizedFunc(new_fid) => {
-                        // Both EXPR_EXTERN_GLOBAL_ADDR and EXPR_FUNC_ADDR have 1-word u32 payload.
                         let hdr = out[epos];
                         out[epos] = (hdr & 0xFFFF_0000) | (EXPR_FUNC_ADDR as u32);
                         out[p_start] = new_fid;
@@ -795,7 +789,6 @@ fn remap_abi_type(ty: AbiType, struct_map: &[u32]) -> AbiType {
     }
 }
 
-/// Merge multiple `.nir` v1 byte buffers into a single `.nir` v1 binary.
 pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<MergeOutput, Error> {
     if inputs.is_empty() {
         return Err(err("merge_nir_bytes requires at least one input module"));
@@ -912,7 +905,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             }
         };
 
-        // Seed from explicit root names
         for root in roots {
             if let Some(&(wm, wf, _)) = func_winners.get(root) {
                 enqueue_fn(
@@ -930,7 +922,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
                 }
             }
         }
-        // Seed from module.start if present
         for (m, p) in parsed.iter().enumerate() {
             if let Some(s) = p.meta.start {
                 enqueue_fn(
@@ -1083,7 +1074,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         }
         live_data_filter = Some(live_data_syms);
     } else {
-        // No GC: keep every non-losing function in module order
         for (m, p) in parsed.iter().enumerate() {
             for f in 0..p.func_slices.len() {
                 if func_redirect[m][f].is_none() {
@@ -1094,7 +1084,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         }
     }
 
-    // Assign dense new function indices 0..live_order.len()
     let mut new_func_id: Vec<Vec<u32>> = parsed
         .iter()
         .map(|p| vec![NONE_U32; p.func_slices.len()])
@@ -1114,7 +1103,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
     // ---- 3. Build merged metadata tables (types, ABI structs, call_c_sigs, externs, data) ----
     let mut merged = Module::with_target_layout(target_layout);
 
-    // 3a. Deduplicate types
     let mut type_intern: HashMap<FunctionType, u32> = HashMap::new();
     let mut type_maps: Vec<Vec<u32>> = Vec::with_capacity(parsed.len());
     for p in &parsed {
@@ -1133,7 +1121,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         type_maps.push(tm);
     }
 
-    // 3b. Deduplicate abi_structs and call_c_sigs
     let mut struct_intern: HashMap<AbiStructLayout, u32> = HashMap::new();
     let mut sig_intern: HashMap<CallCSig, u32> = HashMap::new();
     let mut sig_maps: Vec<Vec<u32>> = Vec::with_capacity(parsed.len());
@@ -1187,7 +1174,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         sig_maps.push(sm);
     }
 
-    // 3c. Extern functions: internalize those defined by any live winner, deduplicate the rest
     let mut ext_func_intern: HashMap<String, u32> = HashMap::new();
     let mut ext_func_maps: Vec<Vec<ExternFuncRemap>> = Vec::with_capacity(parsed.len());
     for (m, p) in parsed.iter().enumerate() {
@@ -1266,7 +1252,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
     merged.extern_tls_globals = merged_ext_tls.into_iter().collect();
     merged.extern_tls_globals.sort_unstable();
 
-    // 3e. Tables, globals, tags, imports, memories
     let mut table_offsets = Vec::with_capacity(parsed.len());
     let mut global_offsets = Vec::with_capacity(parsed.len());
     let mut tag_offsets = Vec::with_capacity(parsed.len());
@@ -1462,7 +1447,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             });
         }
 
-        // Rebase data_label_fixups
         for fix in &p.meta.data_label_fixups {
             let nf = new_func_id[m][fix.function as usize];
             if nf == NONE_U32 {
@@ -1477,7 +1461,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         }
     }
 
-    // 3g. Exports, weak_exports, func_c_abi_sigs, elements
     let mut exported_func_names: HashSet<String> = HashSet::new();
     for (m, p) in parsed.iter().enumerate() {
         for exp in &p.meta.exports {
@@ -1572,7 +1555,6 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
         sec_func_bodies.extend_from_slice(&remapped);
     }
 
-    // ---- 5. Assemble final .nir v1 binary ----
     let mut strtab = StringTable::new();
     let sec_module_meta = encode_module_meta(&merged, &mut strtab);
     let sec_abi_info = encode_abi_info(&merged, &mut strtab);

@@ -1,14 +1,6 @@
 //! Middle SSA optimization passes.
 //!
-//! These passes are still middle-layer transforms: they rewrite prepared
-//! SSA-IR without relying on backend-specific peepholes. The current pass
-//! restores the old inline-constant absorption path:
-//!
-//! - single-use constant producers can become `SsaOperand::Const(bits)` in a
-//!   later leaf op
-//! - fully constant pure leaf ops can fold to one constant producer
-//! - dead constant producers are then removed from the block
-//!
+//! Constants are absorbed into the operands of the operations that use them.
 //! This keeps immediates explicit in SSA so the backend can use native
 //! immediates directly instead of materializing them as transient registers.
 
@@ -426,8 +418,6 @@ fn fold_constants(
     fold_branches: bool,
     externally_used: &[bool],
 ) {
-    // Detach the mutable block pieces so we can freely borrow the rest of the
-    // program (const_pool, primitive_pool) while rewriting them.
     let mut ops = core::mem::take(&mut program.blocks[block_idx].ops);
     let extra_args = core::mem::take(&mut program.blocks[block_idx].extra_args);
     let params = core::mem::take(&mut program.blocks[block_idx].params);
@@ -450,7 +440,6 @@ fn fold_constants(
     let mut known_const: collections::Vec<Option<u64>> = collections::vec![None; value_count];
     let mut used_in_terminator = collections::vec![false; value_count];
 
-    // Pass 1: collect Const producers.
     for inst in &ops {
         if !inst.op.is_primitive() {
             continue;
@@ -479,7 +468,6 @@ fn fold_constants(
         }
     }
 
-    // Pass 2: try to fold fully-constant ops and absorb const operands.
     for inst in ops.iter_mut() {
         let Some(pool_idx) = inst.op.as_primitive_idx() else {
             continue;
@@ -492,7 +480,6 @@ fn fold_constants(
             && primitive_op::stack_effect(&current_kind).0 <= 2
             && can_accept_const_operand(&current_kind)
         {
-            // Gather const bit values for each arg. Fully evaluating an op is
             // restricted to one- and two-input primitives; three-input select
             // may still absorb constants from its two inline value operands
             // in the separate pass below.
@@ -696,7 +683,6 @@ fn fold_constants(
         let Some(pool_idx) = inst.op.as_primitive_idx() else {
             return true;
         };
-        // Candidate for removal only if this is a 0-arg 1-result op.
         if !inst.args[0].is_none() || !inst.args[1].is_none() {
             return true;
         }
@@ -720,13 +706,11 @@ fn fold_constants(
         {
             return true;
         }
-        // Keep the producer if the value is still consumed anywhere.
         value_slot(&still_used, value_base, inst.result)
             .copied()
             .unwrap_or(true)
     });
 
-    // Reattach the block pieces.
     program.blocks[block_idx].ops = ops;
     program.blocks[block_idx].extra_args = extra_args;
     program.blocks[block_idx].params = params;
