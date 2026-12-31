@@ -984,7 +984,8 @@ mod tests {
     }
 
     /// Inlining a callee with `__wcc_frame_16` into a caller with `__wcc_frame_16`
-    /// merges the frames into `__wcc_frame_32` and offsets the callee's frame slice.
+    /// merges the frames into `__wcc_frame_32` and offsets the callee's frame slice,
+    /// which every inlined call takes.
     #[test]
     fn inlines_callee_with_wcc_frame_merging_slices() {
         use crate::module::ExternGlobal;
@@ -999,18 +1000,20 @@ mod tests {
             },
         ];
         let mut caller = Function::new(vec![], vec![Type::I32], vec![Type::Ptr, Type::I32]);
+        let call = Op::LocalSet {
+            idx: 1,
+            val: Expr::Call {
+                func_idx: 0,
+                args: vec![i32c(42)],
+            },
+        };
         caller.body = vec![
             Op::LocalSet {
                 idx: 0,
                 val: Expr::ExternGlobalAddr(0),
             },
-            Op::LocalSet {
-                idx: 1,
-                val: Expr::Call {
-                    func_idx: 0,
-                    args: vec![i32c(42)],
-                },
-            },
+            call.clone(),
+            call,
             Op::Return {
                 vals: vec![read(1)],
             },

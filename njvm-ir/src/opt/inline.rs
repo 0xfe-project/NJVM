@@ -5,9 +5,10 @@
 //! and recursion cannot make the pass run on.
 //!
 //! Callees with a leading per-call native stack frame (`__wcc_frame_<N>`) can
-//! also be inlined: the callee's frame slice is appended to the caller's
+//! also be inlined: the callee's frame slice follows the caller's
 //! `__wcc_frame_<M>` at a 16-byte-aligned offset and the callee's frame local
-//! is initialized to `caller_frame + offset`.
+//! is initialized to `caller_frame + offset`. The calls expanded in a function
+//! are never active together, so they all take the same slice.
 //!
 //! The callee itself stays defined: it may be exported, or its address may be
 //! taken somewhere this pass does not look.
@@ -289,6 +290,7 @@ fn expand(
     args: &[Expr],
     destination: Destination,
     caller_frame: &mut Option<(u32, u32)>,
+    slice_off: u32,
     locals: &mut Vec<Type>,
     next_label: &mut LabelId,
     pointer_bytes: u8,
@@ -318,19 +320,12 @@ fn expand(
     // If callee uses a per-call stack frame, carve out a 16-byte-aligned slice
     // in the caller's frame and initialize the callee's frame local to it.
     let body_start = if let Some((callee_frame_local, callee_size)) = callee.frame {
-        let (caller_frame_local, slice_off) = match caller_frame {
-            Some((c_local, c_size)) => {
-                let off = round16(*c_size);
-                *c_size = off + round16(callee_size);
-                (*c_local, off)
-            }
-            None => {
-                let c_local = locals.len() as u32;
-                locals.push(Type::Ptr);
-                *caller_frame = Some((c_local, round16(callee_size)));
-                (c_local, 0u32)
-            }
-        };
+        let (caller_frame_local, caller_size) = caller_frame.get_or_insert_with(|| {
+            locals.push(Type::Ptr);
+            (locals.len() as u32 - 1, 0)
+        });
+        let caller_frame_local = *caller_frame_local;
+        *caller_size = (*caller_size).max(slice_off + round16(callee_size));
         let frame_expr = if slice_off == 0 {
             Expr::LocalGet(caller_frame_local)
         } else {
@@ -530,6 +525,7 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
     let expanded_at: Vec<bool> = m.functions[caller].body.iter().map(is_expanded).collect();
     let bound_frame = detect_frame_binding(&m.functions[caller], m);
     let mut frame = bound_frame;
+    let slice_off = bound_frame.map_or(0, |(_, size)| round16(size));
     let f = &mut m.functions[caller];
     let params = f.params.len();
     let mut locals: Vec<Type> = f.params.iter().chain(f.locals.iter()).copied().collect();
@@ -540,8 +536,7 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
         let callee = site.and_then(|(callee, ..)| candidates[callee].as_ref());
         let frame_fits = callee.is_some_and(|callee| {
             callee.frame.map_or(true, |(_, size)| {
-                let used = frame.map_or(0, |(_, size)| round16(size));
-                used.saturating_add(round16(size)) <= MAX_MERGED_FRAME
+                slice_off.saturating_add(round16(size)) <= MAX_MERGED_FRAME
             })
         });
         match (site, callee) {
@@ -550,6 +545,7 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
                 args,
                 destination,
                 &mut frame,
+                slice_off,
                 &mut locals,
                 &mut next_label,
                 m.target_layout.ptr_bytes,
