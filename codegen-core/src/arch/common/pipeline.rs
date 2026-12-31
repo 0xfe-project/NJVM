@@ -583,23 +583,17 @@ pub(crate) fn emit_parallel_moves<'a, A: ArchBackend<'a>>(
             continue;
         };
 
-        if dst.ty == MachineStorageType::V128 {
-            let scratch_id = backend.alloc_fp_scratch();
-            backend.lower_fp_cycle_break(dst, src_reg, None, scratch_id)?;
-            for (_, source) in pending.iter_mut() {
-                if matches!(*source, ParallelSource::Reg { reg, .. } if reg == dst.reg) {
-                    *source = ParallelSource::VecTemp(scratch_id);
-                }
-            }
-        } else if dst.ty.is_fp() {
+        if dst.ty.is_fp() || dst.ty == MachineStorageType::V128 {
             let scratch_id = backend.alloc_fp_scratch();
             backend.lower_fp_cycle_break(dst, src_reg, float_width, scratch_id)?;
-            for (_, source) in pending.iter_mut() {
-                if matches!(*source, ParallelSource::Reg { reg, .. } if reg == dst.reg) {
-                    *source = ParallelSource::FpTemp(
-                        scratch_id,
-                        dst.ty.float_width().expect("FP temp width"),
-                    );
+            for (reader, source) in pending.iter_mut() {
+                if let ParallelSource::Reg { reg, float_width } = *source {
+                    if reg == dst.reg {
+                        *source = match reader.ty.float_width().or(float_width) {
+                            Some(width) => ParallelSource::FpTemp(scratch_id, width),
+                            None => ParallelSource::VecTemp(scratch_id),
+                        };
+                    }
                 }
             }
         } else {

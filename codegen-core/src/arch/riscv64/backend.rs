@@ -368,10 +368,7 @@ impl<'a> ArchBackend<'a> for Riscv64Backend<'a> {
         let temp = self.fp_scratch.reg(_scratch_id);
         let dst_fp = self.map_fp_reg(_dst.reg)?;
         let width = _dst.ty.float_width().expect("FP param width");
-        self.core.text.emit_u32(match width {
-            MachineFloatWidth::F32 => enc::fmv_s(temp, dst_fp),
-            MachineFloatWidth::F64 => enc::fmv_d(temp, dst_fp),
-        });
+        self.core.text.emit_u32(enc::fmv_d(temp, dst_fp));
         let src_fp = self.map_fp_reg(_src)?;
         self.core.text.emit_u32(match width {
             MachineFloatWidth::F32 => enc::fmv_s(dst_fp, src_fp),
