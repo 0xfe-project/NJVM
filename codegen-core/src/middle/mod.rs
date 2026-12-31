@@ -25,6 +25,7 @@ mod cfg;
 mod cleanup;
 mod counter_forward;
 mod discipline;
+mod divide;
 mod final_signals;
 mod joint_plan;
 mod optimize;

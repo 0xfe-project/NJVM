@@ -182,6 +182,19 @@ fn encode_load_imm12(offset: i32, width: MachineMemWidth) -> Option<u32> {
     Some(off >> scale_log2)
 }
 
+fn quotient_inst(
+    width: MachineIntWidth,
+    op: MachineIntBinaryOp,
+) -> fn(Arm64Reg, Arm64Reg, Arm64Reg) -> u32 {
+    let is_signed = matches!(op, MachineIntBinaryOp::DivS | MachineIntBinaryOp::RemS);
+    match (width, is_signed) {
+        (MachineIntWidth::I32, true) => enc::sdiv_32,
+        (MachineIntWidth::I32, false) => enc::udiv_32,
+        (MachineIntWidth::I64, true) => enc::sdiv_64,
+        (MachineIntWidth::I64, false) => enc::udiv_64,
+    }
+}
+
 impl<'a> super::backend::Arm64Backend<'a> {
     // ── Register mapping ─────────────────────────────────────────────────
 
@@ -2730,6 +2743,11 @@ impl<'a> super::backend::Arm64Backend<'a> {
         } else {
             lhs
         };
+        let divisor = match (rhs, width) {
+            (MachineValue::Imm64(value), MachineIntWidth::I32) => Some(i64::from(value as i32)),
+            (MachineValue::Imm64(value), MachineIntWidth::I64) => Some(value as i64),
+            _ => None,
+        };
         let lhs = prepare_gp(
             self.core.compiled.backend(),
             &self.core.fp_reg_widths,
@@ -2818,140 +2836,72 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 self.core.text.emit_u32(enc::neg_reg_64(neg_dst, *rhs));
                 self.core.text.emit_u32(enc::rorv_64(dst, *lhs, neg_dst));
             }
-            (MachineIntWidth::I32, MachineIntBinaryOp::DivS) => {
-                self.lower_div_s_32(dst, *lhs, *rhs);
+            (_, MachineIntBinaryOp::DivS | MachineIntBinaryOp::DivU) => {
+                self.trap_unless_divisible(width, op, *lhs, *rhs, divisor);
+                let divide = quotient_inst(width, op);
+                self.core.text.emit_u32(divide(dst, *lhs, *rhs));
             }
-            (MachineIntWidth::I64, MachineIntBinaryOp::DivS) => {
-                self.lower_div_s_64(dst, *lhs, *rhs);
-            }
-            (MachineIntWidth::I32, MachineIntBinaryOp::DivU) => {
-                self.lower_div_u_check(*lhs, *rhs, MachineIntWidth::I32);
-                self.core.text.emit_u32(enc::udiv_32(dst, *lhs, *rhs));
-            }
-            (MachineIntWidth::I64, MachineIntBinaryOp::DivU) => {
-                self.lower_div_u_check(*lhs, *rhs, MachineIntWidth::I64);
-                self.core.text.emit_u32(enc::udiv_64(dst, *lhs, *rhs));
-            }
-            (MachineIntWidth::I32, MachineIntBinaryOp::RemS) => {
-                self.lower_rem_s_32(dst, *lhs, *rhs);
-            }
-            (MachineIntWidth::I64, MachineIntBinaryOp::RemS) => {
-                self.lower_rem_s_64(dst, *lhs, *rhs);
-            }
-            (MachineIntWidth::I32, MachineIntBinaryOp::RemU) => {
-                self.lower_div_u_check(*lhs, *rhs, MachineIntWidth::I32);
-                // rem = lhs - (lhs / rhs) * rhs
-                let tmp = *self.gp_scratch.scoped_alloc();
-                self.core.text.emit_u32(enc::udiv_32(tmp, *lhs, *rhs));
-                self.core.text.emit_u32(enc::msub_32(dst, tmp, *rhs, *lhs));
-            }
-            (MachineIntWidth::I64, MachineIntBinaryOp::RemU) => {
-                self.lower_div_u_check(*lhs, *rhs, MachineIntWidth::I64);
-                let tmp = *self.gp_scratch.scoped_alloc();
-                self.core.text.emit_u32(enc::udiv_64(tmp, *lhs, *rhs));
-                self.core.text.emit_u32(enc::msub_64(dst, tmp, *rhs, *lhs));
+            (_, MachineIntBinaryOp::RemS | MachineIntBinaryOp::RemU) => {
+                self.trap_unless_divisible(width, op, *lhs, *rhs, divisor);
+                let divide = quotient_inst(width, op);
+                let quotient = *self.gp_scratch.scoped_alloc();
+                self.core.text.emit_u32(divide(quotient, *lhs, *rhs));
+                self.core.text.emit_u32(match width {
+                    MachineIntWidth::I32 => enc::msub_32(dst, quotient, *rhs, *lhs),
+                    MachineIntWidth::I64 => enc::msub_64(dst, quotient, *rhs, *lhs),
+                });
             }
         };
         Ok(())
     }
 
-    // ── Division / remainder helpers with trap checks ────────────────────────────
+    fn trap_if_equal(&mut self, kind: MachineTrapKind) {
+        let trap = self.core.new_label();
+        self.lower_b_cond(enc::Cond::Eq, trap);
+        self.core.deferred_traps.push((trap, kind));
+    }
 
-    fn lower_div_u_check(&mut self, _lhs: Arm64Reg, rhs: Arm64Reg, width: MachineIntWidth) {
-        // rhs == 0 => trap IntegerDivideByZero
+    fn compare_with(&mut self, width: MachineIntWidth, reg: Arm64Reg, value: i64) {
+        let expected = *self.gp_scratch.scoped_alloc();
         match width {
-            MachineIntWidth::I32 => self.core.text.emit_u32(enc::cmp_zero_32(rhs)),
-            MachineIntWidth::I64 => self.core.text.emit_u32(enc::cmp_zero_64(rhs)),
-        };
-        // Branch to a trap stub
-        let trap_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, trap_label);
-        self.core
-            .deferred_traps
-            .push((trap_label, MachineTrapKind::IntegerDivideByZero));
+            MachineIntWidth::I32 => {
+                self.materialize_u64(expected, u64::from(value as u32));
+                self.core.text.emit_u32(enc::cmp_reg_32(reg, expected));
+            }
+            MachineIntWidth::I64 => {
+                self.materialize_u64(expected, value as u64);
+                self.core.text.emit_u32(enc::cmp_reg_64(reg, expected));
+            }
+        }
     }
 
-    fn lower_div_s_32(&mut self, dst: Arm64Reg, lhs: Arm64Reg, rhs: Arm64Reg) {
-        // Check rhs == 0 => IntegerDivideByZero
-        self.core.text.emit_u32(enc::cmp_zero_32(rhs));
-        let div_zero_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, div_zero_label);
-        self.core
-            .deferred_traps
-            .push((div_zero_label, MachineTrapKind::IntegerDivideByZero));
-
-        // Check lhs == i32::MIN && rhs == -1 => IntegerOverflow
-        let scratch = *self.gp_scratch.scoped_alloc();
-        self.materialize_u64(scratch, i32::MIN as u32 as u64);
-        self.core.text.emit_u32(enc::cmp_reg_32(lhs, scratch));
-        let not_min = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Ne, not_min);
-        // lhs is MIN, check rhs == -1
-        self.materialize_u64(scratch, (-1i32) as u32 as u64);
-        self.core.text.emit_u32(enc::cmp_reg_32(rhs, scratch));
-        let overflow_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, overflow_label);
-        self.core
-            .deferred_traps
-            .push((overflow_label, MachineTrapKind::IntegerOverflow));
-
-        self.core.bind_label(not_min);
-        self.core.text.emit_u32(enc::sdiv_32(dst, lhs, rhs));
-    }
-
-    fn lower_div_s_64(&mut self, dst: Arm64Reg, lhs: Arm64Reg, rhs: Arm64Reg) {
-        self.core.text.emit_u32(enc::cmp_zero_64(rhs));
-        let div_zero_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, div_zero_label);
-        self.core
-            .deferred_traps
-            .push((div_zero_label, MachineTrapKind::IntegerDivideByZero));
-        let scratch = *self.gp_scratch.scoped_alloc();
-        self.materialize_u64(scratch, i64::MIN as u64);
-        self.core.text.emit_u32(enc::cmp_reg_64(lhs, scratch));
-        let not_min = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Ne, not_min);
-        self.materialize_u64(scratch, (-1i64) as u64);
-        self.core.text.emit_u32(enc::cmp_reg_64(rhs, scratch));
-        let overflow_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, overflow_label);
-        self.core
-            .deferred_traps
-            .push((overflow_label, MachineTrapKind::IntegerOverflow));
-
-        self.core.bind_label(not_min);
-        self.core.text.emit_u32(enc::sdiv_64(dst, lhs, rhs));
-    }
-
-    fn lower_rem_s_32(&mut self, dst: Arm64Reg, lhs: Arm64Reg, rhs: Arm64Reg) {
-        // Check rhs == 0 => IntegerDivideByZero
-        self.core.text.emit_u32(enc::cmp_zero_32(rhs));
-        let div_zero_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, div_zero_label);
-        self.core
-            .deferred_traps
-            .push((div_zero_label, MachineTrapKind::IntegerDivideByZero));
-
-        // rem = lhs - (lhs / rhs) * rhs  (wrapping, so MIN % -1 = 0, no trap)
-        let scratch = *self.gp_scratch.scoped_alloc();
-        self.core.text.emit_u32(enc::sdiv_32(scratch, lhs, rhs));
-        self.core
-            .text
-            .emit_u32(enc::msub_32(dst, scratch, rhs, lhs));
-    }
-
-    fn lower_rem_s_64(&mut self, dst: Arm64Reg, lhs: Arm64Reg, rhs: Arm64Reg) {
-        self.core.text.emit_u32(enc::cmp_zero_64(rhs));
-        let div_zero_label = self.core.new_label();
-        self.lower_b_cond(enc::Cond::Eq, div_zero_label);
-        self.core
-            .deferred_traps
-            .push((div_zero_label, MachineTrapKind::IntegerDivideByZero));
-        let scratch = *self.gp_scratch.scoped_alloc();
-        self.core.text.emit_u32(enc::sdiv_64(scratch, lhs, rhs));
-        self.core
-            .text
-            .emit_u32(enc::msub_64(dst, scratch, rhs, lhs));
+    fn trap_unless_divisible(
+        &mut self,
+        width: MachineIntWidth,
+        op: MachineIntBinaryOp,
+        lhs: Arm64Reg,
+        rhs: Arm64Reg,
+        divisor: Option<i64>,
+    ) {
+        if divisor.is_none_or(|divisor| divisor == 0) {
+            self.core.text.emit_u32(match width {
+                MachineIntWidth::I32 => enc::cmp_zero_32(rhs),
+                MachineIntWidth::I64 => enc::cmp_zero_64(rhs),
+            });
+            self.trap_if_equal(MachineTrapKind::IntegerDivideByZero);
+        }
+        if op == MachineIntBinaryOp::DivS && divisor.is_none_or(|divisor| divisor == -1) {
+            let least = match width {
+                MachineIntWidth::I32 => i64::from(i32::MIN),
+                MachineIntWidth::I64 => i64::MIN,
+            };
+            self.compare_with(width, lhs, least);
+            let divisible = self.core.new_label();
+            self.lower_b_cond(enc::Cond::Ne, divisible);
+            self.compare_with(width, rhs, -1);
+            self.trap_if_equal(MachineTrapKind::IntegerOverflow);
+            self.core.bind_label(divisible);
+        }
     }
 
     // ── Integer compare ──────────────────────────────────────────────────────────

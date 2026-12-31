@@ -79,6 +79,7 @@ fn optimize_program_inner(
             changed |= super::ssa_passes::copy_propagation(program);
             changed |= super::ssa_passes::fold_compare_inversions(program);
             changed |= super::bits::drop_unneeded_masks(program);
+            changed |= super::divide::divide_by_constants(program);
             changed |= super::ssa_passes::branch_on_tested_value(program);
         }
         if schedule.supports(crate::Pass::LocalCse) {

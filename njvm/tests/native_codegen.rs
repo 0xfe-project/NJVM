@@ -378,3 +378,75 @@ static void fill(unsigned char *p) { for (int i = 0; i < 400; i++) p[i] = i * 7 
         }
     });
 }
+
+const DIVISORS: [i64; 26] = [
+    1, 2, 3, 5, 6, 7, 8, 9, 10, 25, 60, 64, 100, 127, 128, 255, 641, 1000, 65535, 65536, 65537,
+    1000003, 1073741823, 1073741824, 1073741825, 2147483647,
+];
+
+const DIVIDED: [(Type, &str); 4] = [
+    (Type::I32, "int"),
+    (Type::U32, "unsigned"),
+    (Type::I64, "long long"),
+    (Type::U64, "unsigned long long"),
+];
+
+fn division(op: BinaryOp, ty: Type, divisor: i64) -> Function {
+    let quotient = Expr::binary(op, Expr::LocalGet(0), constant(ty, divisor), ty);
+    Function {
+        params: list([ty]),
+        locals: list([]),
+        results: list([ty]),
+        body: list([Op::Return {
+            vals: list([quotient]),
+        }]),
+    }
+}
+
+#[test]
+fn a_constant_divisor_gives_what_the_divide_instruction_gives() {
+    let operations = [(BinaryOp::Div, "div", "/"), (BinaryOp::Rem, "rem", "%")];
+    let mut declarations = String::new();
+    let mut checks = String::new();
+    for (t, (_, c_type)) in DIVIDED.iter().enumerate() {
+        for (_, name, symbol) in operations {
+            for divisor in DIVISORS {
+                writeln!(declarations, "{c_type} {name}{t}_{divisor}({c_type});").unwrap();
+                writeln!(
+                    checks,
+                    "  {{ volatile {c_type} by = {divisor}; {c_type} of = ({c_type})v;
+    if ({name}{t}_{divisor}(of) != ({c_type})(of {symbol} by)) return 1; }}"
+                )
+                .unwrap();
+            }
+        }
+    }
+    let driver = format!(
+        "{declarations}
+static int check(unsigned long long v) {{
+{checks}  return 0;
+}}
+int main(void) {{
+  unsigned long long mixed = 1;
+  for (int bit = 0; bit < 64; bit++)
+    for (int near = -3; near <= 3; near++)
+      if (check((1ull << bit) + near) || check(near - (1ull << bit))) return 1;
+  for (int i = 0; i < 2000; i++) {{
+    mixed = mixed * 6364136223846793005ull + 1442695040888963407ull;
+    if (check(mixed >> (i % 64))) return 2;
+  }}
+  return 0;
+}}
+"
+    );
+    run_everywhere("divisions", &driver, |module| {
+        for (t, (ty, _)) in DIVIDED.into_iter().enumerate() {
+            for (op, name, _) in operations {
+                for divisor in DIVISORS {
+                    let function = division(op, ty, divisor);
+                    export(module, &format!("{name}{t}_{divisor}"), function);
+                }
+            }
+        }
+    });
+}

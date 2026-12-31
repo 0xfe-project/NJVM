@@ -7,7 +7,7 @@ use crate::middle::ssa_passes::{apply_value_aliases, program_has_adapter_ops};
 use crate::sir::primitive_op::PrimitiveOpKind;
 use PrimitiveOpKind as P;
 
-const LONGEST_CHAIN: u32 = 6;
+pub(crate) const LONGEST_CHAIN: u32 = 6;
 const LOW_WORD: u64 = 0xffff_ffff;
 
 type Definition = (PrimitiveOpKind, [SsaOperand; 2]);
@@ -23,7 +23,7 @@ enum Input {
     Nothing,
 }
 
-struct Definitions<'a> {
+pub(crate) struct Definitions<'a> {
     of_value: Vec<Option<Definition>>,
     types: &'a [Type],
     constants: &'a [u64],
@@ -83,7 +83,7 @@ fn sign_extended_bits(kind: &PrimitiveOpKind) -> Option<u32> {
 }
 
 impl<'a> Definitions<'a> {
-    fn of(program: &'a SsaProgram) -> Self {
+    pub(crate) fn of(program: &'a SsaProgram) -> Self {
         let mut of_value = vec![None; program.value_types.len()];
         for inst in program.blocks.iter().flat_map(|block| &block.ops) {
             let kind = inst
@@ -105,7 +105,7 @@ impl<'a> Definitions<'a> {
         self.of_value.get(operand.as_value()?.0 as usize)?.as_ref()
     }
 
-    fn constant(&self, operand: SsaOperand) -> Option<u64> {
+    pub(crate) fn constant(&self, operand: SsaOperand) -> Option<u64> {
         match operand.decode() {
             DecodedOperand::Const(idx) => self.constants.get(idx as usize).copied(),
             DecodedOperand::Value(_) => match self.definition(operand)?.0 {
@@ -136,7 +136,7 @@ impl<'a> Definitions<'a> {
         }
     }
 
-    fn possible_ones(&self, operand: SsaOperand, chain: u32) -> u64 {
+    pub(crate) fn possible_ones(&self, operand: SsaOperand, chain: u32) -> u64 {
         let all = low_bits(self.width(operand));
         if let Some(value) = self.constant(operand) {
             return value;
