@@ -220,3 +220,76 @@ int main(void) {{
         export(module, "sums", sums_a_constant_per_statement(statements));
     });
 }
+
+#[test]
+fn a_narrow_result_of_a_local_call_fills_its_register() {
+    let converted = Function {
+        params: list([Type::F64]),
+        locals: list([]),
+        results: list([Type::U32]),
+        body: list([Op::Return {
+            vals: list([Expr::Convert {
+                from: Type::F64,
+                to: Type::U32,
+                val: Box::new(Expr::LocalGet(0)),
+            }]),
+        }]),
+    };
+    let widened = Function {
+        params: list([Type::F64]),
+        locals: list([]),
+        results: list([Type::I64]),
+        body: list([Op::Return {
+            vals: list([Expr::Convert {
+                from: Type::U32,
+                to: Type::I64,
+                val: Box::new(Expr::Call {
+                    func_idx: 0,
+                    args: list([Expr::LocalGet(0)]),
+                }),
+            }]),
+        }]),
+    };
+    let tested = Function {
+        params: list([Type::F64]),
+        locals: list([]),
+        results: list([Type::I32]),
+        body: list([
+            Op::JmpIf {
+                cond: Expr::Call {
+                    func_idx: 0,
+                    args: list([Expr::LocalGet(0)]),
+                },
+                target: 1,
+            },
+            Op::Return {
+                vals: list([constant(Type::I32, 0)]),
+            },
+            Op::Label {
+                id: 1,
+                params: list([]),
+            },
+            Op::Return {
+                vals: list([constant(Type::I32, 1)]),
+            },
+        ]),
+    };
+    let driver = "long long widened(double);
+int tested(double);
+__attribute__((noinline)) void fill_the_stack(void) {
+  volatile char bytes[4096];
+  for (int i = 0; i < 4096; i++) bytes[i] = -1;
+}
+int main(void) {
+  fill_the_stack(); if (widened(7) != 7) return 1;
+  fill_the_stack(); if (widened(4e9) != 4000000000ll) return 2;
+  fill_the_stack(); if (tested(0)) return 3;
+  fill_the_stack(); return !tested(3) * 4;
+}
+";
+    run_everywhere("narrow-result", driver, |module| {
+        export(module, "converted", converted.clone());
+        export(module, "widened", widened.clone());
+        export(module, "tested", tested.clone());
+    });
+}

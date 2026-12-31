@@ -1442,6 +1442,9 @@ impl<'a> X86_64Backend<'a> {
                         AbiType::I32 | AbiType::U32 => {
                             enc::load_32(&mut self.core.text, g, X86Reg::RSP, result_off as i32)
                         }
+                        _ if plan.result.iter().all(|piece| piece.bytes == 4) => {
+                            enc::load_32(&mut self.core.text, g, X86Reg::RSP, result_off as i32)
+                        }
                         _ => enc::load_64(&mut self.core.text, g, X86Reg::RSP, result_off as i32),
                     }
                 }
