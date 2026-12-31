@@ -409,6 +409,15 @@ impl RegallocFunction for MachineRegallocAdapter {
     }
 }
 
+fn result_operand(kind: &MachineInstKind, v: VReg) -> Operand {
+    match kind {
+        MachineInstKind::AtomicRmw { .. } | MachineInstKind::AtomicCmpxchg { .. } => {
+            Operand::reg_def_at_start(v)
+        }
+        _ => Operand::reg_def(v),
+    }
+}
+
 /// Infer the `RegValKind` of a register defined by an instruction.
 fn inst_def_kind(kind: &MachineInstKind, reg: MachineReg, config: BackendConfig) -> RegValKind {
     if !is_fp_reg(reg, config) {
@@ -1096,7 +1105,7 @@ fn try_allocate_whole_function(
                             ops.push(Operand::reg_def(v));
                         }
                     } else {
-                        ops.push(Operand::reg_def(v));
+                        ops.push(result_operand(&inst.kind, v));
                     }
                     reg_map[mreg.0 as usize] = Some((v, kind));
                 }
@@ -1905,7 +1914,7 @@ fn allocate_straight_line_region(
                 let kind = inst_def_kind(&op.kind, mreg, config);
                 let v = adapter.fresh(kind);
                 lanes[mreg.0 as usize] = Some((v, kind));
-                operands.push(Operand::reg_def(v));
+                operands.push(result_operand(&op.kind, v));
             }
         });
         body_ops.push(operands);

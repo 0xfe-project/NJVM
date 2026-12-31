@@ -1146,7 +1146,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
     }
 
     pub(super) fn lower_atomic(&mut self, inst: &MachineInst) -> Result<(), WasmError> {
-        use crate::machine::machine_ir::{AtomicRmwOp, MachineMemWidth, MachineValue};
+        use crate::machine::machine_ir::{AtomicRmwOp, MachineMemWidth};
         match inst.kind {
             MachineInstKind::AtomicFence => {
                 self.core.text.emit_u32(0xd5033bbf); // dmb ish
@@ -1174,51 +1174,27 @@ impl<'a> super::backend::Arm64Backend<'a> {
             } => self.lower_atomic_notify(mem_idx, dst, offset, count),
             MachineInstKind::AtomicLoad { dst, addr, width } => {
                 let dst_phys = self.map_gp_reg(dst)?;
-                let base_phys = self.map_gp_reg(addr.base)?;
-                let the_offset = addr.offset;
+                let base_phys = self.atomic_address_reg(addr)?;
                 let size = match width {
                     MachineMemWidth::U8 => 0u32,
                     MachineMemWidth::U16 => 1,
                     MachineMemWidth::U32 => 2,
                     MachineMemWidth::U64 => 3,
                 };
-                if the_offset != 0 {
-                    let s = *self.gp_scratch.scoped_alloc();
-                    self.materialize_u64(s, the_offset as u64);
-                    self.core
-                        .text
-                        .emit_u32(enc::add_reg_64(base_phys, base_phys, s));
-                }
                 self.core
                     .text
                     .emit_u32(enc::ldar(size, base_phys, dst_phys));
                 Ok(())
             }
             MachineInstKind::AtomicStore { addr, width, src } => {
-                let base_phys = self.map_gp_reg(addr.base)?;
-                let the_offset = addr.offset;
+                let base_phys = self.atomic_address_reg(addr)?;
                 let size = match width {
                     MachineMemWidth::U8 => 0u32,
                     MachineMemWidth::U16 => 1,
                     MachineMemWidth::U32 => 2,
                     MachineMemWidth::U64 => 3,
                 };
-                let src_phys = match src {
-                    MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                    MachineValue::Imm64(v) => {
-                        let s = *self.gp_scratch.scoped_alloc();
-                        self.materialize_u64(s, v);
-                        s
-                    }
-                    _ => return Err(WasmError::internal("arm64 atomic store: unsupported src")),
-                };
-                if the_offset != 0 {
-                    let s = *self.gp_scratch.scoped_alloc();
-                    self.materialize_u64(s, the_offset as u64);
-                    self.core
-                        .text
-                        .emit_u32(enc::add_reg_64(base_phys, base_phys, s));
-                }
+                let src_phys = self.atomic_operand_reg(src)?;
                 self.core
                     .text
                     .emit_u32(enc::stlr(size, base_phys, src_phys));
@@ -1232,30 +1208,14 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 src,
             } => {
                 let dst_phys = self.map_gp_reg(dst)?;
-                let base_phys = self.map_gp_reg(addr.base)?;
-                let the_offset = addr.offset;
+                let base_phys = self.atomic_address_reg(addr)?;
                 let size = match width {
                     MachineMemWidth::U8 => 0u32,
                     MachineMemWidth::U16 => 1,
                     MachineMemWidth::U32 => 2,
                     MachineMemWidth::U64 => 3,
                 };
-                let src_phys = match src {
-                    MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                    MachineValue::Imm64(v) => {
-                        let s = *self.gp_scratch.scoped_alloc();
-                        self.materialize_u64(s, v);
-                        s
-                    }
-                    _ => return Err(WasmError::internal("arm64 atomic rmw: unsupported src")),
-                };
-                if the_offset != 0 {
-                    let s = *self.gp_scratch.scoped_alloc();
-                    self.materialize_u64(s, the_offset as u64);
-                    self.core
-                        .text
-                        .emit_u32(enc::add_reg_64(base_phys, base_phys, s));
-                }
+                let src_phys = self.atomic_operand_reg(src)?;
                 let tmp = *self.gp_scratch.scoped_alloc();
                 let status = *self.gp_scratch.scoped_alloc();
                 let loop_start = self.core.text.len();
@@ -1329,43 +1289,15 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 replacement,
             } => {
                 let dst_phys = self.map_gp_reg(dst)?;
-                let base_phys = self.map_gp_reg(addr.base)?;
-                let the_offset = addr.offset;
+                let base_phys = self.atomic_address_reg(addr)?;
                 let size = match width {
                     MachineMemWidth::U8 => 0u32,
                     MachineMemWidth::U16 => 1,
                     MachineMemWidth::U32 => 2,
                     MachineMemWidth::U64 => 3,
                 };
-                let expected_phys = match expected {
-                    MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                    MachineValue::Imm64(v) => {
-                        let s = *self.gp_scratch.scoped_alloc();
-                        self.materialize_u64(s, v);
-                        s
-                    }
-                    _ => return Err(WasmError::internal("arm64 cmpxchg: unsupported expected")),
-                };
-                let replacement_phys = match replacement {
-                    MachineValue::Reg(r) => self.map_gp_reg(r)?,
-                    MachineValue::Imm64(v) => {
-                        let s = *self.gp_scratch.scoped_alloc();
-                        self.materialize_u64(s, v);
-                        s
-                    }
-                    _ => {
-                        return Err(WasmError::internal(
-                            "arm64 cmpxchg: unsupported replacement",
-                        ))
-                    }
-                };
-                if the_offset != 0 {
-                    let s = *self.gp_scratch.scoped_alloc();
-                    self.materialize_u64(s, the_offset as u64);
-                    self.core
-                        .text
-                        .emit_u32(enc::add_reg_64(base_phys, base_phys, s));
-                }
+                let expected_phys = self.atomic_operand_reg(expected)?;
+                let replacement_phys = self.atomic_operand_reg(replacement)?;
                 let status = *self.gp_scratch.scoped_alloc();
                 let loop_start = self.core.text.len();
                 self.core
@@ -1394,6 +1326,22 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 Ok(())
             }
             _ => Err(WasmError::internal("arm64 lower_atomic: non-atomic inst")),
+        }
+    }
+
+    fn atomic_address_reg(&self, addr: MachineAddr) -> Result<Arm64Reg, WasmError> {
+        if addr.offset != 0 {
+            return Err(WasmError::internal("arm64 atomic address has an offset"));
+        }
+        self.map_gp_reg(addr.base)
+    }
+
+    fn atomic_operand_reg(&self, operand: MachineValue) -> Result<Arm64Reg, WasmError> {
+        match operand {
+            MachineValue::Reg(reg) => self.map_gp_reg(reg),
+            _ => Err(WasmError::internal(
+                "arm64 atomic operand must be a register",
+            )),
         }
     }
 
