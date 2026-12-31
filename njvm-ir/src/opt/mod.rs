@@ -97,7 +97,7 @@ fn each_function(m: &mut Module, pass: FunctionPass) -> bool {
             .min(n);
         if threads > 1 && n >= 16 {
             return std::thread::scope(|s| {
-                let workers: Vec<_> = m
+                let workers: std::vec::Vec<_> = m
                     .functions
                     .chunks_mut(n.div_ceil(threads))
                     .map(|chunk| s.spawn(|| run(chunk)))
