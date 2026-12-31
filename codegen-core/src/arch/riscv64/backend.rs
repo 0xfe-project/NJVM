@@ -808,6 +808,9 @@ impl<'a> Riscv64Backend<'a> {
             (MachineCompareKind::Ge, MachineSign::Unsigned) => (enc::Cond::Geu, false),
             (MachineCompareKind::Gt, MachineSign::Unsigned) => (enc::Cond::Ltu, true),
             (MachineCompareKind::Le, MachineSign::Unsigned) => (enc::Cond::Geu, true),
+            (MachineCompareKind::Overflows(_), _) => {
+                unreachable!("riscv64 has no native lowering to produce overflow checks")
+            }
         }
     }
 
@@ -2847,6 +2850,7 @@ impl<'a> Riscv64Backend<'a> {
             (MachineFloatWidth::F64, MachineCompareKind::Ge) => {
                 self.core.text.emit_u32(enc::fle_d(dst, *rhs_fp, *lhs_fp));
             }
+            (_, MachineCompareKind::Overflows(_)) => return Err(Self::unsupported_error()),
         }
         Ok(())
     }

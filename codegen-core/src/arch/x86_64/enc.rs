@@ -753,6 +753,12 @@ pub(crate) fn idiv_rm_32(e: &mut TextEmitter, src: X86Reg) {
     e.emit_u8(modrm(0b11, 7, src.idx3()));
 }
 
+pub(crate) fn mul_rax(e: &mut TextEmitter, w64: bool, src: X86Reg) {
+    emit_rex_b(e, w64, src);
+    e.emit_u8(0xF7);
+    e.emit_u8(modrm(0b11, 4, src.idx3()));
+}
+
 /// DIV r/m64 (unsigned: RDX:RAX / src)
 pub(crate) fn div_rm_64(e: &mut TextEmitter, src: X86Reg) {
     emit_rex_b(e, true, src);

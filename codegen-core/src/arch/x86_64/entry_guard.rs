@@ -158,7 +158,7 @@ impl X86_64Backend<'_> {
         };
         let entry_label = self.core.block_label(function.program.entry)?;
         self.core.bind_label(entry_label);
-        self.lower_cmp_values(guard.width, guard.lhs, guard.rhs)?;
+        self.lower_cmp_values(guard.width, guard.kind, guard.sign, guard.lhs, guard.rhs)?;
         let body = self.core.new_label();
         let cc = map_int_cond(guard.kind, guard.sign);
         self.emit_jcc(

@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod core;
 pub mod helpers;
+pub(crate) mod overflow;
 pub mod pipeline;
 pub mod scratch_pool;
 pub mod template;

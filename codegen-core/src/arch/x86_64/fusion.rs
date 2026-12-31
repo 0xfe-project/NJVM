@@ -1,5 +1,7 @@
 //! x86_64 condition-code mapping and instruction-pair fusion probes.
 
+use njvm_ir::OverflowOp;
+
 use super::enc::{Cc, MemAluOp, ScalarFpOp};
 use crate::machine::machine_ir::{
     MachineAddr, MachineBranchCond, MachineCompareKind, MachineFloatBinaryOp, MachineFloatWidth,
@@ -306,15 +308,23 @@ pub(super) fn branch_load_compare(
     is_fp: impl Fn(MachineReg) -> bool,
 ) -> Option<BranchLoadCompare> {
     let MachineTerminator::Branch {
-        cond: MachineBranchCond::IntCompare {
-            width, lhs, rhs, ..
-        },
+        cond:
+            MachineBranchCond::IntCompare {
+                width,
+                kind,
+                lhs,
+                rhs,
+                ..
+            },
         then_edge,
         else_edge,
     } = terminator
     else {
         return None;
     };
+    if matches!(kind, MachineCompareKind::Overflows(_)) {
+        return None;
+    }
     let (loaded, mem, readable) = match &load.kind {
         MachineInstKind::Load {
             owner: MachineRegOwner::LinearValue,
@@ -527,7 +537,10 @@ pub(super) fn int_compare_carry_fusion(
     else {
         return None;
     };
-    if matches!(kind, MachineCompareKind::Eq | MachineCompareKind::Ne) {
+    if matches!(
+        kind,
+        MachineCompareKind::Eq | MachineCompareKind::Ne | MachineCompareKind::Overflows(_)
+    ) {
         return None;
     }
     let MachineInstKind::IntBinary {
@@ -574,6 +587,9 @@ pub(super) fn map_int_cond(kind: MachineCompareKind, sign: MachineSign) -> Cc {
         (MachineCompareKind::Le, MachineSign::Unsigned) => Cc::BE,
         (MachineCompareKind::Ge, MachineSign::Signed) => Cc::GE,
         (MachineCompareKind::Ge, MachineSign::Unsigned) => Cc::AE,
+        (MachineCompareKind::Overflows(OverflowOp::Mul), _)
+        | (MachineCompareKind::Overflows(_), MachineSign::Signed) => Cc::O,
+        (MachineCompareKind::Overflows(_), MachineSign::Unsigned) => Cc::B,
     }
 }
 

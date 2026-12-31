@@ -311,6 +311,7 @@ macro_rules! for_each_primitive_op {
             ArrayInitData { type_idx: u32, data_idx: u32 } => (4, 0),
             ArrayInitElem { type_idx: u32, elem_idx: u32 } => (4, 0),
             ArrayLen => (1, 1),
+            IntOverflows { op: njvm_ir::OverflowOp, wide: bool, signed: bool } => (2, 1),
             Drop => (1, 0),
             Select => (3, 1),
             Nop => (0, 0),
@@ -455,6 +456,7 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::I64LeU
         | PrimitiveOpKind::I64GeS
         | PrimitiveOpKind::I64GeU
+        | PrimitiveOpKind::IntOverflows { .. }
         | PrimitiveOpKind::F32Eq
         | PrimitiveOpKind::F32Ne
         | PrimitiveOpKind::F32Lt

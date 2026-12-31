@@ -1,3 +1,5 @@
+use njvm_ir::OverflowOp;
+
 /// One generic machine register.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MachineReg(pub u16);
@@ -289,6 +291,7 @@ pub enum MachineCompareKind {
     Gt,
     Le,
     Ge,
+    Overflows(OverflowOp),
 }
 
 /// One conversion / reinterpret op.

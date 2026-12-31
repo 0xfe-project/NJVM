@@ -46,6 +46,7 @@ pub(super) fn float_cond(kind: MachineCompareKind) -> (bool, FloatCond) {
         MachineCompareKind::Ge => (false, FloatCond::Single(Cc::AE)),
         MachineCompareKind::Lt => (true, FloatCond::Single(Cc::A)),
         MachineCompareKind::Le => (true, FloatCond::Single(Cc::AE)),
+        MachineCompareKind::Overflows(_) => unreachable!("floats do not overflow into a flag"),
     }
 }
 
@@ -397,6 +398,7 @@ mod tests {
                         MachineCompareKind::Le => a <= b,
                         MachineCompareKind::Gt => a > b,
                         MachineCompareKind::Ge => a >= b,
+                        MachineCompareKind::Overflows(_) => unreachable!(),
                     };
                     let flags = if swap {
                         ucomis_flags(b, a)

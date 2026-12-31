@@ -20,13 +20,17 @@ use super::backend::BranchFixup;
 use super::fusion::{
     add_sub_imm_pair, cmp_imm_inst, int_binary_imm_inst, map_float_cond, map_int_cond, ExactCopy18,
 };
+use super::native::TEMPORARY;
+use super::native_moves::ADDRESS_SCRATCH;
 use crate::arch::common::helpers::convert_result_float_width;
+use crate::arch::common::overflow::OverflowChecked;
 use crate::arch::common::scratch_pool::ScratchPool;
 use crate::arch::common::text_emitter::TextEmitter;
 use crate::arch::common::types::ParallelSource;
 use crate::backend::BackendConfig;
 use crate::machine::machine_ir::{fp_reg_index, is_fp_reg};
 use crate::runtime_abi::preserved::{io as preserved_io, op as preserved_op};
+use njvm_ir::OverflowOp;
 
 // ── Operand preparation (free functions) ─────────────────────────────────────
 //
@@ -253,9 +257,25 @@ impl<'a> super::backend::Arm64Backend<'a> {
     pub(super) fn lower_cmp_values(
         &mut self,
         width: MachineIntWidth,
+        kind: MachineCompareKind,
+        sign: MachineSign,
         lhs: MachineValue,
         rhs: MachineValue,
     ) -> Result<(), WasmError> {
+        if let MachineCompareKind::Overflows(op) = kind {
+            if self.overflow_flags_at.take() == Some(self.core.text.len()) {
+                return Ok(());
+            }
+            let checked = OverflowChecked {
+                op,
+                width,
+                sign,
+                dst: MachineReg::default(),
+                lhs,
+                rhs,
+            };
+            return self.lower_overflow_checked(&checked, None);
+        }
         if let (MachineValue::Reg(lhs_reg), MachineValue::Imm64(imm)) = (lhs, rhs) {
             let lhs_phys = map_gp(self.core.compiled.backend(), lhs_reg)?;
             if let Some(inst) = cmp_imm_inst(width, lhs_phys, imm) {
@@ -281,6 +301,76 @@ impl<'a> super::backend::Arm64Backend<'a> {
             MachineIntWidth::I32 => self.core.text.emit_u32(enc::cmp_reg_32(*lhs, *rhs)),
             MachineIntWidth::I64 => self.core.text.emit_u32(enc::cmp_reg_64(*lhs, *rhs)),
         };
+        Ok(())
+    }
+
+    pub(super) fn lower_overflow_checked(
+        &mut self,
+        checked: &OverflowChecked,
+        dst: Option<Arm64Reg>,
+    ) -> Result<(), WasmError> {
+        let wide = checked.width == MachineIntWidth::I64;
+        let signed = checked.sign == MachineSign::Signed;
+        let is_sub = checked.op == OverflowOp::Sub;
+        let operand = |backend: &mut Self, value| {
+            prepare_gp(
+                backend.core.compiled.backend(),
+                &backend.core.fp_reg_widths,
+                &mut backend.core.text,
+                &backend.gp_scratch,
+                value,
+            )
+            .map(|prepared| prepared.detach())
+        };
+        let lhs = operand(self, checked.lhs)?;
+        if checked.op != OverflowOp::Mul {
+            let dst = dst.unwrap_or(super::abi::zero_reg());
+            if let MachineValue::Imm64(imm) = checked.rhs {
+                let imm = if wide {
+                    imm as i64
+                } else {
+                    i64::from(imm as i32)
+                };
+                let (is_sub, imm) = if signed && (-4095..0).contains(&imm) {
+                    (!is_sub, -imm)
+                } else {
+                    (is_sub, imm)
+                };
+                if (0..4096).contains(&imm) {
+                    self.core
+                        .text
+                        .emit_u32(enc::add_sub_imm_flags(wide, is_sub, dst, *lhs, imm as u32));
+                    return Ok(());
+                }
+            }
+            let rhs = operand(self, checked.rhs)?;
+            self.core
+                .text
+                .emit_u32(enc::add_sub_reg_flags(wide, is_sub, dst, *lhs, *rhs));
+            return Ok(());
+        }
+        let rhs = operand(self, checked.rhs)?;
+        let text = &mut self.core.text;
+        if !wide {
+            text.emit_u32(enc::mul_widening_32(signed, TEMPORARY, *lhs, *rhs));
+            if let Some(dst) = dst {
+                text.emit_u32(enc::mov_reg_32(dst, TEMPORARY));
+            }
+            text.emit_u32(enc::cmp_ext_word(signed, TEMPORARY, TEMPORARY));
+            return Ok(());
+        }
+        text.emit_u32(enc::mul_high_64(signed, TEMPORARY, *lhs, *rhs));
+        let low = match dst {
+            Some(dst) => dst,
+            None if signed => ADDRESS_SCRATCH,
+            None => super::abi::zero_reg(),
+        };
+        text.emit_u32(enc::mul_64(low, *lhs, *rhs));
+        text.emit_u32(if signed {
+            enc::cmp_reg_asr_63(TEMPORARY, low)
+        } else {
+            enc::cmp_imm_64(TEMPORARY, 0)
+        });
         Ok(())
     }
 
@@ -1442,9 +1532,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             match src {
                 MachineValue::Reg(src_reg) if self.core.is_fp_reg(src_reg) => {
                     let src_fp = self.map_fp_reg(src_reg)?;
-                    if self.core.native_ctx.is_none()
-                        && self.core.fp_reg_width(src_reg)? != width
-                    {
+                    if self.core.native_ctx.is_none() && self.core.fp_reg_width(src_reg)? != width {
                         return Err(WasmError::invalid(
                             "arm64 typed float move width mismatch: dst expects , src is",
                         ));
@@ -3032,7 +3120,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
         rhs: MachineValue,
     ) -> Result<(), WasmError> {
         let dst_m = dst;
-        self.lower_cmp_values(width, lhs, rhs)?;
+        self.lower_cmp_values(width, kind, sign, lhs, rhs)?;
         let dst = self.map_gp_reg(dst)?;
         let cond = map_int_cond(kind, sign);
         match width {
@@ -3807,8 +3895,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 let dst_gp = self.map_gp_reg(dst)?;
                 self.core.text.emit_u32(enc::mov_reg_32(dst_gp, *src_gp));
             }
-            MachineConvertOp::I32ReinterpretF32 | MachineConvertOp::I64ReinterpretF64
-                if matches!(src, MachineValue::Reg(reg) if self.core.is_fp_reg(reg)) =>
+            MachineConvertOp::I32ReinterpretF32 | MachineConvertOp::I64ReinterpretF64 if matches!(src, MachineValue::Reg(reg) if self.core.is_fp_reg(reg)) =>
             {
                 let MachineValue::Reg(src) = src else {
                     unreachable!()

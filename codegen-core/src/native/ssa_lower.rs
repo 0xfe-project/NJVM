@@ -31,7 +31,7 @@ use crate::simd_op::OpcodeFD;
 use crate::sir::primitive_op::PrimitiveOpKind as P;
 use alloc::{collections::BTreeMap, format};
 use njvm_ir::{
-    AbiType, BinaryOp, CallCSig, ConstVal, Expr, Function, MemType, Module, Op, SimdBinaryOp,
+    AbiType, BinaryOp, CallCSig, ConstVal, Expr, Function, MemType, Module, Op, OverflowOp, SimdBinaryOp,
     SimdLaneShape, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
 };
 
@@ -1381,7 +1381,41 @@ impl<'a> FunctionLowerer<'a> {
                 self.lower_tail_call(kind, args)?;
                 Ok(true)
             }
-            Op::OverflowArith { .. } => Err(bad("overflow arithmetic is not lowered")),
+            Op::OverflowArith {
+                op,
+                ty,
+                lhs,
+                rhs,
+                value,
+                overflowed,
+            } => {
+                let (lhs, _) = self.lower_expr(lhs)?;
+                let (rhs, _) = self.lower_expr(rhs)?;
+                let wide = matches!(ty, Type::I64 | Type::U64);
+                let signed = matches!(ty, Type::I32 | Type::I64);
+                let flag = P::IntOverflows {
+                    op: *op,
+                    wide,
+                    signed,
+                };
+                let (wrapping, result) = match (op, wide) {
+                    (OverflowOp::Add, false) => (P::I32Add, SsaType::I32),
+                    (OverflowOp::Sub, false) => (P::I32Sub, SsaType::I32),
+                    (OverflowOp::Mul, false) => (P::I32Mul, SsaType::I32),
+                    (OverflowOp::Add, true) => (P::I64Add, SsaType::I64),
+                    (OverflowOp::Sub, true) => (P::I64Sub, SsaType::I64),
+                    (OverflowOp::Mul, true) => (P::I64Mul, SsaType::I64),
+                };
+                let result = self.emit_prim(wrapping, &[lhs, rhs], result)?;
+                let flag = self.emit_prim(flag, &[lhs, rhs], SsaType::I32)?;
+                for (idx, val) in [(*value, result), (*overflowed, flag)] {
+                    *self
+                        .env
+                        .get_mut(idx as usize)
+                        .ok_or(bad("local index out of range"))? = val;
+                }
+                Ok(false)
+            }
             Op::Jmp { target } => {
                 let edge = self.edge_to_label(*target)?;
                 self.builder

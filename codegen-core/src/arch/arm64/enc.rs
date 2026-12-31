@@ -597,6 +597,45 @@ pub(crate) fn add_sub_reg_64_uxtx(sub: bool, rd: Arm64Reg, rn: Arm64Reg, rm: Arm
     base | (rm.index() << 16) | (rn.index() << 5) | rd.index()
 }
 
+pub(crate) fn add_sub_reg_flags(
+    wide: bool,
+    sub: bool,
+    rd: Arm64Reg,
+    rn: Arm64Reg,
+    rm: Arm64Reg,
+) -> u32 {
+    add_sub_shifted_reg(wide.into(), sub.into(), 1, rd, rn, rm)
+}
+
+pub(crate) fn add_sub_imm_flags(
+    wide: bool,
+    sub: bool,
+    rd: Arm64Reg,
+    rn: Arm64Reg,
+    imm12: u32,
+) -> u32 {
+    add_sub_imm(wide.into(), sub.into(), 1, rd, rn, imm12)
+}
+
+pub(crate) fn mul_widening_32(signed: bool, rd: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
+    let base = if signed { 0x9b20_7c00 } else { 0x9ba0_7c00 };
+    base | (rm.index() << 16) | (rn.index() << 5) | rd.index()
+}
+
+pub(crate) fn mul_high_64(signed: bool, rd: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
+    let base = if signed { 0x9b40_7c00 } else { 0x9bc0_7c00 };
+    base | (rm.index() << 16) | (rn.index() << 5) | rd.index()
+}
+
+pub(crate) fn cmp_ext_word(signed: bool, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
+    let base = if signed { 0xeb20_c01f } else { 0xeb20_401f };
+    base | (rm.index() << 16) | (rn.index() << 5)
+}
+
+pub(crate) fn cmp_reg_asr_63(rn: Arm64Reg, rm: Arm64Reg) -> u32 {
+    0xeb80_fc1f | (rm.index() << 16) | (rn.index() << 5)
+}
+
 pub(crate) fn sxtb_32(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
     sbfm(0, 0, rd, rn, 0, 7)
 }

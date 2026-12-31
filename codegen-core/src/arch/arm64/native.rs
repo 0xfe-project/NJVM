@@ -26,7 +26,7 @@ use super::reg::{Arm64FpReg, Arm64Reg};
 const FRAME_BASE: Arm64Reg = Arm64Reg::from_raw(20);
 const STRUCT_RESULT_POINTER: Arm64Reg = Arm64Reg::from_raw(8);
 const LINK_REGISTER: Arm64Reg = Arm64Reg::from_raw(30);
-const TEMPORARY: Arm64Reg = Arm64Reg::from_raw(15);
+pub(super) const TEMPORARY: Arm64Reg = Arm64Reg::from_raw(15);
 const CALLEE_SAVED_GP: core::ops::RangeInclusive<u8> = 19..=30;
 const CALLEE_SAVED_FP: core::ops::Range<u8> = 8..16;
 const VOLATILE_GP: [u8; 17] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 30];

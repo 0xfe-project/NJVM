@@ -821,6 +821,55 @@ pub(crate) fn fold_compare_inversions(program: &mut SsaProgram) -> bool {
     changed
 }
 
+pub(crate) fn branch_on_tested_value(program: &mut SsaProgram) -> bool {
+    let mut changed = false;
+    for bi in 0..program.blocks.len() {
+        while let Some((tested, inverted)) = tested_against_zero(program, &program.blocks[bi]) {
+            if let SsaTerminator::Branch {
+                cond,
+                then_edge,
+                else_edge,
+            } = &mut program.blocks[bi].terminator
+            {
+                *cond = tested;
+                if inverted {
+                    core::mem::swap(then_edge, else_edge);
+                }
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn tested_against_zero(program: &SsaProgram, block: &SsaBlock) -> Option<(SsaValue, bool)> {
+    use PrimitiveOpKind as P;
+    let SsaTerminator::Branch { cond, .. } = &block.terminator else {
+        return None;
+    };
+    let primitive_defining = |value: SsaValue| {
+        let inst = block.ops.iter().rev().find(|inst| inst.result == value)?;
+        let kind = program
+            .primitive_pool
+            .get(inst.op.as_primitive_idx()? as usize)?;
+        Some((kind, inst.args))
+    };
+    let is_zero = |operand: SsaOperand| match operand.as_value() {
+        Some(value) => matches!(
+            primitive_defining(value),
+            Some((P::I32Const { value: 0 }, _))
+        ),
+        None => const_val_of_operand(&program.const_pool, &[], operand)
+            .is_some_and(|bits| bits as u32 == 0),
+    };
+    let (kind, [lhs, rhs]) = primitive_defining(*cond)?;
+    match kind {
+        P::I32Eqz => Some((lhs.as_value()?, true)),
+        P::I32Eq | P::I32Ne if is_zero(rhs) => Some((lhs.as_value()?, matches!(kind, P::I32Eq))),
+        _ => None,
+    }
+}
+
 pub(crate) fn dce(program: &mut SsaProgram) -> bool {
     let nv = program.value_types.len();
     if nv == 0 {

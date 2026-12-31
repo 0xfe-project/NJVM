@@ -76,6 +76,7 @@ fn optimize_program_inner(
         if schedule.supports(crate::Pass::CopyPropagation) {
             changed |= super::ssa_passes::copy_propagation(program);
             changed |= super::ssa_passes::fold_compare_inversions(program);
+            changed |= super::ssa_passes::branch_on_tested_value(program);
         }
         if schedule.supports(crate::Pass::LocalCse) {
             for block_idx in 0..program.blocks.len() {
@@ -771,6 +772,7 @@ fn can_accept_const_operand(kind: &PrimitiveOpKind) -> bool {
             | P::I64LeU
             | P::I64GeS
             | P::I64GeU
+            | P::IntOverflows { .. }
             | P::F32Eq
             | P::F32Ne
             | P::F32Lt
@@ -991,6 +993,21 @@ fn try_eval(kind: &PrimitiveOpKind, args: &[u64]) -> Option<(u64, PrimitiveOpKin
         P::F64Gt => bool32(f64::from_bits(args[0]) > f64::from_bits(args[1])),
         P::F64Le => bool32(f64::from_bits(args[0]) <= f64::from_bits(args[1])),
         P::F64Ge => bool32(f64::from_bits(args[0]) >= f64::from_bits(args[1])),
+        P::IntOverflows { op, wide, signed } => {
+            let read = |bits: u64| match (wide, signed) {
+                (true, true) => i128::from(bits as i64),
+                (true, false) => i128::from(bits),
+                (false, true) => i128::from(bits as u32 as i32),
+                (false, false) => i128::from(bits as u32),
+            };
+            let (a, b) = (read(args[0]), read(args[1]));
+            let exact = match op {
+                njvm_ir::OverflowOp::Add => Some(a + b),
+                njvm_ir::OverflowOp::Sub => Some(a - b),
+                njvm_ir::OverflowOp::Mul => a.checked_mul(b),
+            };
+            bool32(exact.is_none_or(|exact| read(exact as u64) != exact))
+        }
         P::I32Eqz => bool32(args[0] as u32 == 0),
         P::I64Eqz => bool32(args[0] == 0),
         P::I32Clz => (args[0] as u32).leading_zeros() as u64,

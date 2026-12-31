@@ -24,6 +24,7 @@ use super::{
     abi, enc,
     reg::{Arm64FpReg, Arm64Reg},
 };
+use crate::arch::common::overflow::overflow_checked_arithmetic;
 #[cfg(debug_assertions)]
 #[cfg(debug_assertions)]
 use crate::arch::common::types::DebugRegion;
@@ -146,6 +147,7 @@ pub struct Arm64Backend<'a> {
     /// preceding And (emitted as `ands`) or comparison. Consumed by a Select
     /// or terminator on exactly that register.
     pub(super) select_flags: Option<(MachineReg, enc::Cond)>,
+    pub(super) overflow_flags_at: Option<usize>,
     /// Ring of recently dispatched `Store` ops, as `(base, offset, bytes,
     /// seq)`. Consulted by the FP load-pair fusion: an `ldp` that partially
     /// overlaps a recent store defeats store-to-load forwarding on Apple
@@ -730,6 +732,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
             pending_op: None,
             fused_copy_ops_remaining: 0,
             select_flags: None,
+            overflow_flags_at: None,
             recent_stores: [(MachineReg(0), 0, 0, 0); RECENT_STORE_SLOTS],
             recent_store_len: 0,
             dispatch_seq: 0,
@@ -956,6 +959,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         self.core.current_edge_target = None;
         self.core.reset_block_fp_state(block)?;
         self.select_flags = None;
+        self.overflow_flags_at = None;
         self.bulk_bounds_facts = [None; 2];
         self.bulk_bounds_next = 0;
         Ok(())
@@ -1024,7 +1028,13 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                     });
                 if bool_is_dead {
                     self.select_flags = None;
-                    self.lower_cmp_values(fusion.width, fusion.lhs, fusion.rhs)?;
+                    self.lower_cmp_values(
+                        fusion.width,
+                        fusion.kind,
+                        fusion.sign,
+                        fusion.lhs,
+                        fusion.rhs,
+                    )?;
                     let cond = super::fusion::map_int_cond(fusion.kind, fusion.sign);
                     let MachineInstKind::Select {
                         ty,
@@ -1113,7 +1123,13 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         // arrive to fuse with it.
         if let Some((prev, prev_index)) = self.pending_op.take() {
             self.core.current_op_index = Some(prev_index);
-            self.lower_inst(prev)?;
+            match overflow_checked_arithmetic(prev, term) {
+                Some(checked) => {
+                    self.lower_overflow_checked(&checked, Some(self.map_gp_reg(checked.dst)?))?;
+                    self.overflow_flags_at = Some(self.core.text.len());
+                }
+                None => self.lower_inst(prev)?,
+            }
             self.gp_scratch.assert_all_free();
             self.fp_scratch.assert_all_free();
         }
