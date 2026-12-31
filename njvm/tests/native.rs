@@ -1087,7 +1087,10 @@ fn jit_executes_njvm_tls_end_to_end() {
 fn jit_executes_merged_nir_cross_module_call() {
     use jit_core::{dlsym::HostProcess, LoadedArtifact};
     use njvm_io::{merge_nir_bytes, read_module, write_module, MergeOptions};
-    use njvm_ir::{AbiType, BinaryOp, CallCSig, ConstVal, Export, ExportKind, Expr, ExternFunc, Function, Module, Op, TargetLayout, Type};
+    use njvm_ir::{
+        AbiType, BinaryOp, CallCSig, ConstVal, Export, ExportKind, Expr, ExternFunc, Function,
+        Module, Op, TargetLayout, Type,
+    };
 
     // Module A: exports entry(x) calling extern helper(x, 30)
     let mut mod_a = Module::with_target_layout(TargetLayout::linux_x86_64());
@@ -1096,7 +1099,10 @@ fn jit_executes_merged_nir_cross_module_call() {
         ret: AbiType::I32,
         fixed_args: None,
     });
-    mod_a.extern_funcs.push(ExternFunc { name: "helper".into(), sig: 0 });
+    mod_a.extern_funcs.push(ExternFunc {
+        name: "helper".into(),
+        sig: 0,
+    });
     let mut entry = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
     entry.body = vec![
         Op::CallC {
@@ -1104,15 +1110,24 @@ fn jit_executes_merged_nir_cross_module_call() {
             sig_override: None,
             args: vec![
                 Expr::LocalGet(0),
-                Expr::Const { ty: Type::I32, val: ConstVal::I32(30) },
+                Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(30),
+                },
             ],
             sret_dst: None,
             ret_local: Some(1),
         },
-        Op::Return { vals: vec![Expr::LocalGet(1)] },
+        Op::Return {
+            vals: vec![Expr::LocalGet(1)],
+        },
     ];
     mod_a.functions.push(entry);
-    mod_a.exports.push(Export { name: "entry".into(), kind: ExportKind::Function, index: 0 });
+    mod_a.exports.push(Export {
+        name: "entry".into(),
+        kind: ExportKind::Function,
+        index: 0,
+    });
 
     // Module B: exports helper(a, b) -> a + b + 2, plus dead_fn
     let mut mod_b = Module::with_target_layout(TargetLayout::linux_x86_64());
@@ -1126,16 +1141,32 @@ fn jit_executes_merged_nir_cross_module_call() {
                 rhs: Box::new(Expr::LocalGet(1)),
                 ty: Type::I32,
             }),
-            rhs: Box::new(Expr::Const { ty: Type::I32, val: ConstVal::I32(2) }),
+            rhs: Box::new(Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(2),
+            }),
             ty: Type::I32,
         }],
     }];
     let mut dead = Function::new(vec![], vec![Type::I32], vec![]);
-    dead.body = vec![Op::Return { vals: vec![Expr::Const { ty: Type::I32, val: ConstVal::I32(999) }] }];
+    dead.body = vec![Op::Return {
+        vals: vec![Expr::Const {
+            ty: Type::I32,
+            val: ConstVal::I32(999),
+        }],
+    }];
     mod_b.functions.push(helper);
     mod_b.functions.push(dead);
-    mod_b.exports.push(Export { name: "helper".into(), kind: ExportKind::Function, index: 0 });
-    mod_b.exports.push(Export { name: "dead_fn".into(), kind: ExportKind::Function, index: 1 });
+    mod_b.exports.push(Export {
+        name: "helper".into(),
+        kind: ExportKind::Function,
+        index: 0,
+    });
+    mod_b.exports.push(Export {
+        name: "dead_fn".into(),
+        kind: ExportKind::Function,
+        index: 1,
+    });
 
     let ba = write_module(&mod_a);
     let bb = write_module(&mod_b);
@@ -1145,16 +1176,18 @@ fn jit_executes_merged_nir_cross_module_call() {
             gc_roots: Some(vec!["entry".into()]),
             ..Default::default()
         },
-    ).expect("merge_nir_bytes");
+    )
+    .expect("merge_nir_bytes");
     assert_eq!(merged_out.stats.live_functions, 2);
     assert_eq!(merged_out.stats.stripped_functions, 1);
     assert_eq!(merged_out.stats.internalized_calls, 1);
 
     let merged = read_module(&merged_out.bytes).expect("read_module");
-    let art = njvm::compile_artifact(X, &merged, njvm::OptimizationLevel::O2, None).expect("compile_artifact");
-    let loaded = LoadedArtifact::load(&art, &HostProcess::open().unwrap()).expect("LoadedArtifact::load");
+    let art = njvm::compile_artifact(X, &merged, njvm::OptimizationLevel::O2, None)
+        .expect("compile_artifact");
+    let loaded =
+        LoadedArtifact::load(&art, &HostProcess::open().unwrap()).expect("LoadedArtifact::load");
     let addr = loaded.symbol_addr("entry").expect("entry symbol");
     let f: extern "C" fn(i32) -> i32 = unsafe { core::mem::transmute(addr) };
     assert_eq!(f(10), 42);
 }
-

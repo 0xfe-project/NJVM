@@ -90,7 +90,9 @@ pub fn run() -> Result<i32, String> {
             || !m.data_relocs.is_empty()
             || !m.tls_data.is_empty()
             || m.tls_bss_size > 0
-            || m.data.iter().any(|d| d.mode == njvm_ir::SegmentMode::Passive));
+            || m.data
+                .iter()
+                .any(|d| d.mode == njvm_ir::SegmentMode::Passive));
     let level = match std::env::var("NJVM_OPT_LEVEL").unwrap_or_default().trim() {
         "1" => njvm::OptimizationLevel::O1,
         "2" => njvm::OptimizationLevel::O2,
@@ -222,7 +224,8 @@ fn prepare_linkable_sections(
     }
 
     if !tls_data.is_empty() {
-        let mut sec = codegen_core::StaticDataInput::tls_data(".tdata".to_string(), 16, tls_data, None);
+        let mut sec =
+            codegen_core::StaticDataInput::tls_data(".tdata".to_string(), 16, tls_data, None);
         for (bn, off) in local_tls_data_binds {
             sec = sec.with_symbol(bn, off);
         }
@@ -230,7 +233,8 @@ fn prepare_linkable_sections(
         sec_tags.push(SecTag::TlsData);
     }
     if tls_bss_size > 0 {
-        let mut sec = codegen_core::StaticDataInput::tls_bss(".tbss".to_string(), 16, tls_bss_size, None);
+        let mut sec =
+            codegen_core::StaticDataInput::tls_bss(".tbss".to_string(), 16, tls_bss_size, None);
         for (bn, off) in local_tls_bss_binds {
             sec = sec.with_symbol(bn, off);
         }
@@ -238,7 +242,14 @@ fn prepare_linkable_sections(
         sec_tags.push(SecTag::TlsBss);
     }
 
-    (sections, sec_tags, data_bytes, data_relocs, data_symbols, weak_exports)
+    (
+        sections,
+        sec_tags,
+        data_bytes,
+        data_relocs,
+        data_symbols,
+        weak_exports,
+    )
 }
 
 enum SecTag {
@@ -256,9 +267,9 @@ fn attach_linkable_relocs(
     data_symbols: Vec<njvm_ir::DataSymbol>,
     weak_exports: Vec<String>,
 ) -> Result<(), String> {
-    use std::collections::{HashMap, HashSet};
     use codegen_core::{ExternSymbolKind, RelocTarget, SectionId, SymbolLinkage};
     use njvm_ir::DataRelocTarget;
+    use std::collections::{HashMap, HashSet};
 
     let attached_start = artifact.object.sections.len() - num_attached;
     let mut ds_to_sec: HashMap<usize, SectionId> = HashMap::new();
@@ -320,14 +331,20 @@ fn attach_linkable_relocs(
         let target = match rel.target {
             DataRelocTarget::DataOffset(off) => {
                 if let Some((tsec, toff)) = find_range(&data_ranges, off) {
-                    RelocTarget::SectionOffset { section: tsec, offset: toff }
+                    RelocTarget::SectionOffset {
+                        section: tsec,
+                        offset: toff,
+                    }
                 } else {
                     continue;
                 }
             }
             DataRelocTarget::BssOffset(off) => {
                 if let Some((tsec, toff)) = find_range(&bss_ranges, off) {
-                    RelocTarget::SectionOffset { section: tsec, offset: toff }
+                    RelocTarget::SectionOffset {
+                        section: tsec,
+                        offset: toff,
+                    }
                 } else {
                     continue;
                 }
@@ -341,7 +358,10 @@ fn attach_linkable_relocs(
             }
             DataRelocTarget::ExternSymbol(name) => {
                 if let Some(&tsec) = sym_to_sec.get(&name) {
-                    RelocTarget::SectionOffset { section: tsec, offset: 0 }
+                    RelocTarget::SectionOffset {
+                        section: tsec,
+                        offset: 0,
+                    }
                 } else if let Some(&fidx) = func_by_export.get(&name) {
                     let sym_id = artifact.metadata.functions[fidx as usize].symbol;
                     RelocTarget::LocalSymbol(sym_id)
@@ -384,4 +404,3 @@ fn attach_linkable_relocs(
     }
     Ok(())
 }
-

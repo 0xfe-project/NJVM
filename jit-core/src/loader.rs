@@ -517,8 +517,8 @@ impl LoadedArtifact {
                             reloc.kind
                         ));
                     }
-                    let off =
-                        usize::try_from(reloc.offset).map_err(|_| "tls data reloc offset overflow")?;
+                    let off = usize::try_from(reloc.offset)
+                        .map_err(|_| "tls data reloc offset overflow")?;
                     if off.checked_add(8).is_none_or(|end| end > sec.size) {
                         return Err("tls data relocation out of bounds".into());
                     }
