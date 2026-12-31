@@ -14,6 +14,10 @@ impl LocalSet {
         LocalSet(vec![0; locals.div_ceil(64)])
     }
 
+    fn all(locals: usize) -> Self {
+        LocalSet(vec![u64::MAX; locals.div_ceil(64)])
+    }
+
     pub(crate) fn contains(&self, local: u32) -> bool {
         self.0[local as usize / 64] >> (local % 64) & 1 == 1
     }
@@ -26,9 +30,16 @@ impl LocalSet {
         self.0[local as usize / 64] &= !(1 << (local % 64));
     }
 
-    fn extend(&mut self, other: &LocalSet) -> bool {
-        let mut grew = false;
+    fn extend(&mut self, other: &LocalSet) {
         for (word, more) in self.0.iter_mut().zip(&other.0) {
+            *word |= more;
+        }
+    }
+
+    fn extend_within(&mut self, other: &LocalSet, allowed: &LocalSet) -> bool {
+        let mut grew = false;
+        for ((word, more), allowed) in self.0.iter_mut().zip(&other.0).zip(&allowed.0) {
+            let more = more & allowed;
             grew |= more & !*word != 0;
             *word |= more;
         }
@@ -63,16 +74,29 @@ pub(crate) fn live_in(
     successors: &[Vec<usize>],
     locals: usize,
 ) -> Vec<LocalSet> {
-    let mut live_in = vec![LocalSet::new(locals); blocks.len()];
+    let mut live_in = Vec::with_capacity(blocks.len());
+    let mut passes_through = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let mut read_first = LocalSet::new(locals);
+        let mut unwritten = LocalSet::all(locals);
+        for o in ops[block.start..block.end].iter().rev() {
+            before(o, &mut read_first);
+            for written in o.written_locals().into_iter().flatten() {
+                unwritten.remove(written);
+            }
+        }
+        live_in.push(read_first);
+        passes_through.push(unwritten);
+    }
     let mut changed = true;
     while changed {
         changed = false;
-        for (b, block) in blocks.iter().enumerate().rev() {
-            let mut live = live_out(&successors[b], &live_in, locals);
-            for o in ops[block.start..block.end].iter().rev() {
-                before(o, &mut live);
+        for b in (0..blocks.len()).rev() {
+            let mut live = core::mem::replace(&mut live_in[b], LocalSet(Vec::new()));
+            for s in successors[b].iter().filter(|s| **s != b) {
+                changed |= live.extend_within(&live_in[*s], &passes_through[b]);
             }
-            changed |= live_in[b].extend(&live);
+            live_in[b] = live;
         }
     }
     live_in

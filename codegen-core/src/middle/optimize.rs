@@ -12,14 +12,16 @@
 //! This keeps immediates explicit in SSA so the backend can use native
 //! immediates directly instead of materializing them as transient registers.
 
+use alloc::collections::{btree_map::Entry, BTreeMap};
+
 use crate::collections;
 
 use crate::middle::ssa_ir::core::{AliasClass, Effect};
 
 use crate::{
     middle::ssa_ir::ir::{
-        SsaCallArgs, SsaCallOp, SsaCallOperandLoc, SsaInst, SsaOp, SsaOperand, SsaProgram,
-        SsaScalarResultLoc, SsaTerminator, SsaValue,
+        SsaBlock, SsaCallArgs, SsaCallOp, SsaCallOperandLoc, SsaInst, SsaOp, SsaOperand,
+        SsaProgram, SsaScalarResultLoc, SsaTerminator, SsaValue,
     },
     sir::primitive_op::{self, PrimitiveOpKind},
     value_type::ValueType,
@@ -79,9 +81,7 @@ fn optimize_program_inner(
             changed |= super::ssa_passes::branch_on_tested_value(program);
         }
         if schedule.supports(crate::Pass::LocalCse) {
-            for block_idx in 0..program.blocks.len() {
-                changed |= local_cse(program, block_idx);
-            }
+            changed |= local_cse(program);
         }
         if schedule.supports(crate::Pass::ConstantFolding) {
             let ext = cross_block_uses(program);
@@ -157,47 +157,12 @@ fn cross_block_uses(program: &SsaProgram) -> collections::Vec<bool> {
 }
 
 /// Block-local value numbering for pure, non-trapping primitive expressions.
-fn local_cse(program: &mut SsaProgram, block_idx: usize) -> bool {
+fn local_cse(program: &mut SsaProgram) -> bool {
     let value_count = program.value_types.len();
     let mut aliases: collections::Vec<Option<SsaValue>> = collections::vec![None; value_count];
-    let mut seen: collections::Vec<(SsaOp, SsaOperand, SsaOperand, SsaValue)> =
-        collections::Vec::new();
-    let mut remove: collections::Vec<bool> =
-        collections::vec![false; program.blocks[block_idx].ops.len()];
-    let block = &mut program.blocks[block_idx];
-    for (index, inst) in block.ops.iter_mut().enumerate() {
-        rewrite_operand(&mut inst.args[0], &aliases);
-        rewrite_operand(&mut inst.args[1], &aliases);
-        let Some(pool_idx) = inst.op.as_primitive_idx() else {
-            continue;
-        };
-        let kind = &program.primitive_pool[pool_idx as usize];
-        if inst.result.is_none()
-            || !is_cse_safe(kind)
-            || !Effect::for_primitive(kind).can_eliminate(AliasClass::Unknown)
-            || primitive_op::stack_effect(kind).0 > 2
-        {
-            continue;
-        }
-        let key = (inst.op, inst.args[0], inst.args[1]);
-        if let Some((_, _, _, existing)) = seen
-            .iter()
-            .find(|entry| entry.0 == key.0 && entry.1 == key.1 && entry.2 == key.2)
-        {
-            if let Some(alias) = aliases.get_mut(inst.result.0 as usize) {
-                *alias = Some(*existing);
-            }
-            remove[index] = true;
-        } else {
-            seen.push((key.0, key.1, key.2, inst.result));
-        }
+    for block in &mut program.blocks {
+        find_repeats(block, &program.primitive_pool, &mut aliases);
     }
-    let mut index = 0;
-    block.ops.retain(|_| {
-        let keep = !remove[index];
-        index += 1;
-        keep
-    });
     if !aliases.iter().any(Option::is_some) {
         return false;
     }
@@ -217,6 +182,41 @@ fn local_cse(program: &mut SsaProgram, block_idx: usize) -> bool {
         rewrite_call(call, &aliases);
     }
     true
+}
+
+fn find_repeats(
+    block: &mut SsaBlock,
+    primitive_pool: &[PrimitiveOpKind],
+    aliases: &mut [Option<SsaValue>],
+) {
+    let mut seen: BTreeMap<(SsaOp, SsaOperand, SsaOperand), SsaValue> = BTreeMap::new();
+    block.ops.retain_mut(|inst| {
+        rewrite_operand(&mut inst.args[0], aliases);
+        rewrite_operand(&mut inst.args[1], aliases);
+        let Some(pool_idx) = inst.op.as_primitive_idx() else {
+            return true;
+        };
+        let kind = &primitive_pool[pool_idx as usize];
+        if inst.result.is_none()
+            || !is_cse_safe(kind)
+            || !Effect::for_primitive(kind).can_eliminate(AliasClass::Unknown)
+            || primitive_op::stack_effect(kind).0 > 2
+        {
+            return true;
+        }
+        match seen.entry((inst.op, inst.args[0], inst.args[1])) {
+            Entry::Vacant(first) => {
+                first.insert(inst.result);
+                true
+            }
+            Entry::Occupied(existing) => {
+                if let Some(alias) = aliases.get_mut(inst.result.0 as usize) {
+                    *alias = Some(*existing.get());
+                }
+                false
+            }
+        }
+    });
 }
 
 fn rewrite_operand(operand: &mut SsaOperand, aliases: &[Option<SsaValue>]) {

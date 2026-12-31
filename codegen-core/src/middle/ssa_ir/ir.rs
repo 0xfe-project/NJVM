@@ -68,7 +68,7 @@ impl SsaValue {
 ///
 /// Use [`SsaOperand::value`] / [`SsaOperand::const_idx`] to construct and
 /// [`SsaOperand::decode`] / [`SsaOperand::as_value`] to read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct SsaOperand(u32);
 

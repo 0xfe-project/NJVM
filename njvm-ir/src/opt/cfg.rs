@@ -144,8 +144,15 @@ pub(crate) fn ends_transfer(o: &Op) -> bool {
 /// The blocks each block can go to, by index of `split`'s output.
 pub(crate) fn successors(ops: &[Op], blocks: &[Block]) -> Vec<Vec<usize>> {
     let mut successors: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+    let mut labelled: Vec<(LabelId, usize)> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| Some((b.label?, i)))
+        .collect();
+    labelled.sort_unstable();
+    let mut out = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
-        let mut out = Vec::new();
+        out.clear();
         for o in ops[b.start..b.end].iter() {
             push_targets(o, &mut out);
         }
@@ -154,8 +161,8 @@ pub(crate) fn successors(ops: &[Op], blocks: &[Block]) -> Vec<Vec<usize>> {
             successors[i].push(i + 1);
         }
         for t in out.iter() {
-            if let Some(pos) = blocks.iter().position(|other| other.label == Some(*t)) {
-                successors[i].push(pos);
+            if let Ok(at) = labelled.binary_search_by_key(t, |(label, _)| *label) {
+                successors[i].push(labelled[at].1);
             }
         }
     }
@@ -230,8 +237,9 @@ pub(crate) fn simplify(ops: &mut Vec<Op>) -> bool {
             }
             cur
         };
+        let mut probe = Vec::new();
         for o in ops.iter_mut() {
-            let mut probe = Vec::new();
+            probe.clear();
             push_targets(o, &mut probe);
             if probe.iter().any(|t| step(*t).is_some()) {
                 retarget(o, &resolve);
