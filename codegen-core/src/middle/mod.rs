@@ -19,6 +19,7 @@ pub mod ssa_ir {
 mod shared_ssa;
 pub(crate) mod wasm_types;
 
+mod bits;
 mod budget;
 mod cfg;
 mod cleanup;

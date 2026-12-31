@@ -78,6 +78,7 @@ fn optimize_program_inner(
         if schedule.supports(crate::Pass::CopyPropagation) {
             changed |= super::ssa_passes::copy_propagation(program);
             changed |= super::ssa_passes::fold_compare_inversions(program);
+            changed |= super::bits::drop_unneeded_masks(program);
             changed |= super::ssa_passes::branch_on_tested_value(program);
         }
         if schedule.supports(crate::Pass::LocalCse) {
@@ -550,6 +551,21 @@ fn fold_constants(
                         *operand = program.intern_const(bits);
                     }
                 }
+            }
+        }
+
+        if matches!(
+            current_kind,
+            PrimitiveOpKind::NativeIntToPtr | PrimitiveOpKind::NativePtrToInt
+        ) {
+            let bits = match inst.args[0].decode() {
+                super::ssa_ir::ir::DecodedOperand::Const(idx) => {
+                    Some(program.const_pool[idx as usize])
+                }
+                _ => None,
+            };
+            if let Some(slot) = value_slot_mut(&mut known_const, value_base, inst.result) {
+                *slot = bits;
             }
         }
     }

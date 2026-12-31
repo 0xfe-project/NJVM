@@ -352,7 +352,7 @@ fn visit_term_edges_mut(term: &mut SsaTerminator, f: &mut impl FnMut(&mut SsaEdg
     }
 }
 
-fn program_has_adapter_ops(program: &SsaProgram) -> bool {
+pub(crate) fn program_has_adapter_ops(program: &SsaProgram) -> bool {
     program.blocks.iter().any(|b| {
         b.ops
             .iter()
