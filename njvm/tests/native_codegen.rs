@@ -734,3 +734,89 @@ static int check{i}(void) {{
         }
     });
 }
+
+fn leaves_early_or_calls(module: &mut Module) -> Function {
+    const PARAMS: u32 = 12;
+    let signature = u32::try_from(module.call_c_sigs.len()).unwrap();
+    module.call_c_sigs.push(CallCSig {
+        params: list((0..PARAMS).map(|_| AbiType::I64)),
+        ret: AbiType::I64,
+        fixed_args: None,
+    });
+    let combine = u32::try_from(module.extern_funcs.len()).unwrap();
+    module.extern_funcs.push(ExternFunc {
+        name: "combine".into(),
+        sig: signature,
+    });
+    let param = Expr::LocalGet;
+    let add = |lhs, rhs| Expr::binary(BinaryOp::Add, lhs, rhs, Type::I64);
+    let jump_when_first_is = |value, target| Op::JmpIf {
+        cond: Expr::binary(
+            BinaryOp::Eq,
+            param(0),
+            constant(Type::I64, value),
+            Type::I64,
+        ),
+        target,
+    };
+    let label = |id| Op::Label {
+        id,
+        params: list([]),
+    };
+    let result = PARAMS;
+    Function {
+        params: list((0..PARAMS).map(|_| Type::I64)),
+        locals: list([Type::I64]),
+        results: list([Type::I64]),
+        body: list([
+            jump_when_first_is(0, 0),
+            jump_when_first_is(1, 1),
+            Op::CallC {
+                func_idx: combine,
+                sig_override: None,
+                args: list((0..PARAMS).map(param)),
+                sret_dst: None,
+                ret_local: Some(result),
+            },
+            Op::Return {
+                vals: list([add(param(result), add(param(1), param(10)))]),
+            },
+            label(0),
+            Op::Return {
+                vals: list([add(param(8), param(11))]),
+            },
+            label(1),
+            Op::ReturnCallC {
+                func_idx: combine,
+                args: list((0..PARAMS).rev().map(param)),
+            },
+        ]),
+    }
+}
+
+#[test]
+fn a_function_that_leaves_early_reads_its_stack_arguments_with_and_without_a_frame() {
+    let driver =
+        "#define TWELVE long long, long long, long long, long long, long long, long long, \\
+  long long, long long, long long, long long, long long, long long
+long long early(TWELVE);
+long long combine(long long a, long long b, long long c, long long d, long long e, long long f,
+                  long long g, long long h, long long i, long long j, long long k, long long l) {
+  long long all[] = {a, b, c, d, e, f, g, h, i, j, k, l}, sum = 0;
+  for (int at = 0; at < 12; at++) sum = sum * 31 + all[at];
+  return sum;
+}
+int main(void) {
+  if (early(0, 2, 3, 4, 5, 6, 7, 8, 90, 10, 11, 1200) != 1290) return 1;
+  if (early(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) !=
+      combine(12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1)) return 2;
+  if (early(2, 20, 3, 4, 5, 6, 7, 8, 9, 10, 1100, 12) !=
+      combine(2, 20, 3, 4, 5, 6, 7, 8, 9, 10, 1100, 12) + 1120) return 3;
+  return 0;
+}
+";
+    run_everywhere("leaves_early", driver, |module| {
+        let function = leaves_early_or_calls(module);
+        export(module, "early", function);
+    });
+}

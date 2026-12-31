@@ -24,6 +24,7 @@ use super::{
     abi, enc,
     reg::{Arm64FpReg, Arm64Reg},
 };
+use crate::arch::common::framed_blocks::FramedBlocks;
 use crate::arch::common::overflow::overflow_checked_arithmetic;
 #[cfg(debug_assertions)]
 #[cfg(debug_assertions)]
@@ -117,6 +118,7 @@ struct Arm64BodyAnalysis {
 pub struct Arm64Backend<'a> {
     pub core: CompilerCore<'a>,
     pub(super) native_frame: super::native::NativeFrame,
+    pub(super) framed_blocks: FramedBlocks,
     pub(super) fixups: collections::Vec<BranchFixup>,
     pub(super) fixups_since_island: usize,
     pub(super) last_island_at: usize,
@@ -722,6 +724,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         Self {
             core,
             native_frame: super::native::NativeFrame::default(),
+            framed_blocks: FramedBlocks::default(),
             fixups: collections::Vec::new(),
             fixups_since_island: 0,
             last_island_at: 0,
@@ -966,6 +969,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         self.overflow_flags_at = None;
         self.bulk_bounds_facts = [None; 2];
         self.bulk_bounds_next = 0;
+        self.enter_native_frame_at(block.id);
         Ok(())
     }
 

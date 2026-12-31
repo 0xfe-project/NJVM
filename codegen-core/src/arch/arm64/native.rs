@@ -1,15 +1,19 @@
 //! ARM64 AAPCS64 Native64 C-ABI prologue/epilogue, native frame/global addressing,
 //! memcpy, and CallC/CallCIndirect lowering inside the shared Arm64Backend.
 
+use crate::arch::common::framed_blocks::FramedBlocks;
 use crate::arch::common::text_emitter::TextEmitter;
 use crate::arch::common::types::{NativeFunctionEmitContext, NativeRelocPatch, NativeRelocTarget};
-use crate::collections::Vec;
+use crate::collections::{self, Vec};
 use crate::error::WasmError;
 use crate::machine::machine_ir::{
-    MachineFloatWidth, MachineInstKind, MachineReg, MachineResultSrc, MachineReturnValue,
-    MachineStorageType, MachineValue, NativeCallCArg, NativeCallCTarget,
-    NATIVE_CALL_WITHOUT_C_SIGNATURE,
+    MachineBlockId, MachineFloatWidth, MachineInstKind, MachineReg, MachineResultSrc,
+    MachineReturnValue, MachineStorageType, MachineTerminator, MachineValue, NativeCallCArg,
+    NativeCallCTarget, MACHINE_FP_REG, NATIVE_CALL_WITHOUT_C_SIGNATURE,
 };
+use crate::machine::peephole::helpers::{visit_source_values, visit_terminator_source_regs};
+use crate::machine::peephole::visit_edges;
+use crate::machine::NativeMachineFunctionMeta;
 use crate::native::{Argument, Place, Plan};
 use crate::object::RelocKind;
 use njvm_ir::AbiType;
@@ -153,6 +157,91 @@ impl NativeFrame {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PhysicalRegister {
+    Gp(Arm64Reg),
+    Fp(Arm64FpReg),
+}
+
+#[derive(Default)]
+struct SavedRegisters {
+    gp_mask: u32,
+    fp_mask: u32,
+}
+
+impl SavedRegisters {
+    fn keep(&mut self, reg: PhysicalRegister) -> bool {
+        let (mask, index, is_saved) = match reg {
+            PhysicalRegister::Gp(reg) => {
+                let index = reg.index() as u8;
+                (&mut self.gp_mask, index, CALLEE_SAVED_GP.contains(&index))
+            }
+            PhysicalRegister::Fp(reg) => {
+                let index = reg.index() as u8;
+                (&mut self.fp_mask, index, CALLEE_SAVED_FP.contains(&index))
+            }
+        };
+        if is_saved {
+            *mask |= 1 << index;
+        }
+        is_saved
+    }
+
+    fn gp(&self) -> Vec<Arm64Reg> {
+        CALLEE_SAVED_GP
+            .filter(|index| self.gp_mask & (1 << index) != 0)
+            .map(Arm64Reg::from_raw)
+            .collect()
+    }
+
+    fn fp(&self) -> Vec<Arm64FpReg> {
+        CALLEE_SAVED_FP
+            .filter(|index| self.fp_mask & (1 << index) != 0)
+            .map(Arm64FpReg::from_raw)
+            .collect()
+    }
+}
+
+fn entry_uses_frame(meta: &NativeMachineFunctionMeta) -> bool {
+    let buffers = &meta.c_abi_param_buf_offsets;
+    meta.c_abi_sret_save_offset.is_some()
+        || meta.c_abi_ret_buf_offset.is_some()
+        || buffers.iter().any(Option::is_some)
+        || meta.param_spill_offsets.iter().any(Option::is_some)
+}
+
+fn instruction_uses_frame(kind: &MachineInstKind) -> bool {
+    let mut uses_frame = match kind {
+        MachineInstKind::NativeFrameAddr { .. } => true,
+        MachineInstKind::NativeCallC { abi, args, .. } => {
+            returns_through_pointer(abi)
+                || args
+                    .iter()
+                    .any(|(arg, _)| matches!(arg, NativeCallCArg::FrameOffset(_)))
+        }
+        _ => false,
+    };
+    visit_source_values(kind, |value| {
+        uses_frame |= *value == MachineValue::Reg(MACHINE_FP_REG);
+    });
+    uses_frame
+}
+
+fn terminator_uses_frame(terminator: &MachineTerminator, meta: &NativeMachineFunctionMeta) -> bool {
+    let mut uses_frame = match terminator {
+        MachineTerminator::Return => meta.signature.ret == AbiType::V128,
+        MachineTerminator::ReturnScalar { value } => match value {
+            MachineReturnValue::ScalarGp { src, .. } | MachineReturnValue::ScalarFp { src, .. } => {
+                !matches!(src, MachineResultSrc::Reg(_))
+            }
+            MachineReturnValue::ScalarGpPair { .. } => true,
+        },
+        _ => false,
+    };
+    visit_terminator_source_regs(terminator, |reg| uses_frame |= reg == MACHINE_FP_REG);
+    uses_frame
+}
+
 struct NativeCall<'c> {
     target: &'c NativeCallCTarget,
     plan: &'c Plan,
@@ -175,14 +264,25 @@ impl<'a> Arm64Backend<'a> {
             .ok_or_else(|| WasmError::internal("missing native_ctx in arm64 native lowering"))
     }
 
-    fn plan_native_frame(&self) -> Result<NativeFrame, WasmError> {
+    fn plan_native_frame(&self) -> Result<(NativeFrame, FramedBlocks), WasmError> {
         let ctx = self.native_ctx()?;
         let func = self.core.mir_function()?;
-        let mut written = Vec::new();
-        let mut calls = false;
-        written.extend(ctx.entry_params.iter().map(|param| param.reg));
-        for block in &func.program.blocks {
-            written.extend(block.params.iter().map(|param| param.reg));
+        let blocks = &func.program.blocks;
+        let entry = func.program.entry;
+        let mut saved = SavedRegisters::default();
+        let mut needs_frame = collections::vec![false; blocks.len()];
+        for param in ctx
+            .entry_params
+            .iter()
+            .chain(&blocks[entry.as_usize()].params)
+        {
+            needs_frame[entry.as_usize()] |= saved.keep(self.physical_register(param.reg)?);
+        }
+        needs_frame[entry.as_usize()] |= entry_uses_frame(ctx.meta);
+        for (at, block) in blocks.iter().enumerate() {
+            let mut written: Vec<MachineReg> = Vec::new();
+            let mut uses_frame = false;
+            let mut calls = false;
             for inst in &block.ops {
                 inst.kind.for_each_defined_reg(|reg| written.push(reg));
                 calls |= matches!(
@@ -191,47 +291,78 @@ impl<'a> Arm64Backend<'a> {
                         | MachineInstKind::CallRuntime(_)
                         | MachineInstKind::NativeThreadLocalLookup { .. }
                 );
+                uses_frame |= instruction_uses_frame(&inst.kind);
             }
-        }
-        let (mut gp_mask, mut fp_mask) = (0u32, 0u32);
-        for reg in written {
-            if self.core.is_fp_reg(reg) {
-                fp_mask |= 1 << self.map_fp_reg(reg)?.index();
-            } else {
-                gp_mask |= 1 << self.map_gp_reg(reg)?.index();
+            uses_frame |= terminator_uses_frame(&block.terminator, ctx.meta);
+            visit_edges(&block.terminator, |edge| {
+                let target = &blocks[edge.target.as_usize()];
+                written.extend(target.params.iter().map(|param| param.reg));
+            });
+            for reg in written {
+                uses_frame |= saved.keep(self.physical_register(reg)?);
             }
-        }
-        if calls {
-            gp_mask |= 1 << LINK_REGISTER.index();
+            if calls {
+                uses_frame |= saved.keep(PhysicalRegister::Gp(LINK_REGISTER));
+            }
+            needs_frame[at] |= uses_frame;
         }
         if ctx.meta.total_frame_bytes > 0 {
-            gp_mask |= 1 << FRAME_BASE.index();
+            saved.keep(PhysicalRegister::Gp(FRAME_BASE));
         }
-        let saved_gp: Vec<Arm64Reg> = CALLEE_SAVED_GP
-            .filter(|index| gp_mask & (1 << index) != 0)
-            .map(Arm64Reg::from_raw)
-            .collect();
-        let saved_fp: Vec<Arm64FpReg> = CALLEE_SAVED_FP
-            .filter(|index| fp_mask & (1 << index) != 0)
-            .map(Arm64FpReg::from_raw)
-            .collect();
-        Ok(NativeFrame::new(
-            &saved_gp,
-            &saved_fp,
-            ctx.meta.total_frame_bytes,
-        ))
+        let frame = NativeFrame::new(&saved.gp(), &saved.fp(), ctx.meta.total_frame_bytes);
+        Ok((frame, FramedBlocks::plan(blocks, entry, needs_frame)))
+    }
+
+    fn physical_register(&self, reg: MachineReg) -> Result<PhysicalRegister, WasmError> {
+        Ok(if self.core.is_fp_reg(reg) {
+            PhysicalRegister::Fp(self.map_fp_reg(reg)?)
+        } else {
+            PhysicalRegister::Gp(self.map_gp_reg(reg)?)
+        })
+    }
+
+    pub(super) fn enter_native_frame_at(&mut self, block: MachineBlockId) {
+        if self.framed_blocks.is_entered_at(block) && !self.is_entry_block(block) {
+            self.enter_native_frame();
+        }
+    }
+
+    fn is_entry_block(&self, block: MachineBlockId) -> bool {
+        let function = self.core.mir_function();
+        function.is_ok_and(|function| function.program.entry == block)
+    }
+
+    fn enter_native_frame(&mut self) {
+        let text = &mut self.core.text;
+        self.native_frame.enter(text);
+        if self.native_frame.local_bytes > 0 {
+            emit_add_sub_imm64(text, FRAME_BASE, abi::stack_reg(), 0, false);
+        }
+    }
+
+    fn is_in_native_frame(&self) -> bool {
+        let block = self.core.current_block;
+        block.is_some_and(|block| self.framed_blocks.contains(block))
+    }
+
+    fn leave_native_frame(&mut self) {
+        if self.is_in_native_frame() {
+            self.native_frame.leave(&mut self.core.text);
+        }
     }
 
     pub(super) fn lower_native_prologue_arm64(&mut self) -> Result<(), WasmError> {
         let ctx = self.native_ctx()?;
-        self.native_frame = self.plan_native_frame()?;
+        (self.native_frame, self.framed_blocks) = self.plan_native_frame()?;
         let sp = abi::stack_reg();
-        let incoming_stack = self.native_frame.total_bytes();
+        let entry = self.core.mir_function()?.program.entry;
+        let incoming_stack = if self.framed_blocks.contains(entry) {
+            self.enter_native_frame();
+            self.native_frame.total_bytes()
+        } else {
+            0
+        };
         let text = &mut self.core.text;
-        self.native_frame.enter(text);
-        if self.native_frame.local_bytes > 0 {
-            emit_add_sub_imm64(text, FRAME_BASE, sp, 0, false);
-        }
 
         if let Some(save_off) = ctx.meta.c_abi_sret_save_offset {
             emit_mem_gp(text, false, STRUCT_RESULT_POINTER, FRAME_BASE, save_off, 8);
@@ -427,7 +558,7 @@ impl<'a> Arm64Backend<'a> {
             }
         }
         moves.emit(&mut self.core.text);
-        self.native_frame.leave(&mut self.core.text);
+        self.leave_native_frame();
         self.core.text.emit_u32(enc::ret());
         Ok(())
     }
@@ -1042,7 +1173,11 @@ impl<'a> Arm64Backend<'a> {
         if scratch_bytes > 0 {
             emit_add_sub_imm64(&mut self.core.text, sp, sp, scratch_bytes, true);
         }
-        let incoming_stack = scratch_bytes + self.native_frame.total_bytes();
+        let incoming_stack = if self.is_in_native_frame() {
+            scratch_bytes + self.native_frame.total_bytes()
+        } else {
+            scratch_bytes
+        };
         let mut moves = self.place_call_arguments(&call, &scratch.stage_offsets, incoming_stack)?;
         if returns_through_pointer(plan) {
             let offset = ctx.meta.c_abi_sret_save_offset.ok_or_else(|| {
@@ -1069,7 +1204,7 @@ impl<'a> Arm64Backend<'a> {
         if scratch_bytes > 0 {
             emit_add_sub_imm64(&mut self.core.text, sp, sp, scratch_bytes, false);
         }
-        self.native_frame.leave(&mut self.core.text);
+        self.leave_native_frame();
         self.emit_native_branch(target, indirect, false)
     }
 }
