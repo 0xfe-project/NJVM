@@ -16,7 +16,6 @@ use super::{
     reg::{Arm64FpReg, Arm64Reg},
 };
 
-use super::backend::BranchFixup;
 use super::fusion::{
     add_sub_imm_pair, cmp_imm_inst, int_binary_imm_inst, map_float_cond, map_int_cond, ExactCopy18,
 };
@@ -201,56 +200,6 @@ impl<'a> super::backend::Arm64Backend<'a> {
 
     pub(super) fn materialize_u64(&mut self, dst: Arm64Reg, value: u64) {
         materialize_u64_into(&mut self.core.text, dst, value);
-    }
-
-    // ── Branch emission ──────────────────────────────────────────────────
-
-    pub(super) fn lower_b(&mut self, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::b(0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::B,
-        });
-    }
-
-    /// `bl <label>` — branch with link, populates LR. Used by the public-
-    /// entry caller stub and by direct-target `Call` lowering. Resolved at
-    /// `patch_fixups()` time.
-    pub(super) fn lower_bl(&mut self, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::bl(0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::Bl,
-        });
-    }
-
-    pub(super) fn lower_b_cond(&mut self, cond: enc::Cond, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::b_cond(cond, 0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::BCond(cond),
-        });
-    }
-
-    pub(super) fn lower_cbnz(&mut self, reg: Arm64Reg, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::cbnz_64(reg, 0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::Cbnz(reg),
-        });
-    }
-
-    pub(super) fn lower_cbz(&mut self, reg: Arm64Reg, label: usize) {
-        let inst_offset = self.core.text.emit_u32(enc::cbz_64(reg, 0));
-        self.fixups.push(BranchFixup {
-            inst_offset,
-            label,
-            kind: super::backend::BranchFixupKind::Cbz(reg),
-        });
     }
 
     /// Emit a CMP/CMP-imm for two integer operands, setting flags.

@@ -30,7 +30,6 @@ use crate::native::{NativeSsaFunction, NativeSsaModule, Plan};
 use crate::runtime_abi::SelfAbsoluteFunctionRange;
 use crate::sir::primitive_op::PrimitiveOpKind as P;
 use crate::target::TargetSpec;
-use alloc::collections::BTreeMap;
 use njvm_ir::{AbiStructLayout, CallCSig};
 
 /// Metadata for one lowered native function alongside its `MachineFunction`.
@@ -402,6 +401,8 @@ fn needs_reg_budget_spilling(program: &Program, gp_budget: usize, fp_budget: usi
     // Reserve 2 GP and 2 FP regs for transient operands/temporaries inside ops.
     let safe_gp = gp_budget.saturating_sub(2);
     let safe_fp = fp_budget.saturating_sub(2);
+    const UNUSED: usize = usize::MAX;
+    let mut last_use = vec![UNUSED; program.value_types.len()];
 
     for block in &program.blocks {
         let mut gp_params = 0usize;
@@ -423,19 +424,17 @@ fn needs_reg_budget_spilling(program: &Program, gp_budget: usize, fp_budget: usi
         let mut live_fp = fp_params;
         let mut max_gp = gp_params;
         let mut max_fp = fp_params;
-        // Count last-use index per value in this block.
-        let mut last_use: BTreeMap<SsaValue, usize> = BTreeMap::new();
         for (i, inst) in block.ops.iter().enumerate() {
             visit_inst_uses(inst, program, block, |v| {
-                last_use.insert(v, i);
+                last_use[v.0 as usize] = i;
             });
         }
         let term_idx = block.ops.len();
         visit_term_uses(&block.terminator, |v| {
-            last_use.insert(v, term_idx);
+            last_use[v.0 as usize] = term_idx;
         });
         for &p in &block.params {
-            if !last_use.contains_key(&p) {
+            if last_use[p.0 as usize] == UNUSED {
                 if is_fp_ssa_type(program.value_types[p.0 as usize]) {
                     live_fp = live_fp.saturating_sub(1);
                 } else {
@@ -456,7 +455,7 @@ fn needs_reg_budget_spilling(program: &Program, gp_budget: usize, fp_budget: usi
                     return true;
                 }
             }
-            if inst.result.is_some() && last_use.contains_key(&inst.result) {
+            if inst.result.is_some() && last_use[inst.result.0 as usize] != UNUSED {
                 if is_fp_ssa_type(program.value_types[inst.result.0 as usize]) {
                     live_fp += 1;
                     max_fp = max_fp.max(live_fp);
@@ -465,31 +464,23 @@ fn needs_reg_budget_spilling(program: &Program, gp_budget: usize, fp_budget: usi
                     max_gp = max_gp.max(live_gp);
                 }
             }
-            // Release values whose last use is i.
             visit_inst_uses(inst, program, block, |v| {
-                if last_use.get(&v).copied() == Some(i) {
-                    // Only decrement once per value by removing from map.
+                let last = &mut last_use[v.0 as usize];
+                if *last != i {
+                    return;
                 }
-            });
-            // Exact release pass:
-            let mut freed = Vec::new();
-            for (&v, &lu) in &last_use {
-                if lu == i {
-                    freed.push(v);
-                }
-            }
-            for v in freed {
-                last_use.remove(&v);
+                *last = UNUSED;
                 if is_fp_ssa_type(program.value_types[v.0 as usize]) {
                     live_fp = live_fp.saturating_sub(1);
                 } else {
                     live_gp = live_gp.saturating_sub(1);
                 }
-            }
+            });
             if max_gp > safe_gp || max_fp > safe_fp {
                 return true;
             }
         }
+        visit_term_uses(&block.terminator, |v| last_use[v.0 as usize] = UNUSED);
     }
     false
 }

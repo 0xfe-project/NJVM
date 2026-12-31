@@ -8,6 +8,24 @@ fn list<T>(items: impl IntoIterator<Item = T>) -> tracked_alloc::Vec<T> {
     items.into_iter().collect()
 }
 
+fn constant(ty: Type, value: i64) -> Expr {
+    let val = match ty {
+        Type::I64 | Type::U64 => ConstVal::I64(value),
+        Type::F64 => ConstVal::F64((value as f64).to_bits()),
+        _ => ConstVal::I32(value as i32),
+    };
+    Expr::Const { ty, val }
+}
+
+fn load(ty: MemType, ptr: Expr) -> Expr {
+    Expr::Load {
+        ty,
+        ptr: Box::new(ptr),
+        offset: 0,
+        align: 1,
+    }
+}
+
 fn export(module: &mut Module, name: &str, function: Function) {
     module.exports.push(Export {
         name: name.into(),
@@ -115,5 +133,90 @@ static void check_{name}({item} old, {item} given, {item} other) {{
         for (name, function) in &functions {
             export(module, name, function.clone());
         }
+    });
+}
+
+fn sums_a_constant_per_statement(statements: i64) -> Function {
+    let (times, out) = (0, 1);
+    let label = |id| Op::Label {
+        id,
+        params: tracked_alloc::Vec::new(),
+    };
+    let mut body = list([
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Eq,
+                Expr::LocalGet(times),
+                constant(Type::I32, 0),
+                Type::I32,
+            ),
+            target: 2,
+        },
+        label(1),
+    ]);
+    for i in 0..statements {
+        body.push(Op::Store {
+            ty: MemType::F64,
+            ptr: Expr::LocalGet(out),
+            val: Expr::binary(
+                BinaryOp::Add,
+                load(MemType::F64, Expr::LocalGet(out)),
+                constant(Type::F64, 1000 + i % 3),
+                Type::F64,
+            ),
+            offset: 0,
+            align: 8,
+        });
+    }
+    body.extend([
+        Op::LocalSet {
+            idx: times,
+            val: Expr::binary(
+                BinaryOp::Sub,
+                Expr::LocalGet(times),
+                constant(Type::I32, 1),
+                Type::I32,
+            ),
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Ne,
+                Expr::LocalGet(times),
+                constant(Type::I32, 0),
+                Type::I32,
+            ),
+            target: 1,
+        },
+        label(2),
+        Op::Return {
+            vals: list([Expr::LocalGet(times)]),
+        },
+    ]);
+    Function {
+        params: list([Type::I32, Type::Ptr]),
+        locals: list([]),
+        results: list([Type::I32]),
+        body,
+    }
+}
+
+#[test]
+fn branches_and_constants_reach_across_a_function_longer_than_a_megabyte() {
+    let statements = 100_000;
+    let mut driver = String::new();
+    writeln!(
+        driver,
+        "int sums(int, double *);
+int main(void) {{
+  double skipped = 0, sum = 0, expected = 0;
+  if (sums(0, &skipped) || skipped) return 1;
+  for (int k = 0; k < 2; k++) for (int i = 0; i < {statements}; i++) expected += 1000 + i % 3;
+  if (sums(2, &sum) || sum != expected) return 2;
+  return 0;
+}}"
+    )
+    .unwrap();
+    run_everywhere("far", &driver, |module| {
+        export(module, "sums", sums_a_constant_per_statement(statements));
     });
 }

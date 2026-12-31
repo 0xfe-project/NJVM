@@ -212,6 +212,10 @@ pub trait ArchBackend<'a>: Sized {
     fn lower_trap(&mut self, kind: MachineTrapKind);
     fn lower_unconditional_branch(&mut self, label: usize);
 
+    fn keep_branches_in_reach(&mut self) -> Result<(), WasmError> {
+        Ok(())
+    }
+
     /// Resolve all branch fixups after code generation is complete.
     fn patch_fixups(&mut self) -> Result<(), WasmError>;
 

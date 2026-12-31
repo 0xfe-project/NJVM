@@ -118,6 +118,8 @@ pub struct Arm64Backend<'a> {
     pub core: CompilerCore<'a>,
     pub(super) native_frame: super::native::NativeFrame,
     pub(super) fixups: collections::Vec<BranchFixup>,
+    pub(super) fixups_since_island: usize,
+    pub(super) last_island_at: usize,
     pub(super) gp_scratch: ScratchPool<Arm64Reg, 2>,
     pub(super) fp_scratch: ScratchPool<Arm64FpReg, 2>,
     /// Caller-clobbered dynamic lanes that this function can actually use.
@@ -721,6 +723,8 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
             core,
             native_frame: super::native::NativeFrame::default(),
             fixups: collections::Vec::new(),
+            fixups_since_island: 0,
+            last_island_at: 0,
             gp_scratch: abi::new_gp_scratch_pool(),
             fp_scratch: abi::new_fp_scratch_pool(),
             helper_saved_gp: collections::Vec::with_capacity(analysis.helper_gp_candidates.len()),
@@ -979,6 +983,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     // measurements were removed as dead code; recover them from git history
     // if the tradeoff is ever revisited on a non-Apple core.
     fn emit_inst_at(&mut self, inst: &'a MachineInst, index: usize) -> Result<(), WasmError> {
+        self.place_island_when_due()?;
         self.dispatch_seq = self.dispatch_seq.wrapping_add(1);
         if self.fused_copy_ops_remaining != 0 {
             self.fused_copy_ops_remaining -= 1;
@@ -1119,6 +1124,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         term: &MachineTerminator,
         fallthrough: Option<MachineBlockId>,
     ) -> Result<(), WasmError> {
+        self.place_island_when_due()?;
         // Drain any final buffered op before the terminator; nothing else can
         // arrive to fuse with it.
         if let Some((prev, prev_index)) = self.pending_op.take() {
@@ -1144,6 +1150,10 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         result
     }
 
+    fn keep_branches_in_reach(&mut self) -> Result<(), WasmError> {
+        self.place_island_when_due()
+    }
+
     fn lower_inst(&mut self, inst: &MachineInst) -> Result<(), WasmError> {
         self.lower_inst_dispatch(inst)
     }
@@ -1165,15 +1175,6 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     }
 
     fn patch_fixups(&mut self) -> Result<(), WasmError> {
-        // arm64 PC-relative branch reach in instruction words:
-        //   b / bl              imm26 signed → ±2^25 words = ±128 MiB bytes
-        //   b.cond / cbz / cbnz imm19 signed → ±2^18 words = ±1 MiB bytes
-        // The encoders mask the immediate silently (`& 0x...`), so we
-        // must validate the delta here or out-of-range targets become
-        // wrong addresses at runtime. None of the current fixups should
-        // ever exceed these bounds (functions are far smaller than
-        // 1 MiB), but failing fast is the only safe option until a
-        // veneer/island pass is added.
         const IMM19_WORD_MIN: isize = -(1 << 18);
         const IMM19_WORD_MAX: isize = (1 << 18) - 1;
         const IMM26_WORD_MIN: isize = -(1 << 25);
@@ -1220,14 +1221,9 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                 ));
             }
             let delta_i32 = delta_words as i32;
-            let patched = match fixup.kind {
-                BranchFixupKind::B => enc::b(delta_i32),
-                BranchFixupKind::BCond(cond) => enc::b_cond(cond, delta_i32),
-                BranchFixupKind::Cbz(reg) => enc::cbz_64(reg, delta_i32),
-                BranchFixupKind::Cbnz(reg) => enc::cbnz_64(reg, delta_i32),
-                BranchFixupKind::Bl => enc::bl(delta_i32),
-            };
-            self.core.text.patch_u32(fixup.inst_offset, patched);
+            self.core
+                .text
+                .patch_u32(fixup.inst_offset, fixup.kind.encode(delta_i32));
         }
         Ok(())
     }

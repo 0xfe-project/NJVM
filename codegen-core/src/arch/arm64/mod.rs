@@ -3,6 +3,7 @@ pub mod backend;
 mod control;
 pub(crate) mod enc;
 mod fp_literals;
+mod islands;
 mod fusion;
 mod inst;
 mod native;

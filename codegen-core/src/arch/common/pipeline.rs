@@ -201,6 +201,7 @@ fn compile_function_impl<'a, A: ArchBackend<'a>>(
     let edge_start = b.core().text.len();
     let edges = core::mem::take(&mut b.core_mut().edge_stubs);
     for edge in edges {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(edge.label);
         b.core_mut().current_block = None;
         b.core_mut().current_op_index = None;
@@ -261,6 +262,7 @@ fn compile_function_impl<'a, A: ArchBackend<'a>>(
 
     let deferred = core::mem::take(&mut b.core_mut().deferred_traps);
     for (label, kind) in deferred {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(label);
         b.lower_trap(kind);
     }
@@ -357,6 +359,7 @@ pub(crate) fn compile_native_function<'a, A: ArchBackend<'a>>(
 
     let edges = core::mem::take(&mut b.core_mut().edge_stubs);
     for edge in edges {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(edge.label);
         b.core_mut().current_block = None;
         b.core_mut().current_op_index = None;
@@ -375,6 +378,7 @@ pub(crate) fn compile_native_function<'a, A: ArchBackend<'a>>(
 
     let deferred = core::mem::take(&mut b.core_mut().deferred_traps);
     for (label, kind) in deferred {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(label);
         b.lower_trap(kind);
     }
@@ -466,6 +470,7 @@ where
 
     let deferred = core::mem::take(&mut b.core_mut().deferred_traps);
     for (label, kind) in deferred {
+        b.keep_branches_in_reach()?;
         b.core_mut().bind_label(label);
         b.lower_trap(kind);
     }
