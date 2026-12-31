@@ -11,6 +11,7 @@ mod call_abi;
 mod gp32;
 #[cfg(any())]
 pub mod low32_liveness;
+mod layout;
 mod lower_cache_layout;
 mod lower_call;
 mod lower_cells;

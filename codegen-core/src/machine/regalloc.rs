@@ -24,10 +24,10 @@ use regalloc2::{
 use crate::backend::BackendConfig;
 use crate::machine::machine_ir::{
     is_fp_reg, MachineAddr, MachineArgSrc, MachineBlock, MachineBlockId, MachineBlockParam,
-    MachineBranchCond, MachineCallArgs, MachineConvertOp, MachineCallLaneArg, MachineCallResults, MachineCallTarget,
-    MachineEdge, MachineInst, MachineInstKind, MachineLoadExtension, MachineMemWidth,
-    MachineProgram, MachineReg, MachineRegOwner, MachineResultDst, MachineResultSrc,
-    MachineReturnValue, MachineStorageType, MachineTerminator, MachineValue,
+    MachineBranchCond, MachineCallArgs, MachineCallLaneArg, MachineCallResults, MachineCallTarget,
+    MachineConvertOp, MachineEdge, MachineInst, MachineInstKind, MachineLoadExtension,
+    MachineMemWidth, MachineProgram, MachineReg, MachineRegOwner, MachineResultDst,
+    MachineResultSrc, MachineReturnValue, MachineStorageType, MachineTerminator, MachineValue,
     MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
 };
 use crate::machine::peephole::helpers;
@@ -350,6 +350,70 @@ struct MachineRegallocAdapter {
 }
 
 impl MachineRegallocAdapter {
+    fn drop_params_with_one_source(&mut self) {
+        let mut source: Vec<VReg> = (0..self.vreg_kinds.len())
+            .map(|v| VReg::new(v, self.vreg_kinds[v].reg_class()))
+            .collect();
+        fn resolve(source: &mut [VReg], v: VReg) -> VReg {
+            let next = source[v.vreg()];
+            if next == v {
+                return v;
+            }
+            let root = resolve(source, next);
+            source[v.vreg()] = root;
+            root
+        }
+        let mut incoming: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.num_blocks];
+        for (b, successors) in self.block_succs.iter().enumerate() {
+            for (edge, successor) in successors.iter().enumerate() {
+                incoming[successor.index()].push((b, edge));
+            }
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in 0..self.num_blocks {
+                for (at, &param) in self.block_params[b].iter().enumerate() {
+                    if source[param.vreg()] != param {
+                        continue;
+                    }
+                    let mut only = None;
+                    let one_source = incoming[b].iter().all(|edge| {
+                        let arg = resolve(&mut source, self.branch_params[edge][at]);
+                        arg == param || *only.get_or_insert(arg) == arg
+                    });
+                    let kinds = &self.vreg_kinds;
+                    let same_kind = |v: &VReg| kinds[v.vreg()] == kinds[param.vreg()];
+                    if let Some(only) = only.filter(|v| one_source && same_kind(v)) {
+                        source[param.vreg()] = only;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (b, edges) in incoming.iter().enumerate() {
+            let kept: Vec<bool> = self.block_params[b]
+                .iter()
+                .map(|param| source[param.vreg()] == *param)
+                .collect();
+            let mut keep = kept.iter();
+            self.block_params[b].retain(|_| *keep.next().unwrap_or(&true));
+            for edge in edges {
+                if let Some(args) = self.branch_params.get_mut(edge) {
+                    let mut keep = kept.iter();
+                    args.retain(|_| *keep.next().unwrap_or(&true));
+                    for arg in args {
+                        *arg = resolve(&mut source, *arg);
+                    }
+                }
+            }
+        }
+        for operand in self.inst_operands.iter_mut().flatten() {
+            let v = resolve(&mut source, operand.vreg());
+            *operand = Operand::new(v, operand.constraint(), operand.kind(), operand.pos());
+        }
+    }
+
     fn fresh(&mut self, kind: RegValKind) -> VReg {
         let id = self.vreg_kinds.len();
         self.vreg_kinds.push(kind);
@@ -1300,6 +1364,8 @@ fn try_allocate_whole_function(
         let end_inst = adapter.inst_operands.len();
         adapter.block_ranges[bi] = InstRange::new(Inst::new(start_inst), Inst::new(end_inst));
     }
+
+    adapter.drop_params_with_one_source();
 
     // Run regalloc2!
     let out = regalloc2::run(
