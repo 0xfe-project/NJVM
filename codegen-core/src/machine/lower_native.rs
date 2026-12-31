@@ -90,7 +90,7 @@ pub fn lower_native_ssa_module(
     // Virtual-register backend config for Native64 lowering: gives lower_module a large
     // virtual GP/FP bank so SSA-to-MachineIR lowering never has to pre-spill values to
     // the stack. Real physical register assignment and selective spilling are then
-    // performed by unified regalloc2 (Fastalloc at O0/O1, Ion at O2/O3).
+    // performed by unified regalloc2 (Fastalloc at O0, Ion at O1-O3).
     let mut virtual_backend = physical_backend;
     // Functions calling `setjmp` cannot rely on transient stack-push volatile saving around
     // calls (longjmp unwinds SP after subsequent calls clobber that transient area); route
@@ -289,7 +289,7 @@ pub fn lower_native_ssa_module(
     )?;
 
     // Run shared MachineIR peepholes, unified regalloc2 (virtual -> real physical regs,
-    // Fastalloc at O0/O1, Ion at O2/O3), and preserved-clobber collection.
+    // Fastalloc at O0, Ion at O1-O3), and preserved-clobber collection.
     lowered.module.config = physical_backend;
     let run_one_regalloc = |func: &mut crate::machine::machine_ir::MachineFunction,
                             meta: &mut NativeMachineFunctionMeta|

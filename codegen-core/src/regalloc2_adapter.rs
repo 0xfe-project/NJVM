@@ -68,7 +68,6 @@ impl Region {
     pub fn allocate(&self, level: OptimizationLevel, regs: &[PReg]) -> Option<Output> {
         let algorithm = match level.requested_allocator() {
             RegisterAllocator::Legacy => return None,
-            RegisterAllocator::Fastalloc => Algorithm::Fastalloc,
             RegisterAllocator::Ion => Algorithm::Ion,
         };
         let mut env = MachineEnv {

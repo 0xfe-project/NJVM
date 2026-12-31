@@ -3,8 +3,7 @@
 //! Covers both frontends (NJVM Native and Wasm) through the exact same
 //! `MachineFunction` / `MachineProgram` / `MachineBlock` / `MachineInst` IR:
 //! - `O0`: lightweight bypass (records `RegisterAllocator::Legacy`, no regalloc2 run).
-//! - `O1`: `regalloc2::Algorithm::Fastalloc`.
-//! - `O2` / `O3`: `regalloc2::Algorithm::Ion`.
+//! - `O1` / `O2` / `O3`: `regalloc2::Algorithm::Ion`.
 //!
 //! Handles integer/pointer (`RegClass::Int`), floating-point (`RegClass::Float`),
 //! and 128-bit SIMD vector (`RegClass::Vector`, mapped onto the target's FP/SIMD
@@ -536,7 +535,7 @@ fn is_call_inst(kind: &MachineInstKind) -> bool {
     )
 }
 
-/// Run function-wide regalloc2 on a `MachineProgram` (for O1 Fastalloc / O2-O3 Ion).
+/// Run function-wide regalloc2 on a `MachineProgram` (Ion at O1-O3).
 ///
 /// For `O0`, returns immediately with `used_regalloc2 = false` so O0 stays
 /// lightweight with zero regalloc2 overhead.
@@ -570,7 +569,6 @@ pub fn allocate_machine_program(
                 };
             }
         }
-        RegisterAllocator::Fastalloc => Algorithm::Fastalloc,
         RegisterAllocator::Ion => Algorithm::Ion,
     };
 

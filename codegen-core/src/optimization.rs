@@ -65,8 +65,7 @@ impl OptimizationLevel {
     pub const fn requested_allocator(self) -> RegisterAllocator {
         match self {
             Self::O0 => RegisterAllocator::Legacy,
-            Self::O1 => RegisterAllocator::Fastalloc,
-            Self::O2 | Self::O3 => RegisterAllocator::Ion,
+            Self::O1 | Self::O2 | Self::O3 => RegisterAllocator::Ion,
         }
     }
     pub const fn planned_passes(self) -> PassSet {
@@ -120,7 +119,6 @@ pub struct PgoProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegisterAllocator {
     Legacy,
-    Fastalloc,
     Ion,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +221,7 @@ mod tests {
         );
         assert_eq!(
             OptimizationLevel::O1.requested_allocator(),
-            RegisterAllocator::Fastalloc
+            RegisterAllocator::Ion
         );
         assert_eq!(
             OptimizationLevel::O2.requested_allocator(),

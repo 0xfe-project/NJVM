@@ -7,7 +7,7 @@
 | Level | Shared SSA passes | MachineIR & Register Allocation |
 |---|---|---|
 | O0 | Baseline inline-const absorption only (no branch fold, no CSE/CFG/LICM/inlining) | Legacy/lightweight allocation, O0 low-memory / zero background threads |
-| O1 | Constant folding + branch folding, copy propagation (integer algebraic identities), local CSE, CFG simplification & jump threading, pure scalar DCE | Shared MachineIR peepholes + `regalloc2` Fastalloc |
+| O1 | Constant folding + branch folding, copy propagation (integer algebraic identities), local CSE, CFG simplification & jump threading, pure scalar DCE | Shared MachineIR peepholes + `regalloc2` Ion |
 | O2 | All O1 passes + natural-loop LICM (pure scalar invariants) + small leaf SSA inlining | Shared MachineIR peepholes + `regalloc2` Ion |
 | O3 | Currently executes the same implemented pass set as O2 | Shared MachineIR peepholes + `regalloc2` Ion |
 
