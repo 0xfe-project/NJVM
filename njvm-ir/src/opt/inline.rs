@@ -1,25 +1,22 @@
-//! Inlining of small non-recursive functions on NJVM-IR modules.
+//! Inlining of small functions on NJVM-IR modules.
 //!
-//! A call is replaced by the callee's body when the callee makes no local or
-//! indirect calls of its own (so inlining can never recurse — external C
-//! helper calls `Op::CallC` are permitted), returns at most one value, and fits
-//! within [MAX_BODY] statements and [MAX_PARAMS] parameters.
+//! Functions are visited callees first, and only the calls a function was
+//! written with are expanded, so a call inside an expanded body stays a call
+//! and recursion cannot make the pass run on.
 //!
 //! Callees with a leading per-call native stack frame (`__wcc_frame_<N>`) can
 //! also be inlined: the callee's frame slice is appended to the caller's
 //! `__wcc_frame_<M>` at a 16-byte-aligned offset and the callee's frame local
 //! is initialized to `caller_frame + offset`.
 //!
-//! The callee's locals move to the end of the caller's local list, its labels
-//! get ids above every label in the caller, and each `return` becomes a store
-//! into the result local followed by a jump to a fresh join label after the
-//! copied body. The callee itself stays defined: it may be exported, or its
-//! address may be taken somewhere this pass does not look.
+//! The callee itself stays defined: it may be exported, or its address may be
+//! taken somewhere this pass does not look.
 
 use alloc::boxed::Box;
 use alloc::format;
 
 use super::cfg;
+use super::frame::frame_binding;
 use crate::collections::{vec, Vec};
 use crate::computed_goto::{for_each_expr, for_each_expr_mut, visit_expr, visit_expr_mut};
 use crate::expr::Expr;
@@ -28,8 +25,10 @@ use crate::op::{LabelId, Op};
 use crate::types::{BinaryOp, ConstVal, Type};
 
 const MAX_BODY: usize = 64;
+const MAX_CALLING_BODY: usize = 40;
 const MAX_SINGLE_CALL_BODY: usize = 280;
 const MAX_PARAMS: usize = 6;
+const ALWAYS_IN_REGISTERS: usize = 4;
 const MAX_CALLER_BODY: usize = 4096;
 const MAX_MERGED_FRAME: u32 = 1 << 16;
 
@@ -37,21 +36,8 @@ fn round16(n: u32) -> u32 {
     (n.saturating_add(15)) & !15
 }
 
-/// Inspects a function's leading `LocalSet { idx, val: ExternGlobalAddr(gid) }`
-/// for a `__wcc_frame_<size>` reservation, returning `Some((local_idx, size))`.
 fn detect_frame_binding(f: &Function, m: &Module) -> Option<(u32, u32)> {
-    if let Some(Op::LocalSet {
-        idx,
-        val: Expr::ExternGlobalAddr(id),
-    }) = f.body.first()
-    {
-        if let Some(g) = m.extern_globals.get(*id as usize) {
-            if g.name == format!("__wcc_frame_{}", g.size) && g.size > 0 && g.size % 16 == 0 {
-                return Some((*idx, g.size));
-            }
-        }
-    }
-    None
+    frame_binding(f, &m.extern_globals).map(|frame| (frame.local, frame.size))
 }
 
 /// Finds or creates an `ExternGlobal` entry for `__wcc_frame_<size>`.
@@ -81,7 +67,12 @@ struct InlinableCallee {
 }
 
 /// Can this function be copied into its callers?
-fn inlinable(f: &Function, m: &Module, max_body: usize) -> Option<InlinableCallee> {
+fn inlinable(
+    f: &Function,
+    m: &Module,
+    max_body: usize,
+    max_calling_body: usize,
+) -> Option<InlinableCallee> {
     if f.body.len() > max_body || f.params.len() > MAX_PARAMS || f.results.len() > 1 {
         return None;
     }
@@ -100,34 +91,39 @@ fn inlinable(f: &Function, m: &Module, max_body: usize) -> Option<InlinableCalle
             }
         }
     }
-    let mut disallows_inline = false;
+    let mut calls = false;
+    let mut repeats = false;
+    let mut passed: Vec<LabelId> = Vec::new();
+    let mut fixed_in_place = false;
     for o in f.body.iter() {
-        match o {
-            Op::Label { params, .. } if !params.is_empty() => {
-                disallows_inline = true;
-                break;
-            }
-            Op::Call { .. }
-            | Op::CallIndirect { .. }
-            | Op::CallCIndirect { .. }
-            | Op::ReturnCall { .. }
-            | Op::ReturnCallC { .. }
-            | Op::ReturnCallCIndirect { .. }
-            | Op::Setjmp { .. }
-            | Op::Longjmp { .. } => {
-                disallows_inline = true;
-                break;
-            }
-            _ => for_each_expr_mut(&mut o.clone(), &mut |e| {
-                visit_expr_mut(e, &mut |x| {
-                    if matches!(x, Expr::Call { .. } | Expr::CallIndirect { .. }) {
-                        disallows_inline = true;
-                    }
-                })
-            }),
+        fixed_in_place |= match o {
+            Op::Label { params, .. } => !params.is_empty(),
+            Op::Setjmp { .. } | Op::Longjmp { .. } => true,
+            _ => false,
+        };
+        let mut targets = Vec::new();
+        cfg::push_targets(o, &mut targets);
+        repeats |= targets.iter().any(|target| passed.contains(target));
+        if let Op::Label { id, .. } = o {
+            passed.push(*id);
         }
+        calls |= o.is_return_call()
+            || matches!(
+                o,
+                Op::Call { .. } | Op::CallIndirect { .. } | Op::CallCIndirect { .. }
+            );
+        for_each_expr(o, &mut |e| {
+            visit_expr(e, &mut |x| {
+                calls |= matches!(
+                    x,
+                    Expr::Call { .. } | Expr::CallIndirect { .. } | Expr::CallCIndirect { .. }
+                );
+            })
+        });
     }
-    if disallows_inline {
+    let calls_too_much =
+        f.body.len() > max_calling_body || (repeats && max_calling_body <= MAX_CALLING_BODY);
+    if fixed_in_place || (calls && calls_too_much) {
         return None;
     }
     Some(InlinableCallee {
@@ -228,12 +224,53 @@ fn locals_that_may_be_read_unwritten(f: &Function) -> Vec<u32> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum Destination {
+    Local(u32),
+    Nowhere,
+    CallerResult,
+}
+
+fn finish_in_caller(leaving: Op, dst: Option<u32>) -> Option<Op> {
+    match (leaving, dst) {
+        (Op::Return { mut vals }, Some(idx)) => vals.pop().map(|val| Op::LocalSet { idx, val }),
+        (Op::Return { mut vals }, None) => vals.pop().map(|val| Op::Drop { val }),
+        (Op::ReturnCall { func_idx, args }, Some(idx)) => Some(Op::LocalSet {
+            idx,
+            val: Expr::Call { func_idx, args },
+        }),
+        (Op::ReturnCall { func_idx, args }, None) => Some(Op::Call { func_idx, args }),
+        (Op::ReturnCallC { func_idx, args }, ret_local) => Some(Op::CallC {
+            func_idx,
+            sig_override: None,
+            args,
+            sret_dst: None,
+            ret_local,
+        }),
+        (
+            Op::ReturnCallCIndirect {
+                sig_idx,
+                callee,
+                args,
+            },
+            ret_local,
+        ) => Some(Op::CallCIndirect {
+            sig_idx,
+            callee,
+            args,
+            sret_dst: None,
+            ret_local,
+        }),
+        (other, _) => Some(other),
+    }
+}
+
 /// Copy one callee body into `out`.
 #[allow(clippy::too_many_arguments)]
 fn expand(
     callee: &InlinableCallee,
     args: &[Expr],
-    dest: Option<u32>,
+    destination: Destination,
     caller_frame: &mut Option<(u32, u32)>,
     locals: &mut Vec<Type>,
     next_label: &mut LabelId,
@@ -309,22 +346,19 @@ fn expand(
     let map = |l: LabelId| l + label_base;
     for o in callee.func.body.iter().skip(body_start) {
         let mut o = o.clone();
-        if let Op::Return { vals } = &o {
-            if let (Some(dst), Some(v)) = (dest, vals.first()) {
-                let mut v = v.clone();
-                visit_expr_mut(&mut v, &mut |x| match x {
-                    Expr::LocalGet(i) => *i += base,
-                    Expr::LocalTee { idx, .. } => *idx += base,
-                    _ => {}
-                });
-                out.push(Op::LocalSet { idx: dst, val: v });
-            }
-            out.push(Op::Jmp { target: join });
-            continue;
-        }
         shift(&mut o, base);
         retarget(&mut o, &map);
-        out.push(o);
+        match destination {
+            Destination::Local(_) | Destination::Nowhere if o.leaves_function() => {
+                let dst = match destination {
+                    Destination::Local(dst) => Some(dst),
+                    _ => None,
+                };
+                out.extend(finish_in_caller(o, dst));
+                out.push(Op::Jmp { target: join });
+            }
+            _ => out.push(o),
+        }
     }
     out.push(Op::Label {
         id: join,
@@ -362,8 +396,8 @@ fn count_uses(m: &Module) -> (Vec<u32>, Vec<bool>) {
                         direct_calls[*func_idx as usize].saturating_add(1);
                 }
             }
-            for_each_expr_mut(&mut o.clone(), &mut |e| {
-                visit_expr_mut(e, &mut |x| match x {
+            for_each_expr(o, &mut |e| {
+                visit_expr(e, &mut |x| match x {
                     Expr::Call { func_idx, .. } => {
                         if (*func_idx as usize) < n {
                             direct_calls[*func_idx as usize] =
@@ -383,136 +417,176 @@ fn count_uses(m: &Module) -> (Vec<u32>, Vec<bool>) {
     (direct_calls, externally_ref)
 }
 
-/// Inline every call to a small non-recursive function, once.
-pub(crate) fn module(m: &mut Module) -> bool {
-    let (direct_calls, externally_ref) = count_uses(m);
-    let snapshot: Vec<Option<InlinableCallee>> = m
+fn callees_first(m: &Module) -> Vec<usize> {
+    let callees: Vec<Vec<usize>> = m
         .functions
         .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            if m.func_c_abi_sigs.iter().any(|&(fi, _)| fi as usize == i) {
-                return None;
+        .map(|f| {
+            let mut called = Vec::new();
+            for o in f.body.iter() {
+                if let Op::Call { func_idx, .. } | Op::ReturnCall { func_idx, .. } = o {
+                    called.push(*func_idx as usize);
+                }
+                for_each_expr(o, &mut |e| {
+                    visit_expr(e, &mut |x| {
+                        if let Expr::Call { func_idx, .. } = x {
+                            called.push(*func_idx as usize);
+                        }
+                    })
+                });
             }
-            // Single-use private functions (e.g. direct function called only by its
-            // entry wrapper) can inline up to MAX_SINGLE_CALL_BODY without code bloat.
-            let budget = if direct_calls[i] <= 2 && !externally_ref[i] && m.functions.len() > 2 {
-                MAX_SINGLE_CALL_BODY
-            } else {
-                MAX_BODY
-            };
-            inlinable(f, m, budget)
+            called
         })
         .collect();
-    if snapshot.iter().all(|f| f.is_none()) {
+    let mut order = Vec::with_capacity(callees.len());
+    let mut visited = vec![false; callees.len()];
+    for root in 0..callees.len() {
+        if core::mem::replace(&mut visited[root], true) {
+            continue;
+        }
+        let mut path = vec![(root, 0usize)];
+        while let Some((f, next)) = path.last_mut() {
+            let Some(&callee) = callees[*f].get(*next) else {
+                order.push(*f);
+                path.pop();
+                continue;
+            };
+            *next += 1;
+            if callee < visited.len() && !core::mem::replace(&mut visited[callee], true) {
+                path.push((callee, 0));
+            }
+        }
+    }
+    order
+}
+
+fn call_site(o: &Op) -> Option<(usize, &[Expr], Destination)> {
+    match o {
+        Op::LocalSet {
+            idx,
+            val: Expr::Call { func_idx, args },
+        } => Some((*func_idx as usize, args, Destination::Local(*idx))),
+        Op::Call { func_idx, args }
+        | Op::Drop {
+            val: Expr::Call { func_idx, args },
+        } => Some((*func_idx as usize, args, Destination::Nowhere)),
+        Op::ReturnCall { func_idx, args } => {
+            Some((*func_idx as usize, args, Destination::CallerResult))
+        }
+        Op::Return { vals } => match vals.as_slice() {
+            [Expr::Call { func_idx, args }] => {
+                Some((*func_idx as usize, args, Destination::CallerResult))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn tail_calls_fit(callee: &Function, caller: &Function) -> bool {
+    callee.body.iter().all(|o| match o {
+        Op::ReturnCall { args, .. }
+        | Op::ReturnCallC { args, .. }
+        | Op::ReturnCallCIndirect { args, .. } => {
+            args.len() <= ALWAYS_IN_REGISTERS || callee.params.len() <= caller.params.len()
+        }
+        _ => true,
+    })
+}
+
+fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCallee>]) -> bool {
+    let is_expanded = |o: &Op| {
+        call_site(o).is_some_and(|(callee, args, destination)| {
+            callee != caller
+                && candidates
+                    .get(callee)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|candidate| {
+                        candidate.func.params.len() == args.len()
+                            && (!matches!(destination, Destination::CallerResult)
+                                || tail_calls_fit(&candidate.func, &m.functions[caller]))
+                    })
+        })
+    };
+    if !m.functions[caller].body.iter().any(is_expanded) {
         return false;
     }
+    let expanded_at: Vec<bool> = m.functions[caller].body.iter().map(is_expanded).collect();
+    let bound_frame = detect_frame_binding(&m.functions[caller], m);
+    let mut frame = bound_frame;
+    let f = &mut m.functions[caller];
+    let params = f.params.len();
+    let mut locals: Vec<Type> = f.params.iter().chain(f.locals.iter()).copied().collect();
+    let mut next_label = highest_label(&f.body) + 1;
+    let mut out: Vec<Op> = Vec::with_capacity(f.body.len());
+    for (op, expanded) in core::mem::take(&mut f.body).into_iter().zip(expanded_at) {
+        let site = call_site(&op).filter(|_| expanded && out.len() < MAX_CALLER_BODY);
+        let callee = site.and_then(|(callee, ..)| candidates[callee].as_ref());
+        let frame_fits = callee.is_some_and(|callee| {
+            callee.frame.map_or(true, |(_, size)| {
+                let used = frame.map_or(0, |(_, size)| round16(size));
+                used.saturating_add(round16(size)) <= MAX_MERGED_FRAME
+            })
+        });
+        match (site, callee) {
+            (Some((_, args, destination)), Some(callee)) if frame_fits => expand(
+                callee,
+                args,
+                destination,
+                &mut frame,
+                &mut locals,
+                &mut next_label,
+                m.target_layout.ptr_bytes,
+                &mut out,
+            ),
+            _ => out.push(op),
+        }
+    }
+    f.locals = locals.split_off(params);
+    f.body = out;
+    if let Some((local, size)) = frame.filter(|_| frame != bound_frame) {
+        let binding = Op::LocalSet {
+            idx: local,
+            val: Expr::ExternGlobalAddr(intern_frame_global(m, size)),
+        };
+        let body = &mut m.functions[caller].body;
+        if bound_frame.is_some() {
+            body[0] = binding;
+        } else {
+            body.insert(0, binding);
+        }
+    }
+    true
+}
+
+pub(crate) fn module(m: &mut Module) -> bool {
+    let (direct_calls, externally_ref) = count_uses(m);
+    let mut passes_aggregates = vec![false; m.functions.len()];
+    for &(f, _) in m.func_c_abi_sigs.iter() {
+        if let Some(passes) = passes_aggregates.get_mut(f as usize) {
+            *passes = true;
+        }
+    }
+    let candidate = |m: &Module, i: usize| {
+        if passes_aggregates[i] || direct_calls[i] == 0 {
+            return None;
+        }
+        let called_little = direct_calls[i] <= 2 && !externally_ref[i] && m.functions.len() > 2;
+        let (max_body, max_calling_body) = if called_little {
+            (MAX_SINGLE_CALL_BODY, MAX_SINGLE_CALL_BODY)
+        } else {
+            (MAX_BODY, MAX_CALLING_BODY)
+        };
+        inlinable(&m.functions[i], m, max_body, max_calling_body)
+    };
+    let mut candidates: Vec<Option<InlinableCallee>> =
+        (0..m.functions.len()).map(|i| candidate(m, i)).collect();
     let mut changed = false;
-    let pointer_bytes = m.target_layout.ptr_bytes;
-    for caller in 0..m.functions.len() {
-        let orig_frame = detect_frame_binding(&m.functions[caller], m);
-        let mut caller_frame = orig_frame;
-        let mut inlined = false;
-        let mut locals: Vec<Type> = m.functions[caller]
-            .params
-            .iter()
-            .chain(m.functions[caller].locals.iter())
-            .copied()
-            .collect();
-        let mut next_label = highest_label(&m.functions[caller].body) + 1;
-        let mut out: Vec<Op> = Vec::with_capacity(m.functions[caller].body.len());
-        let caller_body = core::mem::take(&mut m.functions[caller].body);
-        for op in caller_body {
-            let can_grow = out.len() < MAX_CALLER_BODY;
-            let expanded = if !can_grow {
-                false
-            } else {
-                match &op {
-                    Op::LocalSet {
-                        idx,
-                        val: Expr::Call { func_idx, args },
-                    } => match snapshot.get(*func_idx as usize).and_then(|f| f.as_ref()) {
-                        Some(callee)
-                            if *func_idx as usize != caller
-                                && callee.func.params.len() == args.len()
-                                && callee.frame.map_or(true, |(_, cs)| {
-                                    let cur = caller_frame.map_or(0, |(_, s)| round16(s));
-                                    cur.saturating_add(round16(cs)) <= MAX_MERGED_FRAME
-                                }) =>
-                        {
-                            expand(
-                                callee,
-                                args,
-                                Some(*idx),
-                                &mut caller_frame,
-                                &mut locals,
-                                &mut next_label,
-                                pointer_bytes,
-                                &mut out,
-                            );
-                            true
-                        }
-                        _ => false,
-                    },
-                    Op::Call { func_idx, args } => {
-                        match snapshot.get(*func_idx as usize).and_then(|f| f.as_ref()) {
-                            Some(callee)
-                                if *func_idx as usize != caller
-                                    && callee.func.params.len() == args.len()
-                                    && callee.frame.map_or(true, |(_, cs)| {
-                                        let cur = caller_frame.map_or(0, |(_, s)| round16(s));
-                                        cur.saturating_add(round16(cs)) <= MAX_MERGED_FRAME
-                                    }) =>
-                            {
-                                expand(
-                                    callee,
-                                    args,
-                                    None,
-                                    &mut caller_frame,
-                                    &mut locals,
-                                    &mut next_label,
-                                    pointer_bytes,
-                                    &mut out,
-                                );
-                                true
-                            }
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                }
-            };
-            if expanded {
-                inlined = true;
-            } else {
-                out.push(op);
-            }
-        }
-        let params = m.functions[caller].params.len();
-        if inlined {
+    for caller in callees_first(m) {
+        if expand_calls(m, caller, &candidates) {
             changed = true;
-            // If the caller's frame grew or was newly created, update or prepend the leading binding.
-            if let Some((frame_local, new_size)) = caller_frame {
-                let changed_frame = match orig_frame {
-                    Some((_, old_size)) => new_size != old_size,
-                    None => true,
-                };
-                if changed_frame {
-                    let gid = intern_frame_global(m, new_size);
-                    let binding = Op::LocalSet {
-                        idx: frame_local,
-                        val: Expr::ExternGlobalAddr(gid),
-                    };
-                    if orig_frame.is_some() && !out.is_empty() {
-                        out[0] = binding;
-                    } else {
-                        out.insert(0, binding);
-                    }
-                }
-            }
-            m.functions[caller].locals = locals.split_off(params);
+            candidates[caller] = candidate(m, caller);
         }
-        m.functions[caller].body = out;
     }
     changed
 }

@@ -8,7 +8,9 @@
 //! its own control flow, and this pass never rewrites nested bodies.
 
 use crate::collections::{vec, Vec};
+use crate::expr::Expr;
 use crate::op::{LabelId, Op};
+use crate::types::ConstVal;
 
 /// One block of a flat body, as a range of the original statement list.
 pub(crate) struct Block {
@@ -160,13 +162,48 @@ pub(crate) fn successors(ops: &[Op], blocks: &[Block]) -> Vec<Vec<usize>> {
     successors
 }
 
+fn decide_constant_branches(ops: &mut [Op]) -> bool {
+    let mut changed = false;
+    for o in ops {
+        if let Op::JmpIf {
+            cond:
+                Expr::Const {
+                    val: ConstVal::I32(taken),
+                    ..
+                },
+            target,
+        } = o
+        {
+            *o = if *taken == 0 {
+                Op::Nop
+            } else {
+                Op::Jmp { target: *target }
+            };
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn drop_statements_after_transfers(ops: &mut Vec<Op>) -> bool {
+    let before = ops.len();
+    let mut reachable = true;
+    ops.retain(|o| {
+        let keep = (reachable || matches!(o, Op::Label { .. })) && !matches!(o, Op::Nop);
+        reachable = (reachable || keep) && !ends_transfer(o);
+        keep
+    });
+    ops.len() != before
+}
+
 /// Thread jumps through jump-only blocks, drop unreachable blocks, and remove a
 /// jump or branch to the block that follows it anyway.
 pub(crate) fn simplify(ops: &mut Vec<Op>) -> bool {
     if !is_flat(ops) || ops.is_empty() {
         return false;
     }
-    let mut changed = false;
+    let mut changed = decide_constant_branches(ops);
+    changed |= drop_statements_after_transfers(ops);
 
     // A block that is only a jump redirects to where that jump goes.
     let snapshot = split(ops);

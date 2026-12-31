@@ -441,7 +441,7 @@ fn scan(ops: &[Op], f: &mut dyn FnMut(&Op)) {
     }
 }
 
-fn child_bodies(op: &Op) -> Vec<&Vec<Op>> {
+pub(crate) fn child_bodies(op: &Op) -> Vec<&Vec<Op>> {
     let mut v = Vec::new();
     match op {
         Op::Block { body } | Op::Loop { body } => v.push(body),

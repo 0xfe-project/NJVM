@@ -1,197 +1,426 @@
-//! Block-local value numbering over NJVM-IR locals.
+//! Value propagation over NJVM-IR locals.
 //!
-//! Three things are tracked for each local inside one straight-line run:
+//! What is known about a local (a constant, another local holding the same
+//! value, or the expression computed into it) flows along the control-flow
+//! graph and is kept where every way in agrees. Reads of a known value are
+//! replaced, and an expression already held by a local is read, not computed
+//! again.
 //!
-//! - a constant it was assigned, which later reads absorb;
-//! - another local holding the same value, which later reads are redirected to;
-//! - an expression already computed into it, so an identical expression is
-//!   replaced by a read instead of being computed again.
-//!
-//! Knowledge is dropped at a control-flow join, and memory-derived knowledge is
-//! dropped at an operation that can observe memory. Locals are not addressable
-//! in NJVM-IR, so a store can never alias one.
+//! What a load or store says about memory only flows into a block with one way
+//! in, so a loop that polls memory reads it on every iteration. Locals are not
+//! addressable in NJVM-IR, so a store can never alias one.
 
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
+use core::hash::{Hash, Hasher};
+
+use super::cfg;
+use super::fold;
+use super::frame::{loaded_type, type_of, width};
+use super::liveness::{self, LocalSet};
 use crate::collections::{vec, Vec};
+use crate::computed_goto::{
+    child_bodies, child_bodies_mut, for_each_expr, for_each_expr_mut, visit_expr,
+};
 use crate::expr::Expr;
 use crate::module::Function;
 use crate::op::Op;
-use crate::types::{ConstVal, Type};
+use crate::types::{BinaryOp, ConstVal, MemType, Type};
 
-use super::fold;
+const MAX_REMEMBERED_MEMORY: usize = 16;
+const WORTH_KEEPING_ACROSS_BLOCKS: usize = 5;
 
-/// What is known about one local at one point.
 #[derive(Clone, PartialEq)]
-enum Val {
-    /// The local holds this constant.
+enum Fact {
     Const(ConstVal),
-    /// The local holds the same value as this local.
     Alias(u32),
-    /// The local holds the value of this expression, computed into this local.
-    Expr(Expr, u32),
+    Computed(Rc<Expr>),
 }
 
-/// Value knowledge for one straight-line run.
-pub(crate) struct Env {
-    vals: Vec<Option<Val>>,
+#[derive(Clone, PartialEq)]
+struct MemoryFact {
+    ty: MemType,
+    base: Expr,
+    offset: i64,
+    value: Expr,
 }
 
-impl Env {
-    pub(crate) fn new(locals: usize) -> Self {
-        Env {
-            vals: vec![None; locals],
+#[derive(Clone)]
+struct EntryFacts {
+    locals: Vec<(u32, Fact)>,
+    memory: Vec<MemoryFact>,
+}
+
+struct Facts<'a> {
+    types: &'a [Type],
+    known: Vec<Option<Fact>>,
+    mentioned_by: Vec<Vec<u32>>,
+    holders: BTreeMap<u64, Vec<u32>>,
+    recorded: Vec<u32>,
+    memory: Vec<MemoryFact>,
+}
+
+struct Fnv(u64);
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+fn hash_of(e: &Expr) -> u64 {
+    let mut hasher = Fnv(0xcbf2_9ce4_8422_2325);
+    e.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn mentions(e: &Expr, local: u32) -> bool {
+    let mut found = false;
+    visit_expr(
+        e,
+        &mut |x| {
+            found |= matches!(x, Expr::LocalGet(i) | Expr::LocalTee { idx: i, .. } if *i == local)
+        },
+    );
+    found
+}
+
+impl Fact {
+    fn mentions(&self, local: u32) -> bool {
+        match self {
+            Fact::Const(_) => false,
+            Fact::Alias(root) => *root == local,
+            Fact::Computed(e) => mentions(e, local),
+        }
+    }
+}
+
+impl MemoryFact {
+    fn mentions(&self, local: u32) -> bool {
+        mentions(&self.base, local) || mentions(&self.value, local)
+    }
+
+    fn survives_store_to(&self, base: &Expr, start: i64, end: i64) -> bool {
+        if self.base == *base {
+            return end <= self.offset || self.offset + width(self.ty) <= start;
+        }
+        matches!(
+            (&self.base, base),
+            (Expr::ExternGlobalAddr(_), Expr::ExternGlobalAddr(_))
+        )
+    }
+}
+
+impl<'a> Facts<'a> {
+    fn new(types: &'a [Type]) -> Self {
+        Facts {
+            types,
+            known: vec![None; types.len()],
+            mentioned_by: vec![Vec::new(); types.len()],
+            holders: BTreeMap::new(),
+            recorded: Vec::new(),
+            memory: Vec::new(),
         }
     }
 
     fn clear(&mut self) {
-        for v in self.vals.iter_mut() {
-            *v = None;
-        }
-    }
-
-    fn clear_memory_derived(&mut self) {
-        for v in self.vals.iter_mut() {
-            if matches!(v, Some(Val::Expr(..))) {
-                *v = None;
+        for local in core::mem::take(&mut self.recorded) {
+            match self.known[local as usize].take() {
+                Some(Fact::Alias(root)) => self.mentioned_by[root as usize].clear(),
+                Some(Fact::Computed(e)) => visit_expr(&e, &mut |x| {
+                    if let Expr::LocalGet(i) = x {
+                        self.mentioned_by[*i as usize].clear();
+                    }
+                }),
+                Some(Fact::Const(_)) | None => {}
             }
         }
+        self.holders.clear();
+        self.memory.clear();
     }
 
-    fn get(&self, local: u32) -> Option<&Val> {
-        self.vals.get(local as usize).and_then(|v| v.as_ref())
+    fn enter(&mut self, facts: &EntryFacts) {
+        self.clear();
+        for (local, fact) in facts.locals.iter() {
+            self.record(*local, fact.clone());
+        }
+        self.memory.extend(facts.memory.iter().cloned());
     }
 
-    /// Resolve an alias chain to its root local without risking cycles.
-    fn resolve_alias(&self, mut local: u32) -> u32 {
-        let limit = self.vals.len().min(64);
-        for _ in 0..limit {
-            match self.get(local) {
-                Some(Val::Alias(target)) if *target != local => local = *target,
-                _ => break,
+    fn leaving(&self, live: &LocalSet) -> EntryFacts {
+        let mut locals: Vec<(u32, Fact)> = self
+            .recorded
+            .iter()
+            .filter(|local| live.contains(**local))
+            .filter_map(|local| {
+                let fact = self.known[*local as usize].clone()?;
+                let kept = match &fact {
+                    Fact::Const(_) | Fact::Alias(_) => true,
+                    Fact::Computed(e) => {
+                        is_free_view(e)
+                            || is_address_of_field(e)
+                            || size(e) >= WORTH_KEEPING_ACROSS_BLOCKS
+                    }
+                };
+                kept.then_some((*local, fact))
+            })
+            .collect();
+        locals.sort_unstable_by_key(|(local, _)| *local);
+        locals.dedup_by_key(|(local, _)| *local);
+        EntryFacts {
+            locals,
+            memory: self.memory.clone(),
+        }
+    }
+
+    fn get(&self, local: u32) -> Option<&Fact> {
+        self.known.get(local as usize)?.as_ref()
+    }
+
+    fn forget(&mut self, local: u32) {
+        let Some(known) = self.known.get_mut(local as usize) else {
+            return;
+        };
+        *known = None;
+        for other in core::mem::take(&mut self.mentioned_by[local as usize]) {
+            let fact = &mut self.known[other as usize];
+            if fact.as_ref().is_some_and(|fact| fact.mentions(local)) {
+                *fact = None;
             }
         }
-        local
+        self.memory.retain(|fact| !fact.mentions(local));
     }
 
-    /// Record what the local holds now, dropping anything about its old value.
-    fn set(&mut self, local: u32, mut val: Option<Val>) {
-        if let Some(Val::Alias(target)) = val {
-            let root = self.resolve_alias(target);
-            if root == local {
-                // Self-assignment (`x = x`) or cycle: never create an alias cycle.
-                val = None;
-            } else {
-                val = Some(Val::Alias(root));
-            }
-        }
-        if (local as usize) >= self.vals.len() {
+    fn record(&mut self, local: u32, fact: Fact) {
+        if local as usize >= self.known.len() {
             return;
         }
-        // Any other local that directly or transitively depended on `local`'s
-        // old value becomes stale.
-        let mut invalidated = vec![false; self.vals.len()];
-        invalidated[local as usize] = true;
-        loop {
-            let mut dirty = false;
-            for (i, v) in self.vals.iter_mut().enumerate() {
-                if i as u32 == local || invalidated[i] {
-                    continue;
-                }
-                let stale = match v {
-                    Some(Val::Alias(target)) => {
-                        invalidated.get(*target as usize).copied().unwrap_or(false)
+        match &fact {
+            Fact::Const(_) => {}
+            Fact::Alias(root) => self.mentioned_by[*root as usize].push(local),
+            Fact::Computed(e) => {
+                visit_expr(e, &mut |x| {
+                    if let Expr::LocalGet(i) = x {
+                        self.mentioned_by[*i as usize].push(local);
                     }
-                    Some(Val::Expr(_, root)) => {
-                        invalidated.get(*root as usize).copied().unwrap_or(false)
-                    }
-                    _ => false,
-                };
-                if stale {
-                    *v = None;
-                    invalidated[i] = true;
-                    dirty = true;
-                }
-            }
-            if !dirty {
-                break;
+                });
+                self.holders.entry(hash_of(e)).or_default().push(local);
             }
         }
-        self.vals[local as usize] = val;
+        self.known[local as usize] = Some(fact);
+        self.recorded.push(local);
     }
 
-    /// The constant this local holds, if any.
-    fn constant(&self, mut local: u32) -> Option<ConstVal> {
-        let limit = self.vals.len().min(64);
-        for _ in 0..limit {
-            match self.get(local) {
-                Some(Val::Const(c)) => return Some(*c),
-                Some(Val::Alias(target)) if *target != local => local = *target,
-                _ => return None,
+    fn holder_of(&self, e: &Expr) -> Option<u32> {
+        let holds =
+            |local: &&u32| matches!(self.get(**local), Some(Fact::Computed(held)) if **held == *e);
+        self.holders.get(&hash_of(e))?.iter().find(holds).copied()
+    }
+
+    fn value_in_memory(&self, ty: MemType, ptr: &Expr, offset: u32) -> Option<&Expr> {
+        let (base, start) = address(ptr, offset);
+        self.memory
+            .iter()
+            .find(|fact| fact.ty == ty && fact.offset == start && fact.base == *base)
+            .map(|fact| &fact.value)
+    }
+
+    fn remember_memory(&mut self, ty: MemType, ptr: &Expr, offset: u32, value: Expr) {
+        let (base, offset) = address(ptr, offset);
+        if !(is_pure(base) && is_memory_free(base)) {
+            return;
+        }
+        if self.memory.len() == MAX_REMEMBERED_MEMORY {
+            self.memory.remove(0);
+        }
+        self.memory.push(MemoryFact {
+            ty,
+            base: base.clone(),
+            offset,
+            value,
+        });
+    }
+
+    fn assign(&mut self, local: u32, val: &Expr, reuse: bool) {
+        let fact = match val {
+            Expr::Const { val, .. } => Some(Fact::Const(*val)),
+            Expr::LocalGet(from) if *from == local => return,
+            Expr::LocalGet(from) => Some(match self.get(*from) {
+                Some(fact @ (Fact::Const(_) | Fact::Alias(_))) => fact.clone(),
+                _ => Fact::Alias(*from),
+            }),
+            _ if is_free_view(val) || (reuse && is_pure(val) && is_memory_free(val)) => {
+                Some(Fact::Computed(Rc::new(val.clone())))
+            }
+            _ => None,
+        };
+        self.forget(local);
+        if let Some(fact) = fact.filter(|fact| !fact.mentions(local)) {
+            self.record(local, fact);
+        }
+    }
+
+    fn after(&mut self, o: &Op, reuse: bool) {
+        let mut calls = false;
+        for_each_expr(o, &mut |e| {
+            visit_expr(e, &mut |x| match x {
+                Expr::LocalTee { idx, .. } => self.forget(*idx),
+                Expr::Call { .. }
+                | Expr::CallIndirect { .. }
+                | Expr::CallC { .. }
+                | Expr::CallCIndirect { .. }
+                | Expr::MemoryGrow { .. } => calls = true,
+                _ => {}
+            })
+        });
+        match o {
+            Op::Store {
+                ty,
+                ptr,
+                val,
+                offset,
+                ..
+            } if !calls => {
+                let (base, start) = address(ptr, *offset);
+                let end = start + width(*ty);
+                self.memory
+                    .retain(|fact| fact.survives_store_to(base, start, end));
+                let reads_back = is_plain_value(val)
+                    && width(*ty) >= 4
+                    && type_of(val, self.types) == Some(loaded_type(*ty));
+                if reuse && reads_back {
+                    self.remember_memory(*ty, ptr, *offset, val.clone());
+                }
+            }
+            _ if calls || clobbers_memory(o) => self.memory.clear(),
+            _ => {}
+        }
+        match o {
+            Op::LocalSet { idx, val } => {
+                self.assign(*idx, val, reuse);
+                if let Expr::Load {
+                    ty, ptr, offset, ..
+                } = val
+                {
+                    if reuse && !calls && !mentions(ptr, *idx) {
+                        self.remember_memory(*ty, ptr, *offset, Expr::LocalGet(*idx));
+                    }
+                }
+            }
+            _ => {
+                for written in o.written_locals().into_iter().flatten() {
+                    self.forget(written);
+                }
             }
         }
-        None
     }
 }
 
-fn local_ty(types: &[Type], i: u32) -> Option<Type> {
-    types.get(i as usize).copied()
+fn address(ptr: &Expr, offset: u32) -> (&Expr, i64) {
+    let offset = i64::from(offset);
+    match ptr {
+        Expr::Binary {
+            op: BinaryOp::Add,
+            lhs,
+            rhs,
+            ty: Type::Ptr,
+        } => match &**rhs {
+            Expr::Const {
+                val: ConstVal::I64(by),
+                ..
+            } => (lhs, offset.wrapping_add(*by)),
+            _ => (ptr, offset),
+        },
+        _ => (ptr, offset),
+    }
 }
 
-pub(crate) fn is_pure(e: &Expr) -> bool {
+fn size(e: &Expr) -> usize {
+    let mut nodes = 0;
+    visit_expr(e, &mut |x| {
+        nodes += match x {
+            Expr::Binary {
+                op: BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem,
+                ..
+            } => WORTH_KEEPING_ACROSS_BLOCKS,
+            _ => 1,
+        }
+    });
+    nodes
+}
+
+fn is_same_width_convert(from: Type, to: Type) -> bool {
+    let bits = |ty| fold::int_bits(ty).filter(|bits| *bits >= 32);
+    bits(from).is_some() && bits(from) == bits(to)
+}
+
+fn is_plain_value(e: &Expr) -> bool {
     match e {
-        Expr::Const { .. }
-        | Expr::LocalGet(_)
-        | Expr::GlobalGet(_)
-        | Expr::MemorySize
-        | Expr::LabelAddr(_)
-        | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_)
-        | Expr::GpuBuiltin(_)
-        | Expr::GpuSharedAddr(_) => true,
-        Expr::Binary { lhs, rhs, .. } => is_pure(lhs) && is_pure(rhs),
-        Expr::Unary { val, .. } => is_pure(val),
-        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => is_pure(val),
-        Expr::Select {
-            cond,
-            then_val,
-            else_val,
-        } => is_pure(cond) && is_pure(then_val) && is_pure(else_val),
-        Expr::SimdUnary { val, .. } => is_pure(val),
-        Expr::SimdBinary { lhs, rhs, .. } => is_pure(lhs) && is_pure(rhs),
-        Expr::SimdTernary { a, b, c, .. } => is_pure(a) && is_pure(b) && is_pure(c),
-        Expr::SimdShift { vec, shift, .. } => is_pure(vec) && is_pure(shift),
-        Expr::SimdSplat { val, .. } => is_pure(val),
-        Expr::SimdExtractLane { vec, .. } => is_pure(vec),
-        Expr::SimdReplaceLane { vec, val, .. } => is_pure(vec) && is_pure(val),
-        Expr::SimdShuffle { lhs, rhs, .. } => is_pure(lhs) && is_pure(rhs),
+        Expr::Const { .. } | Expr::LocalGet(_) => true,
+        Expr::Convert { from, to, val } => {
+            is_same_width_convert(*from, *to) && matches!(**val, Expr::LocalGet(_))
+        }
         _ => false,
     }
 }
 
-/// Reads memory but changes nothing: safe to duplicate, and its value must be
-/// forgotten when something may have written memory.
-pub(crate) fn is_memory_free(e: &Expr) -> bool {
+fn is_free_view(e: &Expr) -> bool {
+    matches!(e, Expr::Convert { .. }) && is_plain_value(e)
+}
+
+fn is_address_of_field(e: &Expr) -> bool {
     match e {
-        Expr::Load { .. } | Expr::SimdLoadExt { .. } | Expr::SimdLoadLane { .. } => false,
-        Expr::Binary { lhs, rhs, .. } => is_memory_free(lhs) && is_memory_free(rhs),
-        Expr::Unary { val, .. } => is_memory_free(val),
-        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => is_memory_free(val),
-        Expr::Select {
-            cond,
-            then_val,
-            else_val,
-        } => is_memory_free(cond) && is_memory_free(then_val) && is_memory_free(else_val),
-        Expr::SimdUnary { val, .. } => is_memory_free(val),
-        Expr::SimdBinary { lhs, rhs, .. } => is_memory_free(lhs) && is_memory_free(rhs),
-        Expr::SimdTernary { a, b, c, .. } => {
-            is_memory_free(a) && is_memory_free(b) && is_memory_free(c)
+        Expr::Binary {
+            op: BinaryOp::Add,
+            lhs,
+            rhs,
+            ty: Type::Ptr,
+        } => {
+            matches!(**rhs, Expr::Const { .. })
+                && (is_plain_value(lhs) || matches!(**lhs, Expr::ExternGlobalAddr(_)))
         }
-        Expr::SimdShift { vec, shift, .. } => is_memory_free(vec) && is_memory_free(shift),
-        Expr::SimdSplat { val, .. } => is_memory_free(val),
-        Expr::SimdExtractLane { vec, .. } => is_memory_free(vec),
-        Expr::SimdReplaceLane { vec, val, .. } => is_memory_free(vec) && is_memory_free(val),
-        Expr::SimdShuffle { lhs, rhs, .. } => is_memory_free(lhs) && is_memory_free(rhs),
-        _ => is_pure(e),
+        _ => false,
     }
+}
+
+pub(crate) fn is_pure(e: &Expr) -> bool {
+    let mut pure = true;
+    visit_expr(e, &mut |x| {
+        pure &= !matches!(
+            x,
+            Expr::Load { .. }
+                | Expr::SimdLoadExt { .. }
+                | Expr::SimdLoadLane { .. }
+                | Expr::LocalTee { .. }
+                | Expr::MemoryGrow { .. }
+                | Expr::Call { .. }
+                | Expr::CallIndirect { .. }
+                | Expr::CallC { .. }
+                | Expr::CallCIndirect { .. }
+        )
+    });
+    pure
+}
+
+pub(crate) fn is_memory_free(e: &Expr) -> bool {
+    let mut free = true;
+    visit_expr(e, &mut |x| {
+        free &= !matches!(
+            x,
+            Expr::Load { .. }
+                | Expr::SimdLoadExt { .. }
+                | Expr::SimdLoadLane { .. }
+                | Expr::GlobalGet(_)
+                | Expr::MemorySize
+        )
+    });
+    free
 }
 
 /// Can this statement change memory, ending knowledge taken from it?
@@ -217,484 +446,277 @@ pub(crate) fn clobbers_memory(o: &Op) -> bool {
     )
 }
 
-/// Does control flow here make earlier local knowledge unusable?
-fn ends_run(o: &Op) -> bool {
-    matches!(
-        o,
-        Op::Label { .. }
-            | Op::Jmp { .. }
-            | Op::JmpIf { .. }
-            | Op::BrTable { .. }
-            | Op::GotoIndirect { .. }
-            | Op::Return { .. }
-            | Op::ReturnCall { .. }
-            | Op::ReturnCallC { .. }
-            | Op::ReturnCallCIndirect { .. }
-            | Op::Unreachable
-            | Op::Throw { .. }
-            | Op::Setjmp { .. }
-            | Op::Longjmp { .. }
-            | Op::Await { .. }
-            | Op::GpuBarrier { .. }
-            | Op::Block { .. }
-            | Op::Loop { .. }
-            | Op::If { .. }
-            | Op::Switch { .. }
-            | Op::TypeSwitch { .. }
-            | Op::TryTable { .. }
-    )
+struct Rewriter<'a> {
+    facts: &'a Facts<'a>,
+    reads_memory_first: bool,
 }
 
-/// Rewrite the locals inside one expression from what the environment knows.
-pub(crate) fn rewrite(e: &mut Expr, env: &Env, types: &[Type]) -> bool {
-    let mut changed = false;
-    match e {
-        Expr::LocalGet(i) => {
-            let i = *i;
-            match env.get(i) {
-                Some(Val::Const(c)) => {
-                    if let Some(ty) = local_ty(types, i) {
-                        let c = *c;
-                        *e = Expr::Const { ty, val: c };
-                        return true;
-                    }
+impl Rewriter<'_> {
+    fn expr(&self, e: &mut Expr) -> bool {
+        if let Expr::LocalGet(i) = e {
+            let replacement = match self.facts.get(*i) {
+                Some(Fact::Const(val)) => Expr::Const {
+                    ty: self.facts.types[*i as usize],
+                    val: *val,
+                },
+                Some(Fact::Alias(root)) => Expr::LocalGet(*root),
+                Some(Fact::Computed(held)) if is_free_view(held) => (**held).clone(),
+                _ => return false,
+            };
+            *e = replacement;
+            return true;
+        }
+        let mut changed = false;
+        if let Expr::Load { ptr, .. } = e {
+            changed |= self.address(ptr);
+        }
+        e.visit_operands_mut(&mut |operand| changed |= self.expr(operand));
+        if let Expr::Load {
+            ty, ptr, offset, ..
+        } = e
+        {
+            if self.reads_memory_first {
+                if let Some(value) = self.facts.value_in_memory(*ty, ptr, *offset) {
+                    *e = value.clone();
+                    return true;
                 }
-                Some(Val::Alias(target)) => {
-                    let target = *target;
-                    if target != i {
-                        *e = Expr::LocalGet(target);
-                        return true;
-                    }
-                }
-                Some(Val::Expr(_, root)) => {
-                    let root = *root;
-                    if root != i {
-                        *e = Expr::LocalGet(root);
-                        return true;
-                    }
-                }
-                None => {}
             }
         }
-        Expr::Binary { lhs, rhs, .. } => {
-            changed |= rewrite(lhs, env, types);
-            changed |= rewrite(rhs, env, types);
-        }
-        Expr::Unary { val, .. } => changed |= rewrite(val, env, types),
-        Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => {
-            changed |= rewrite(val, env, types)
-        }
-        Expr::Select {
-            cond,
-            then_val,
-            else_val,
-        } => {
-            changed |= rewrite(cond, env, types);
-            changed |= rewrite(then_val, env, types);
-            changed |= rewrite(else_val, env, types);
-        }
-        Expr::Load { ptr, .. } => changed |= rewrite(ptr, env, types),
-        Expr::LocalTee { val, .. } => changed |= rewrite(val, env, types),
-        Expr::MemoryGrow { delta } => changed |= rewrite(delta, env, types),
-        Expr::Call { args, .. } | Expr::CallC { args, .. } => {
-            for a in args.iter_mut() {
-                changed |= rewrite(a, env, types);
-            }
-        }
-        Expr::CallIndirect { callee, args, .. } => {
-            changed |= rewrite(callee, env, types);
-            for a in args.iter_mut() {
-                changed |= rewrite(a, env, types);
-            }
-        }
-        Expr::CallCIndirect { callee, args, .. } => {
-            changed |= rewrite(callee, env, types);
-            for a in args.iter_mut() {
-                changed |= rewrite(a, env, types);
-            }
-        }
-        Expr::SimdUnary { val, .. } => changed |= rewrite(val, env, types),
-        Expr::SimdBinary { lhs, rhs, .. } => {
-            changed |= rewrite(lhs, env, types);
-            changed |= rewrite(rhs, env, types);
-        }
-        Expr::SimdTernary { a, b, c, .. } => {
-            changed |= rewrite(a, env, types);
-            changed |= rewrite(b, env, types);
-            changed |= rewrite(c, env, types);
-        }
-        Expr::SimdShift { vec, shift, .. } => {
-            changed |= rewrite(vec, env, types);
-            changed |= rewrite(shift, env, types);
-        }
-        Expr::SimdSplat { val, .. } => changed |= rewrite(val, env, types),
-        Expr::SimdExtractLane { vec, .. } => changed |= rewrite(vec, env, types),
-        Expr::SimdReplaceLane { vec, val, .. } => {
-            changed |= rewrite(vec, env, types);
-            changed |= rewrite(val, env, types);
-        }
-        Expr::SimdShuffle { lhs, rhs, .. } => {
-            changed |= rewrite(lhs, env, types);
-            changed |= rewrite(rhs, env, types);
-        }
-        Expr::SimdLoadExt { ptr, .. } => changed |= rewrite(ptr, env, types),
-        Expr::SimdLoadLane { ptr, vec, .. } => {
-            changed |= rewrite(ptr, env, types);
-            changed |= rewrite(vec, env, types);
-        }
-        Expr::Const { .. }
-        | Expr::GlobalGet(_)
-        | Expr::MemorySize
-        | Expr::LabelAddr(_)
-        | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_)
-        | Expr::GpuBuiltin(_)
-        | Expr::GpuSharedAddr(_) => {}
+        changed
     }
-    changed
-}
 
-fn expr_reads_local(e: &Expr, target: u32) -> bool {
-    match e {
-        Expr::LocalGet(i) => *i == target,
-        Expr::LocalTee { idx, val } => *idx == target || expr_reads_local(val, target),
-        Expr::Binary { lhs, rhs, .. }
-        | Expr::SimdBinary { lhs, rhs, .. }
-        | Expr::SimdShuffle { lhs, rhs, .. } => {
-            expr_reads_local(lhs, target) || expr_reads_local(rhs, target)
+    fn address(&self, ptr: &mut Expr) -> bool {
+        if let Expr::LocalGet(i) = ptr {
+            if let Some(Fact::Computed(held)) = self.facts.get(*i) {
+                if is_address_of_field(held) {
+                    *ptr = (**held).clone();
+                    return true;
+                }
+            }
         }
-        Expr::Unary { val, .. }
-        | Expr::Convert { val, .. }
-        | Expr::Bitcast { val, .. }
-        | Expr::SimdUnary { val, .. }
-        | Expr::SimdSplat { val, .. } => expr_reads_local(val, target),
-        Expr::Select {
-            cond,
-            then_val,
-            else_val,
-        } => {
-            expr_reads_local(cond, target)
-                || expr_reads_local(then_val, target)
-                || expr_reads_local(else_val, target)
+        false
+    }
+
+    fn op(&self, o: &mut Op) -> bool {
+        let mut changed = false;
+        if let Op::Store { ptr, .. } = o {
+            changed |= self.address(ptr);
         }
-        Expr::Load { ptr, .. } | Expr::SimdLoadExt { ptr, .. } => expr_reads_local(ptr, target),
-        Expr::MemoryGrow { delta } => expr_reads_local(delta, target),
-        Expr::Call { args, .. } | Expr::CallC { args, .. } => {
-            args.iter().any(|a| expr_reads_local(a, target))
-        }
-        Expr::CallIndirect { callee, args, .. } | Expr::CallCIndirect { callee, args, .. } => {
-            expr_reads_local(callee, target) || args.iter().any(|a| expr_reads_local(a, target))
-        }
-        Expr::SimdTernary { a, b, c, .. } => {
-            expr_reads_local(a, target)
-                || expr_reads_local(b, target)
-                || expr_reads_local(c, target)
-        }
-        Expr::SimdShift { vec, shift, .. } => {
-            expr_reads_local(vec, target) || expr_reads_local(shift, target)
-        }
-        Expr::SimdExtractLane { vec, .. } => expr_reads_local(vec, target),
-        Expr::SimdReplaceLane { vec, val, .. } => {
-            expr_reads_local(vec, target) || expr_reads_local(val, target)
-        }
-        Expr::SimdLoadLane { ptr, vec, .. } => {
-            expr_reads_local(ptr, target) || expr_reads_local(vec, target)
-        }
-        Expr::Const { .. }
-        | Expr::GlobalGet(_)
-        | Expr::MemorySize
-        | Expr::LabelAddr(_)
-        | Expr::ExternGlobalAddr(_)
-        | Expr::FuncAddr(_)
-        | Expr::GpuBuiltin(_)
-        | Expr::GpuSharedAddr(_) => false,
+        for_each_expr_mut(o, &mut |e| changed |= self.expr(e));
+        changed
     }
 }
 
-/// Values already computed into a local, for reuse while they stay live.
-struct Memo {
-    entries: Vec<(Expr, u32, bool)>,
-}
-
-impl Memo {
-    fn new() -> Self {
-        Memo {
-            entries: Vec::new(),
-        }
-    }
-
-    fn find(&self, e: &Expr) -> Option<u32> {
-        self.entries
-            .iter()
-            .find(|(x, _, _)| x == e)
-            .map(|(_, root, _)| *root)
-    }
-
-    fn add(&mut self, e: &Expr, root: u32, memory_free: bool) {
-        self.entries.push((e.clone(), root, memory_free));
-    }
-
-    fn forget_local(&mut self, local: u32) {
-        self.entries
-            .retain(|(e, r, _)| *r != local && !expr_reads_local(e, local));
-    }
-
-    fn forget_memory(&mut self) {
-        self.entries.retain(|(_, _, memory_free)| *memory_free);
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-    }
-}
-
-/// Rewrite one statement list. Returns true when anything changed.
-fn run_body(ops: &mut Vec<Op>, types: &[Type], env: &mut Env, memo: &mut Memo, cse: bool) -> bool {
-    let mut changed = false;
-    for i in 0..ops.len() {
-        if ends_run(&ops[i]) {
-            env.clear();
-            memo.clear();
-        }
-        match &mut ops[i] {
-            Op::LocalSet { idx, val } => {
-                let idx = *idx;
-                changed |= rewrite(val, env, types);
-                changed |= fold::expr(val);
-                let memory_free = is_memory_free(val);
-                if let Expr::Const { val: c, .. } = val {
-                    let c = *c;
-                    memo.forget_local(idx);
-                    env.set(idx, Some(Val::Const(c)));
-                } else if let Expr::LocalGet(j) = val {
-                    let j = *j;
-                    if j == idx {
-                        // Self-copy (`x = x`) leaves `x`'s known value intact and never aliases itself.
-                    } else {
-                        memo.forget_local(idx);
-                        match env.constant(j) {
-                            Some(c) => {
-                                if let Some(ty) = local_ty(types, idx) {
-                                    *val = Expr::Const { ty, val: c };
-                                    changed = true;
-                                }
-                                env.set(idx, Some(Val::Const(c)));
-                            }
-                            None => env.set(idx, Some(Val::Alias(j))),
-                        }
-                    }
-                } else if cse && is_pure(val) {
-                    match memo.find(val) {
-                        Some(root) if root != idx => {
-                            *val = Expr::LocalGet(root);
-                            memo.forget_local(idx);
-                            env.set(idx, Some(Val::Alias(root)));
-                            changed = true;
-                        }
-                        _ => {
-                            let expr = val.clone();
-                            memo.forget_local(idx);
-                            if !expr_reads_local(&expr, idx) {
-                                memo.add(&expr, idx, memory_free);
-                                env.set(idx, Some(Val::Expr(expr, idx)));
-                            } else {
-                                env.set(idx, None);
-                            }
-                        }
-                    }
-                } else {
-                    memo.forget_local(idx);
-                    env.set(idx, None);
-                }
-            }
-            other => {
-                crate::computed_goto::for_each_expr_mut(other, &mut |e| {
-                    changed |= rewrite(e, env, types);
-                    changed |= fold::expr(e);
-                });
-                if clobbers_memory(other) {
-                    env.clear_memory_derived();
-                    memo.forget_memory();
-                }
-                for written in other.written_locals().into_iter().flatten() {
-                    memo.forget_local(written);
-                    env.set(written, None);
-                }
-                match other {
-                    Op::Block { body } | Op::Loop { body } => {
-                        let mut inner = Env::new(env.vals.len());
-                        let mut m = Memo::new();
-                        changed |= run_body(body, types, &mut inner, &mut m, cse);
-                    }
-                    Op::If {
-                        then_body,
-                        else_body,
-                        ..
-                    } => {
-                        let mut m = Memo::new();
-                        changed |=
-                            run_body(then_body, types, &mut Env::new(env.vals.len()), &mut m, cse);
-                        let mut m = Memo::new();
-                        changed |=
-                            run_body(else_body, types, &mut Env::new(env.vals.len()), &mut m, cse);
-                    }
-                    Op::Switch { cases, default, .. } => {
-                        for (_, body) in cases.iter_mut() {
-                            let mut m = Memo::new();
-                            changed |=
-                                run_body(body, types, &mut Env::new(env.vals.len()), &mut m, cse);
-                        }
-                        let mut m = Memo::new();
-                        changed |=
-                            run_body(default, types, &mut Env::new(env.vals.len()), &mut m, cse);
-                    }
-                    Op::TypeSwitch { cases, .. } => {
-                        for (_, body) in cases.iter_mut() {
-                            let mut m = Memo::new();
-                            changed |=
-                                run_body(body, types, &mut Env::new(env.vals.len()), &mut m, cse);
-                        }
-                    }
-                    Op::TryTable { body, catches } => {
-                        let mut m = Memo::new();
-                        changed |=
-                            run_body(body, types, &mut Env::new(env.vals.len()), &mut m, cse);
-                        for c in catches.iter_mut() {
-                            let mut m = Memo::new();
-                            changed |= run_body(
-                                &mut c.body,
-                                types,
-                                &mut Env::new(env.vals.len()),
-                                &mut m,
-                                cse,
-                            );
-                        }
-                    }
-                    Op::Await { fallback, .. } => {
-                        let mut m = Memo::new();
-                        changed |=
-                            run_body(fallback, types, &mut Env::new(env.vals.len()), &mut m, cse);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    changed
-}
-
-/// Count how often each local is read.
-fn read_counts(ops: &[Op], counts: &mut Vec<u32>) {
-    for o in ops {
-        crate::computed_goto::for_each_expr_mut(&mut o.clone(), &mut |e| {
-            count_reads(e, counts);
-        });
-        match o {
-            Op::Block { body } | Op::Loop { body } | Op::TryTable { body, .. } => {
-                read_counts(body, counts)
-            }
-            Op::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                read_counts(then_body, counts);
-                read_counts(else_body, counts);
-            }
-            Op::Switch { cases, default, .. } => {
-                for (_, body) in cases.iter() {
-                    read_counts(body, counts);
-                }
-                read_counts(default, counts);
-            }
-            Op::TypeSwitch { cases, .. } => {
-                for (_, body) in cases.iter() {
-                    read_counts(body, counts);
-                }
-            }
-            Op::Await { fallback, .. } => read_counts(fallback, counts),
+fn is_order_sensitive(o: &Op) -> (bool, bool) {
+    let (mut assigns, mut calls) = (false, false);
+    for_each_expr(o, &mut |e| {
+        visit_expr(e, &mut |x| match x {
+            Expr::LocalTee { .. } => assigns = true,
+            Expr::Call { .. }
+            | Expr::CallIndirect { .. }
+            | Expr::CallC { .. }
+            | Expr::CallCIndirect { .. }
+            | Expr::MemoryGrow { .. } => calls = true,
             _ => {}
+        })
+    });
+    (assigns, calls)
+}
+
+fn rewrite_op(o: &mut Op, facts: &mut Facts, reuse: bool) -> bool {
+    let (assigns_inside, calls_inside) = is_order_sensitive(o);
+    let mut changed = false;
+    if !assigns_inside {
+        let rewriter = Rewriter {
+            facts,
+            reads_memory_first: !calls_inside,
+        };
+        changed |= rewriter.op(o);
+    }
+    for_each_expr_mut(o, &mut |e| changed |= fold::expr(e));
+    if let Op::LocalSet { idx, val } = o {
+        let holder = match val {
+            Expr::Const { .. } | Expr::LocalGet(_) => None,
+            _ if is_free_view(val) || is_address_of_field(val) => None,
+            _ if reuse && !assigns_inside => facts.holder_of(val),
+            _ => None,
+        };
+        if let Some(holder) = holder {
+            changed = true;
+            *val = Expr::LocalGet(holder);
+            if holder == *idx {
+                return true;
+            }
         }
+    }
+    facts.after(o, reuse);
+    changed
+}
+
+fn run_nested(ops: &mut Vec<Op>, types: &[Type], reuse: bool) -> bool {
+    let mut facts = Facts::new(types);
+    let mut changed = false;
+    for o in ops.iter_mut() {
+        if matches!(o, Op::Label { .. }) {
+            facts.clear();
+        }
+        changed |= rewrite_op(o, &mut facts, reuse);
+        let bodies = child_bodies_mut(o);
+        let has_bodies = !bodies.is_empty();
+        for body in bodies {
+            changed |= run_nested(body, types, reuse);
+        }
+        if has_bodies
+            || cfg::ends_transfer(o)
+            || matches!(o, Op::Setjmp { .. } | Op::Longjmp { .. })
+        {
+            facts.clear();
+        }
+    }
+    changed
+}
+
+fn agreed(known: &mut Option<EntryFacts>, incoming: &EntryFacts, only_way_in: bool) -> bool {
+    let Some(known) = known else {
+        let mut first = incoming.clone();
+        if !only_way_in {
+            first.memory.clear();
+        }
+        *known = Some(first);
+        return true;
+    };
+    if only_way_in {
+        let changed = known.locals != incoming.locals || known.memory != incoming.memory;
+        *known = incoming.clone();
+        return changed;
+    }
+    let before = known.locals.len();
+    known.locals.retain(|(local, fact)| {
+        incoming
+            .locals
+            .binary_search_by_key(local, |(local, _)| *local)
+            .is_ok_and(|at| incoming.locals[at].1 == *fact)
+    });
+    known.locals.len() != before
+}
+
+fn run_flat(f: &mut Function, types: &[Type], reuse: bool) -> bool {
+    let blocks = cfg::split_basic(&f.body);
+    let successors = cfg::successors(&f.body, &blocks);
+    let live_in = liveness::live_in(&f.body, &blocks, &successors, types.len());
+    let mut ways_in = vec![0usize; blocks.len()];
+    ways_in[0] = 1;
+    for s in successors.iter().flatten() {
+        ways_in[*s] += 1;
+    }
+    let mut entry: Vec<Option<EntryFacts>> = vec![None; blocks.len()];
+    entry[0] = Some(EntryFacts {
+        locals: Vec::new(),
+        memory: Vec::new(),
+    });
+    let mut facts = Facts::new(types);
+    let mut stale = vec![false; blocks.len()];
+    stale[0] = true;
+    while stale.contains(&true) {
+        for b in 0..blocks.len() {
+            let Some(known) = entry[b].as_ref().filter(|_| stale[b]) else {
+                continue;
+            };
+            stale[b] = false;
+            facts.enter(known);
+            for o in &f.body[blocks[b].start..blocks[b].end] {
+                facts.after(o, reuse);
+                if matches!(o, Op::Setjmp { .. } | Op::Longjmp { .. }) {
+                    facts.clear();
+                }
+            }
+            for s in successors[b].iter().copied() {
+                let leaving = facts.leaving(&live_in[s]);
+                stale[s] |= agreed(&mut entry[s], &leaving, ways_in[s] == 1);
+            }
+        }
+    }
+    let mut changed = false;
+    for (block, known) in blocks.iter().zip(entry.iter()) {
+        let Some(known) = known else { continue };
+        facts.enter(known);
+        for o in &mut f.body[block.start..block.end] {
+            changed |= rewrite_op(o, &mut facts, reuse);
+            if matches!(o, Op::Setjmp { .. } | Op::Longjmp { .. }) {
+                facts.clear();
+            }
+        }
+    }
+    changed
+}
+
+pub(crate) fn name_loads(f: &mut Function) -> bool {
+    if !cfg::is_flat(&f.body) {
+        return false;
+    }
+    let mut next = (f.params.len() + f.locals.len()) as u32;
+    let statements = f.body.len();
+    let mut out: Vec<Op> = Vec::with_capacity(statements);
+    for mut o in core::mem::take(&mut f.body) {
+        if is_order_sensitive(&o) == (false, false) {
+            let is_whole_value = matches!(
+                o,
+                Op::LocalSet {
+                    val: Expr::Load { .. },
+                    ..
+                }
+            );
+            let locals = &mut f.locals;
+            for_each_expr_mut(&mut o, &mut |e| {
+                if is_whole_value {
+                    e.visit_operands_mut(&mut |ptr| {
+                        name_loads_in(ptr, &mut next, locals, &mut out)
+                    });
+                } else {
+                    name_loads_in(e, &mut next, locals, &mut out);
+                }
+            });
+        }
+        out.push(o);
+    }
+    f.body = out;
+    f.body.len() != statements
+}
+
+fn name_loads_in(e: &mut Expr, next: &mut u32, locals: &mut Vec<Type>, out: &mut Vec<Op>) {
+    e.visit_operands_mut(&mut |operand| name_loads_in(operand, next, locals, out));
+    if let Expr::Load { ty, .. } = e {
+        let idx = *next;
+        *next += 1;
+        locals.push(loaded_type(*ty));
+        let val = core::mem::replace(e, Expr::LocalGet(idx));
+        out.push(Op::LocalSet { idx, val });
     }
 }
 
-fn count_reads(e: &Expr, counts: &mut Vec<u32>) {
-    match e {
-        Expr::LocalGet(i) => {
-            if let Some(c) = counts.get_mut(*i as usize) {
-                *c += 1;
-            }
+fn gather_reads(ops: &[Op], counts: &mut [u32]) {
+    for o in ops {
+        for_each_expr(o, &mut |e| {
+            visit_expr(e, &mut |x| {
+                if let Expr::LocalGet(i) = x {
+                    if let Some(count) = counts.get_mut(*i as usize) {
+                        *count += 1;
+                    }
+                }
+            })
+        });
+        for body in child_bodies(o) {
+            gather_reads(body, counts);
         }
-        Expr::LocalTee { val, .. } => count_reads(val, counts),
-        Expr::Binary { lhs, rhs, .. } => {
-            count_reads(lhs, counts);
-            count_reads(rhs, counts);
-        }
-        Expr::Unary { val, .. } | Expr::Convert { val, .. } | Expr::Bitcast { val, .. } => {
-            count_reads(val, counts)
-        }
-        Expr::Select {
-            cond,
-            then_val,
-            else_val,
-        } => {
-            count_reads(cond, counts);
-            count_reads(then_val, counts);
-            count_reads(else_val, counts);
-        }
-        Expr::Load { ptr, .. } => count_reads(ptr, counts),
-        Expr::MemoryGrow { delta } => count_reads(delta, counts),
-        Expr::Call { args, .. } | Expr::CallC { args, .. } => {
-            for a in args.iter() {
-                count_reads(a, counts);
-            }
-        }
-        Expr::CallIndirect { callee, args, .. } | Expr::CallCIndirect { callee, args, .. } => {
-            count_reads(callee, counts);
-            for a in args.iter() {
-                count_reads(a, counts);
-            }
-        }
-        Expr::SimdUnary { val, .. } => count_reads(val, counts),
-        Expr::SimdBinary { lhs, rhs, .. } | Expr::SimdShuffle { lhs, rhs, .. } => {
-            count_reads(lhs, counts);
-            count_reads(rhs, counts);
-        }
-        Expr::SimdTernary { a, b, c, .. } => {
-            count_reads(a, counts);
-            count_reads(b, counts);
-            count_reads(c, counts);
-        }
-        Expr::SimdShift { vec, shift, .. } => {
-            count_reads(vec, counts);
-            count_reads(shift, counts);
-        }
-        Expr::SimdSplat { val, .. } => count_reads(val, counts),
-        Expr::SimdExtractLane { vec, .. } => count_reads(vec, counts),
-        Expr::SimdReplaceLane { vec, val, .. } => {
-            count_reads(vec, counts);
-            count_reads(val, counts);
-        }
-        Expr::SimdLoadExt { ptr, .. } => count_reads(ptr, counts),
-        Expr::SimdLoadLane { ptr, vec, .. } => {
-            count_reads(ptr, counts);
-            count_reads(vec, counts);
-        }
-        _ => {}
     }
-}
-
-fn gather_reads(ops: &[Op], locals: usize) -> Vec<u32> {
-    let mut counts = vec![0u32; locals];
-    read_counts(ops, &mut counts);
-    counts
 }
 
 /// Remove stores to locals nothing reads, and drops of pure values.
 pub(crate) fn prune(ops: &mut Vec<Op>, locals: usize) -> bool {
     let mut changed = false;
     loop {
-        let counts = gather_reads(ops, locals);
+        let mut counts = vec![0u32; locals];
+        gather_reads(ops, &mut counts);
         let mut removed = false;
         let mut out: Vec<Op> = Vec::with_capacity(ops.len());
         for o in core::mem::take(ops) {
@@ -739,18 +761,18 @@ pub(crate) fn prune(ops: &mut Vec<Op>, locals: usize) -> bool {
     changed
 }
 
-/// Run the local passes over one function until nothing changes.
-pub(crate) fn simplify(f: &mut Function, cse: bool) -> bool {
-    let mut types = Vec::with_capacity(f.params.len() + f.locals.len());
-    types.extend(f.params.iter().copied());
-    types.extend(f.locals.iter().copied());
-    let locals = types.len();
+pub(crate) fn simplify(f: &mut Function, reuse: bool) -> bool {
+    let types: Vec<Type> = f.params.iter().chain(f.locals.iter()).copied().collect();
+    let resumes_anywhere = |o: &Op| matches!(o, Op::GotoIndirect { .. });
+    let follows_graph =
+        !f.body.is_empty() && cfg::is_flat(&f.body) && !f.body.iter().any(resumes_anywhere);
     let mut changed = false;
     for _ in 0..4 {
-        let mut env = Env::new(locals);
-        let mut memo = Memo::new();
-        let mut round = run_body(&mut f.body, &types, &mut env, &mut memo, cse);
-        round |= prune(&mut f.body, locals);
+        let round = if follows_graph {
+            run_flat(f, &types, reuse) | liveness::remove_dead_stores(f)
+        } else {
+            run_nested(&mut f.body, &types, reuse) | prune(&mut f.body, types.len())
+        };
         changed |= round;
         if !round {
             break;
