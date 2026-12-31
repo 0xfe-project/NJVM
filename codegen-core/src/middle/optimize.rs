@@ -163,7 +163,12 @@ fn local_cse(program: &mut SsaProgram) -> bool {
     let value_count = program.value_types.len();
     let mut aliases: collections::Vec<Option<SsaValue>> = collections::vec![None; value_count];
     for block in &mut program.blocks {
-        find_repeats(block, &program.primitive_pool, &mut aliases);
+        find_repeats(
+            block,
+            &program.primitive_pool,
+            &program.const_pool,
+            &mut aliases,
+        );
     }
     if !aliases.iter().any(Option::is_some) {
         return false;
@@ -186,12 +191,25 @@ fn local_cse(program: &mut SsaProgram) -> bool {
     true
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Meaning {
+    Constant(u64),
+    Operand(SsaOperand),
+}
+
 fn find_repeats(
     block: &mut SsaBlock,
     primitive_pool: &[PrimitiveOpKind],
+    const_pool: &[u64],
     aliases: &mut [Option<SsaValue>],
 ) {
-    let mut seen: BTreeMap<(SsaOp, SsaOperand, SsaOperand), SsaValue> = BTreeMap::new();
+    let meaning = |operand: SsaOperand| match operand.decode() {
+        crate::middle::ssa_ir::ir::DecodedOperand::Const(idx) => {
+            Meaning::Constant(const_pool[idx as usize])
+        }
+        _ => Meaning::Operand(operand),
+    };
+    let mut seen: BTreeMap<(SsaOp, [Meaning; 2]), SsaValue> = BTreeMap::new();
     block.ops.retain_mut(|inst| {
         rewrite_operand(&mut inst.args[0], aliases);
         rewrite_operand(&mut inst.args[1], aliases);
@@ -206,7 +224,7 @@ fn find_repeats(
         {
             return true;
         }
-        match seen.entry((inst.op, inst.args[0], inst.args[1])) {
+        match seen.entry((inst.op, inst.args.map(meaning))) {
             Entry::Vacant(first) => {
                 first.insert(inst.result);
                 true
@@ -342,6 +360,11 @@ fn is_cse_safe(kind: &PrimitiveOpKind) -> bool {
             | P::I32Or
             | P::I32Xor
             | P::I32Shl
+            | P::I32ShrS
+            | P::I32ShrU
+            | P::I32Extend8S
+            | P::I32Extend16S
+            | P::I32WrapI64
             | P::I64Add
             | P::I64Sub
             | P::I64Mul
@@ -349,6 +372,11 @@ fn is_cse_safe(kind: &PrimitiveOpKind) -> bool {
             | P::I64Or
             | P::I64Xor
             | P::I64Shl
+            | P::I64ShrS
+            | P::I64ShrU
+            | P::I64Extend8S
+            | P::I64Extend16S
+            | P::I64Extend32S
             | P::I64ExtendI32S
             | P::I64ExtendI32U
             | P::NativeExternGlobalAddr { .. }
