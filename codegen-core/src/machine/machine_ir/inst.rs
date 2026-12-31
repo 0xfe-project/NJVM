@@ -773,8 +773,11 @@ pub enum MachineInstKind {
         args: collections::Vec<(NativeCallCArg, MachineStorageType)>,
         sret_dst: Option<MachineValue>,
         result: Option<(MachineReg, MachineStorageType)>,
+        is_tail: bool,
     },
 }
+
+pub const NATIVE_CALL_WITHOUT_C_SIGNATURE: u32 = u32::MAX;
 
 /// Target of a `MachineInstKind::NativeCallC` instruction.
 #[derive(Clone, Debug, PartialEq, Eq)]

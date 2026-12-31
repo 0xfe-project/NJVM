@@ -6,6 +6,7 @@ mod fp_literals;
 mod fusion;
 mod inst;
 mod native;
+mod native_moves;
 mod operands;
 mod preserved;
 pub(crate) mod reg;

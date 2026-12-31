@@ -583,6 +583,20 @@ pub(crate) fn clz_64(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
     (0b1_10_11010_110 << 21) | (0b00000 << 16) | (0b00010_0 << 10) | (rn.index() << 5) | rd.index()
 }
 
+pub(crate) fn uxtb_32(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
+    0x5300_1c00 | (rn.index() << 5) | rd.index()
+}
+
+pub(crate) fn uxth_32(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
+    0x5300_3c00 | (rn.index() << 5) | rd.index()
+}
+
+/// `add`/`sub` with a register that may be `sp` as `rd` or `rn`.
+pub(crate) fn add_sub_reg_64_uxtx(sub: bool, rd: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
+    let base = if sub { 0xcb20_6000 } else { 0x8b20_6000 };
+    base | (rm.index() << 16) | (rn.index() << 5) | rd.index()
+}
+
 pub(crate) fn sxtb_32(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
     sbfm(0, 0, rd, rn, 0, 7)
 }

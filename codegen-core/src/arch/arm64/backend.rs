@@ -115,6 +115,7 @@ struct Arm64BodyAnalysis {
 #[derive(Debug)]
 pub struct Arm64Backend<'a> {
     pub core: CompilerCore<'a>,
+    pub(super) native_frame: super::native::NativeFrame,
     pub(super) fixups: collections::Vec<BranchFixup>,
     pub(super) gp_scratch: ScratchPool<Arm64Reg, 2>,
     pub(super) fp_scratch: ScratchPool<Arm64FpReg, 2>,
@@ -716,6 +717,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         let analysis = Self::analyze_body(&core);
         Self {
             core,
+            native_frame: super::native::NativeFrame::default(),
             fixups: collections::Vec::new(),
             gp_scratch: abi::new_gp_scratch_pool(),
             fp_scratch: abi::new_fp_scratch_pool(),
@@ -937,7 +939,9 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         // pattern does not depend on the size of the code laid out before
         // it. The previous block's `end_block` already drained the pending
         // op, so the padding cannot split a fusion pair.
-        self.pad_to_runtime_alignment(32);
+        if self.core.native_ctx.is_none() {
+            self.pad_to_runtime_alignment(32);
+        }
     }
 
     fn align_internal_entry(&mut self) {
@@ -1256,20 +1260,15 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     ) -> Result<(), WasmError> {
         let temp = self.fp_scratch.reg(scratch_id);
         let dst_fp = self.map_fp_reg(dst.reg)?;
+        self.core.text.emit_u32(enc::orr_16b(temp, dst_fp, dst_fp));
         if dst.ty == MachineStorageType::V128 {
-            // `fmov d` would keep only the low 64 bits; copy the whole vector.
             let src_fp = self.map_fp_reg(src)?;
-            self.core.text.emit_u32(enc::orr_16b(temp, dst_fp, dst_fp));
             self.core
                 .text
                 .emit_u32(enc::orr_16b(dst_fp, src_fp, src_fp));
             return Ok(());
         }
         let width = dst.ty.float_width().expect("FP param width");
-        self.core.text.emit_u32(match width {
-            MachineFloatWidth::F32 => enc::fmov_s(temp, dst_fp),
-            MachineFloatWidth::F64 => enc::fmov_d(temp, dst_fp),
-        });
         let src_fp = self.map_fp_reg(src)?;
         self.core.text.emit_u32(match width {
             MachineFloatWidth::F32 => enc::fmov_s(dst_fp, src_fp),

@@ -22,8 +22,8 @@ use crate::collections::{vec, Vec};
 use crate::middle::frame::{FrameSlot, FrameSpan};
 use crate::middle::ssa_ir::core::{AddressSpace, Type as SsaType};
 use crate::middle::ssa_ir::ir::{
-    Program, SsaCallArgs, SsaCallCAbi, SsaCallLiveArg, SsaCallOp, SsaCallOperandLoc, SsaEdge,
-    SsaInst, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
+    Program, SsaCCallee, SsaCallArgs, SsaCallCAbi, SsaCallLiveArg, SsaCallOp, SsaCallOperandLoc,
+    SsaEdge, SsaInst, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
 };
 use crate::middle::ssa_ir::target::SsaTarget;
 use crate::middle::ssa_ir::{validate_program, SsaBuilder};
@@ -289,6 +289,11 @@ pub fn lower_module_to_ssa(
         }
     }
 
+    let mut call_c_sigs = module.call_c_sigs.clone();
+    if has_local_tail_call(module) {
+        call_c_sigs.extend(functions.iter().map(|func| func.signature.clone()));
+    }
+
     Ok(NativeSsaModule {
         target,
         functions,
@@ -297,7 +302,7 @@ pub fn lower_module_to_ssa(
         extern_globals,
         extern_globals_tls,
         abi_structs: module.abi_structs.clone(),
-        call_c_sigs: module.call_c_sigs.clone(),
+        call_c_sigs,
     })
 }
 
@@ -336,22 +341,13 @@ pub fn lower_function_to_ssa(
         }
     }
 
-    let c_abi_sig = module
+    let has_c_abi_sig = module
         .func_c_abi_sigs
         .iter()
-        .find(|&&(fi, _)| fi == func_index)
-        .map(|&(_, si)| si);
-    let sig = if let Some(sig_idx) = c_abi_sig {
-        module
-            .call_c_sigs
-            .get(sig_idx as usize)
-            .ok_or(bad("unknown func_c_abi_sig index"))?
-            .clone()
-    } else {
-        super::function_signature(func)
-    };
+        .any(|&(declared, _)| declared == func_index);
+    let sig = local_signature(module, func_index)?;
     let abi_plan = classify(target.abi, &module.abi_structs, &sig)?;
-    if c_abi_sig.is_some() {
+    if has_c_abi_sig {
         let has_agg_ret = matches!(sig.ret, njvm_ir::AbiType::Struct(_));
         let expected_ir_params = usize::from(has_agg_ret) + sig.params.len();
         if func.params.len() != expected_ir_params {
@@ -365,7 +361,16 @@ pub fn lower_function_to_ssa(
     }
     let frame_bytes = frame_storage.map_or(0, |(_, size)| size);
 
-    let program = FunctionLowerer::new(target, module, func, body, frame_storage, level).lower()?;
+    let program = FunctionLowerer::new(
+        target,
+        module,
+        Some(func_index),
+        func,
+        body,
+        frame_storage,
+        level,
+    )
+    .lower()?;
     validate_program(&program).map_err(|_| bad("lowered native SSA failed validation"))?;
 
     Ok(NativeSsaFunction {
@@ -395,7 +400,7 @@ pub fn lower_block_to_ssa(
         results: Vec::new(),
         body: ops.to_vec(),
     };
-    let program = FunctionLowerer::new(target, module, &func, ops, None, level).lower()?;
+    let program = FunctionLowerer::new(target, module, None, &func, ops, None, level).lower()?;
     validate_program(&program).map_err(|_| bad("lowered native block SSA failed validation"))?;
     Ok(program)
 }
@@ -413,6 +418,7 @@ struct BasicBlockRange {
 struct FunctionLowerer<'a> {
     target: TargetSpec,
     module: &'a Module,
+    func_index: Option<u32>,
     func: &'a Function,
     body: &'a [Op],
     frame_storage: Option<(u32, u32)>,
@@ -439,6 +445,7 @@ impl<'a> FunctionLowerer<'a> {
     fn new(
         target: TargetSpec,
         module: &'a Module,
+        func_index: Option<u32>,
         func: &'a Function,
         body: &'a [Op],
         frame_storage: Option<(u32, u32)>,
@@ -456,6 +463,7 @@ impl<'a> FunctionLowerer<'a> {
         Self {
             target,
             module,
+            func_index,
             func,
             body,
             frame_storage,
@@ -1310,6 +1318,7 @@ impl<'a> FunctionLowerer<'a> {
                     args,
                     sret_dst.as_ref(),
                     ret_local.is_some(),
+                    false,
                 )?;
                 if let Some(idx) = *ret_local {
                     let v = res.ok_or(bad("CallC ret_local missing scalar result"))?;
@@ -1336,6 +1345,7 @@ impl<'a> FunctionLowerer<'a> {
                     args,
                     sret_dst.as_ref(),
                     ret_local.is_some(),
+                    false,
                 )?;
                 if let Some(idx) = *ret_local {
                     let v = res.ok_or(bad("CallCIndirect ret_local missing scalar result"))?;
@@ -1347,8 +1357,29 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Ok(false)
             }
-            Op::ReturnCall { .. } | Op::ReturnCallC { .. } | Op::ReturnCallCIndirect { .. } => {
-                Err(bad("tail calls are not lowered to this target"))
+            Op::ReturnCall { func_idx, args } => {
+                self.lower_tail_call(CallCKind::Local(*func_idx), args)?;
+                Ok(true)
+            }
+            Op::ReturnCallC { func_idx, args } => {
+                let kind = CallCKind::Direct {
+                    func_idx: *func_idx,
+                    sig_override: None,
+                };
+                self.lower_tail_call(kind, args)?;
+                Ok(true)
+            }
+            Op::ReturnCallCIndirect {
+                sig_idx,
+                callee,
+                args,
+            } => {
+                let kind = CallCKind::Indirect {
+                    sig_idx: *sig_idx,
+                    callee,
+                };
+                self.lower_tail_call(kind, args)?;
+                Ok(true)
             }
             Op::OverflowArith { .. } => Err(bad("overflow arithmetic is not lowered")),
             Op::Jmp { target } => {
@@ -1422,6 +1453,7 @@ impl<'a> FunctionLowerer<'a> {
             Op::Return { vals } => {
                 let term = if let Some(expr) = vals.first() {
                     let (v, ty) = self.lower_expr(expr)?;
+                    let v = self.normalize_narrow(v, self.func.results[0])?;
                     let span = FrameSpan::new(FrameSlot(0), 1);
                     SsaTerminator::ReturnScalar {
                         result: SsaScalarResultLoc::Live {
@@ -1826,6 +1858,7 @@ impl<'a> FunctionLowerer<'a> {
                         args,
                         None,
                         true,
+                        false,
                     )?
                     .ok_or(bad("CallC expression produced no value"))?;
                 Ok((val, ty))
@@ -1851,6 +1884,7 @@ impl<'a> FunctionLowerer<'a> {
                         args,
                         None,
                         true,
+                        false,
                     )?
                     .ok_or(bad("CallCIndirect expression produced no value"))?;
                 Ok((val, ty))
@@ -2587,14 +2621,45 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn lower_tail_call(&mut self, kind: CallCKind<'_>, args: &[Expr]) -> Result<()> {
+        self.lower_call_c(kind, args, None, false, true)?;
+        self.builder
+            .set_terminator(SsaTerminator::TrapUnreachable)
+            .map_err(|_| bad("failed to end a block at a tail call"))
+    }
+
+    fn check_tail_call(&self, callee: &super::Plan) -> Result<()> {
+        if callee.args.iter().any(|argument| argument.copy.is_some()) {
+            return Err(bad(
+                "tail call passes an aggregate through a copy in the caller's frame",
+            ));
+        }
+        let func_index = self.func_index.ok_or(bad("tail call outside a function"))?;
+        let caller_sig = local_signature(self.module, func_index)?;
+        let caller = classify(self.target.abi, &self.module.abi_structs, &caller_sig)?;
+        if callee.frame > caller.frame {
+            return Err(bad(
+                "tail call needs more stack for arguments than its caller received",
+            ));
+        }
+        Ok(())
+    }
+
     fn lower_call_c(
         &mut self,
         kind: CallCKind<'_>,
         args: &[Expr],
         sret_dst: Option<&Expr>,
         wants_scalar_result: bool,
+        is_tail: bool,
     ) -> Result<Option<SsaValue>> {
-        let (sig_idx, extern_func_idx, callee_expr) = match kind {
+        let local_sig;
+        let (sig_idx, direct_callee, callee_expr) = match kind {
+            CallCKind::Local(func_idx) => (
+                self.module.call_c_sigs.len() as u32 + func_idx,
+                Some(SsaCCallee::Local(func_idx)),
+                None,
+            ),
             CallCKind::Direct {
                 func_idx,
                 sig_override,
@@ -2604,19 +2669,31 @@ impl<'a> FunctionLowerer<'a> {
                     .extern_funcs
                     .get(func_idx as usize)
                     .ok_or(bad("unknown external function"))?;
-                (sig_override.unwrap_or(f.sig), Some(func_idx), None)
+                (
+                    sig_override.unwrap_or(f.sig),
+                    Some(SsaCCallee::Extern(func_idx)),
+                    None,
+                )
             }
+            CallCKind::Indirect {
+                sig_idx,
+                callee: Expr::FuncAddr(func_idx),
+            } => (sig_idx, Some(SsaCCallee::Local(*func_idx)), None),
             CallCKind::Indirect { sig_idx, callee } => (sig_idx, None, Some(callee)),
         };
 
-        let sig = self
-            .module
-            .call_c_sigs
-            .get(sig_idx as usize)
-            .ok_or(bad("unknown C signature"))?;
+        let sig = if let CallCKind::Local(func_idx) = kind {
+            local_sig = local_signature(self.module, func_idx)?;
+            &local_sig
+        } else {
+            self.module
+                .call_c_sigs
+                .get(sig_idx as usize)
+                .ok_or(bad("unknown C signature"))?
+        };
         let aggregate_ret = matches!(sig.ret, AbiType::Struct(_));
         if args.len() != sig.params.len()
-            || aggregate_ret != sret_dst.is_some()
+            || (aggregate_ret && !is_tail) != sret_dst.is_some()
             || (aggregate_ret || sig.ret == AbiType::Void) && wants_scalar_result
         {
             return Err(bad("invalid CallC arguments or result"));
@@ -2625,6 +2702,9 @@ impl<'a> FunctionLowerer<'a> {
         let plan = classify(self.target.abi, &self.module.abi_structs, sig)?;
         if plan.frame > 1024 * 1024 {
             return Err(bad("native call frame exceeds 1 MiB"));
+        }
+        if is_tail {
+            self.check_tail_call(&plan)?;
         }
 
         // Strict C evaluation order matching native::Emitter::call:
@@ -2702,11 +2782,12 @@ impl<'a> FunctionLowerer<'a> {
             fixed_args: sig.fixed_args,
             plan,
             sret_dst: sret_val,
+            is_tail,
         };
 
-        let call_op = match (extern_func_idx, callee_loc) {
-            (Some(extern_func_idx), None) => SsaCallOp::CallC {
-                extern_func_idx,
+        let call_op = match (direct_callee, callee_loc) {
+            (Some(callee), None) => SsaCallOp::CallC {
+                callee,
                 abi,
                 args: call_args,
                 results,
@@ -2743,7 +2824,36 @@ impl<'a> FunctionLowerer<'a> {
     }
 }
 
+fn local_signature(module: &Module, func_idx: u32) -> Result<CallCSig> {
+    let func = module
+        .functions
+        .get(func_idx as usize)
+        .ok_or(bad("unknown function"))?;
+    let declared = module
+        .func_c_abi_sigs
+        .iter()
+        .find(|&&(declared, _)| declared == func_idx);
+    match declared {
+        Some(&(_, sig)) => module
+            .call_c_sigs
+            .get(sig as usize)
+            .cloned()
+            .ok_or(bad("unknown func_c_abi_sig index")),
+        None => Ok(super::function_signature(func)),
+    }
+}
+
+fn has_local_tail_call(module: &Module) -> bool {
+    module.functions.iter().any(|func| {
+        func.body
+            .iter()
+            .any(|op| matches!(op, Op::ReturnCall { .. }))
+    })
+}
+
+#[derive(Clone, Copy)]
 enum CallCKind<'a> {
+    Local(u32),
     Direct {
         func_idx: u32,
         sig_override: Option<u32>,

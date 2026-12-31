@@ -628,6 +628,7 @@ fn stage7_forced_spill_reload_with_tight_reg_budget_executes_on_x64_and_arm64() 
                         },
                         is_native: true,
                         input_config: None,
+                        native_abi: Default::default(),
                     },
                 );
                 assert!(outcome.record.used_regalloc2);

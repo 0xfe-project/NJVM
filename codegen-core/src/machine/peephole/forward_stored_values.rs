@@ -419,6 +419,7 @@ mod tests {
                         )],
                         sret_dst: None,
                         result: None,
+                        is_tail: false,
                     },
                 },
                 MachineInst {

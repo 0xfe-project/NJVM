@@ -8,6 +8,7 @@
 use crate::{
     backend::BackendConfig,
     error::WasmError,
+    machine::NativeAbiRegs,
     machine::machine_ir::{
         gp_dynamic_index, MachineReg, MACHINE_CTX_REG, MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
         MACHINE_MEM0_BASE_REG, MACHINE_MEM0_SIZE_REG,
@@ -385,6 +386,26 @@ pub(super) fn map_reg(reg: MachineReg) -> Result<Arm64Reg, WasmError> {
     gp_dynamic_index(reg, config)
         .and_then(|index| REG_PLAN.gp_dynamic.get(index).copied())
         .ok_or_else(|| WasmError::invalid("arm64 has no GP mapping for machine reg"))
+}
+
+pub(crate) fn native_abi_regs() -> NativeAbiRegs {
+    let config = compile_backend_config();
+    let gp = |index: u8| {
+        let position = REG_PLAN.gp_dynamic.iter().position(|reg| *reg == gp(index))?;
+        Some(MachineReg(MACHINE_FIXED_REG_COUNT + position as u16))
+    };
+    let fp = |index: u8| {
+        let position = REG_PLAN.fp_dynamic.iter().position(|reg| *reg == fp(index))?;
+        Some(MachineReg(config.first_fp_reg() + position as u16))
+    };
+    NativeAbiRegs {
+        gp_args: core::array::from_fn(|index| gp(index as u8)),
+        fp_args: core::array::from_fn(|index| fp(index as u8)),
+        gp_result: gp(0),
+        fp_result: fp(0),
+        struct_result_pointer: gp(8),
+        ..NativeAbiRegs::default()
+    }
 }
 
 #[inline]

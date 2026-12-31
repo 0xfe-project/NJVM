@@ -163,6 +163,9 @@ pub fn lower_native_ssa_module(
             },
         };
         let round16 = |n: u32| (n + 15) & !15;
+        if func.signature.ret == njvm_ir::AbiType::V128 {
+            total_frame_bytes = total_frame_bytes.max(16);
+        }
         let mut c_abi_ret_buf_offset = None;
         let mut c_abi_sret_save_offset = None;
         if let njvm_ir::AbiType::Struct(sid) = func.signature.ret {
@@ -302,6 +305,7 @@ pub fn lower_native_ssa_module(
                 },
                 is_native: true,
                 input_config: use_virtual_regalloc.then_some(virtual_backend),
+                native_abi: native_ssa.target.native_abi_regs().with_entry_params(meta),
             },
         );
         if use_virtual_regalloc && !outcome.record.whole_function {
@@ -945,7 +949,7 @@ fn legalize_native_ssa_for_reg_budget(
                             result_types: result_types.clone(),
                         },
                         SsaCallOp::CallC {
-                            extern_func_idx,
+                            callee,
                             abi,
                             args,
                             results,
@@ -966,7 +970,7 @@ fn legalize_native_ssa_for_reg_budget(
                             let mut new_abi = abi.clone();
                             new_abi.sret_dst = sret_dst;
                             SsaCallOp::CallC {
-                                extern_func_idx: *extern_func_idx,
+                                callee: *callee,
                                 abi: new_abi,
                                 args: new_args,
                                 results: *results,

@@ -255,6 +255,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             } => self.lower_branch(cond, then_edge, else_edge, fallthrough),
             MachineTerminator::Return => self.lower_return_sequence(None),
             MachineTerminator::ReturnScalar { value } => self.lower_return_sequence(Some(value)),
+            MachineTerminator::Trap { .. } if self.core.current_block_tail_calls()? => Ok(()),
             MachineTerminator::Trap { kind } => {
                 let trap_label = self.core.ensure_trap_label(*kind);
                 self.lower_b(trap_label);

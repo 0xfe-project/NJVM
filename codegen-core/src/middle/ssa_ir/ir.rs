@@ -663,6 +663,13 @@ pub struct SsaCallCAbi {
     pub plan: crate::native::Plan,
     /// Optional hidden sret destination pointer evaluated before call arguments.
     pub sret_dst: Option<SsaValue>,
+    pub is_tail: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SsaCCallee {
+    Extern(u32),
+    Local(u32),
 }
 
 /// Prepared call operations.
@@ -693,7 +700,7 @@ pub enum SsaCallOp {
     },
     /// Native direct C ABI call (extern function symbol).
     CallC {
-        extern_func_idx: u32,
+        callee: SsaCCallee,
         abi: SsaCallCAbi,
         args: SsaCallArgs,
         results: SlotRange,

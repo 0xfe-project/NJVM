@@ -1040,6 +1040,14 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 abi,
                 sig_idx,
                 args,
+                is_tail: true,
+                ..
+            } => self.lower_native_tail_call_arm64(target, abi, *sig_idx, args),
+            MachineInstKind::NativeCallC {
+                target,
+                abi,
+                sig_idx,
+                args,
                 sret_dst,
                 result,
                 ..
@@ -1434,8 +1442,9 @@ impl<'a> super::backend::Arm64Backend<'a> {
             match src {
                 MachineValue::Reg(src_reg) if self.core.is_fp_reg(src_reg) => {
                     let src_fp = self.map_fp_reg(src_reg)?;
-                    let src_width = self.core.fp_reg_width(src_reg)?;
-                    if src_width != width {
+                    if self.core.native_ctx.is_none()
+                        && self.core.fp_reg_width(src_reg)? != width
+                    {
                         return Err(WasmError::invalid(
                             "arm64 typed float move width mismatch: dst expects , src is",
                         ));
@@ -3797,6 +3806,21 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 .detach();
                 let dst_gp = self.map_gp_reg(dst)?;
                 self.core.text.emit_u32(enc::mov_reg_32(dst_gp, *src_gp));
+            }
+            MachineConvertOp::I32ReinterpretF32 | MachineConvertOp::I64ReinterpretF64
+                if matches!(src, MachineValue::Reg(reg) if self.core.is_fp_reg(reg)) =>
+            {
+                let MachineValue::Reg(src) = src else {
+                    unreachable!()
+                };
+                let (dst, src) = (self.map_gp_reg(dst)?, self.map_fp_reg(src)?);
+                self.core
+                    .text
+                    .emit_u32(if matches!(op, MachineConvertOp::I32ReinterpretF32) {
+                        enc::fmov_gp_from_s(dst, src)
+                    } else {
+                        enc::fmov_gp_from_d(dst, src)
+                    });
             }
             MachineConvertOp::I32ReinterpretF32 => {
                 let dst_gp = self.map_gp_reg(dst)?;

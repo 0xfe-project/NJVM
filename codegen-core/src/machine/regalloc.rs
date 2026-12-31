@@ -24,13 +24,15 @@ use regalloc2::{
 use crate::backend::BackendConfig;
 use crate::machine::machine_ir::{
     is_fp_reg, MachineAddr, MachineArgSrc, MachineBlock, MachineBlockId, MachineBlockParam,
-    MachineBranchCond, MachineCallArgs, MachineCallLaneArg, MachineCallResults, MachineCallTarget,
+    MachineBranchCond, MachineCallArgs, MachineConvertOp, MachineCallLaneArg, MachineCallResults, MachineCallTarget,
     MachineEdge, MachineInst, MachineInstKind, MachineLoadExtension, MachineMemWidth,
     MachineProgram, MachineReg, MachineRegOwner, MachineResultDst, MachineResultSrc,
     MachineReturnValue, MachineStorageType, MachineTerminator, MachineValue,
     MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
 };
 use crate::machine::peephole::helpers;
+use crate::machine::NativeMachineFunctionMeta;
+use crate::native::Place;
 use crate::optimization::RegisterAllocator;
 use crate::simd_op::OpcodeFD;
 
@@ -80,6 +82,60 @@ pub struct RegallocRunConfig {
     /// `input_config` (with expanded GP/FP dynamic budgets), while regalloc2 allocates into
     /// the real physical `config`.
     pub input_config: Option<BackendConfig>,
+    pub native_abi: NativeAbiRegs,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeAbiRegs {
+    pub gp_args: [Option<MachineReg>; 8],
+    pub fp_args: [Option<MachineReg>; 8],
+    pub gp_result: Option<MachineReg>,
+    pub fp_result: Option<MachineReg>,
+    pub struct_result_pointer: Option<MachineReg>,
+    pub entry_params: [Option<MachineReg>; MAX_REGISTER_PARAMS],
+}
+
+pub const MAX_REGISTER_PARAMS: usize = 17;
+
+impl NativeAbiRegs {
+    pub(crate) fn with_entry_params(mut self, meta: &NativeMachineFunctionMeta) -> Self {
+        if meta.param_spill_offsets.iter().any(Option::is_some) {
+            return self;
+        }
+        let buffers = &meta.c_abi_param_buf_offsets;
+        let aggregate_result = if meta.c_abi_sret_save_offset.is_some() {
+            Some(self.struct_result_pointer)
+        } else {
+            meta.c_abi_ret_buf_offset.map(|_| None)
+        };
+        let params = meta.abi_plan.args.iter().enumerate().map(|(i, argument)| {
+            let in_buffer = buffers.get(i).copied().flatten().is_some();
+            self.argument(argument).filter(|_| !in_buffer)
+        });
+        let incoming: Vec<_> = aggregate_result.into_iter().chain(params).collect();
+        for (slot, reg) in self.entry_params.iter_mut().zip(incoming) {
+            *slot = reg;
+        }
+        self
+    }
+
+    fn argument(&self, argument: &crate::native::Argument) -> Option<MachineReg> {
+        let [piece] = argument.pieces.as_slice() else {
+            return None;
+        };
+        match piece.place {
+            Place::Gp(index) => *self.gp_args.get(usize::from(index))?,
+            Place::Fp(index) => *self.fp_args.get(usize::from(index))?,
+            Place::Stack(_) | Place::Sret => None,
+        }
+    }
+
+    fn result(&self, class: RegClass) -> Option<MachineReg> {
+        match class {
+            RegClass::Int => self.gp_result,
+            RegClass::Float | RegClass::Vector => self.fp_result,
+        }
+    }
 }
 
 /// Result of running unified regalloc2 on one `MachineProgram`.
@@ -174,6 +230,12 @@ fn preg_to_machine_reg(preg: PReg, config: BackendConfig) -> MachineReg {
 /// same physical XMM/V register simultaneously to a `Float` vreg and a `Vector`
 /// vreg, we partition the FP bank when both classes are present, or give the
 /// full bank to the active class when only one is used.
+fn env_contains(env: &MachineEnv, preg: PReg) -> bool {
+    let class = preg.class() as usize;
+    env.preferred_regs_by_class[class].contains(preg)
+        || env.non_preferred_regs_by_class[class].contains(preg)
+}
+
 fn build_machine_env(
     config: BackendConfig,
     run_cfg: RegallocRunConfig,
@@ -772,6 +834,9 @@ fn try_allocate_whole_function(
     }
 
     let (env, call_clobbers) = build_machine_env(config, run_cfg, has_float, has_vector);
+    let abi_preg = |reg: Option<MachineReg>, class: RegClass| {
+        machine_reg_to_preg(reg?, class, config).filter(|preg| env_contains(&env, *preg))
+    };
 
     // Identify cold blocks (traps, post-loop calls, and slow-path fallback calls inside loops)
     // so regalloc2 Ion keeps hot loop values in registers instead of spilling to satisfy cold arms.
@@ -807,7 +872,7 @@ fn try_allocate_whole_function(
     let mut block_cold = vec![false; nblocks];
     for (rpo, &orig_bi) in rpo_to_orig.iter().enumerate() {
         let blk = &program.blocks[orig_bi];
-        if matches!(blk.terminator, MachineTerminator::Trap { .. }) {
+        if matches!(blk.terminator, MachineTerminator::Trap { .. }) && !blk.ends_in_tail_call() {
             block_cold[rpo] = true;
             continue;
         }
@@ -901,11 +966,18 @@ fn try_allocate_whole_function(
         if bi == 0 {
             // Synthetic entry instruction defining all entry params.
             let mut ops = Vec::with_capacity(entry_param_vregs.len());
-            for &(v, mreg, kind) in &entry_param_vregs {
+            for (index, &(v, mreg, kind)) in entry_param_vregs.iter().enumerate() {
                 if run_cfg.is_native {
-                    // Native prologue reads new_entry_params (or param_spill_offsets) and
-                    // moves staged args directly into whatever PReg or SpillSlot regalloc2 chose.
-                    ops.push(Operand::any_def(v));
+                    let incoming = run_cfg
+                        .native_abi
+                        .entry_params
+                        .get(index)
+                        .copied()
+                        .flatten();
+                    ops.push(match abi_preg(incoming, kind.reg_class()) {
+                        Some(preg) => Operand::reg_fixed_def(v, preg),
+                        None => Operand::any_def(v),
+                    });
                 } else if let Some(preg) = machine_reg_to_preg(mreg, kind.reg_class(), config) {
                     let in_env = env.preferred_regs_by_class[kind.reg_class() as usize]
                         .contains(preg)
@@ -938,19 +1010,20 @@ fn try_allocate_whole_function(
             let mut ok = true;
             if let MachineInstKind::NativeCallC {
                 target,
+                abi,
                 args,
                 sret_dst,
                 ..
             } = &inst.kind
             {
-                let mut push_use = |val: &MachineValue, allow_stack: bool| {
+                let mut push_use = |val: &MachineValue, fixed: Option<MachineReg>, stack: bool| {
                     if let MachineValue::Reg(mreg) = *val {
                         if is_dyn(mreg, in_cfg) {
                             if let Some((v, _)) = reg_map.get(mreg.0 as usize).copied().flatten() {
-                                ops.push(if allow_stack {
-                                    Operand::any_use(v)
-                                } else {
-                                    Operand::reg_use(v)
+                                ops.push(match abi_preg(fixed, v.class()) {
+                                    Some(preg) => Operand::reg_fixed_use(v, preg),
+                                    None if stack => Operand::any_use(v),
+                                    None => Operand::reg_use(v),
                                 });
                             } else {
                                 ok = false;
@@ -959,14 +1032,26 @@ fn try_allocate_whole_function(
                     }
                 };
                 if let crate::machine::machine_ir::NativeCallCTarget::Indirect(ptr) = target {
-                    push_use(ptr, false);
+                    push_use(ptr, None, false);
                 }
                 if let Some(sret) = sret_dst {
-                    push_use(sret, false);
+                    let through_pointer =
+                        abi.result.first().is_some_and(|p| p.place == Place::Sret);
+                    let fixed = run_cfg
+                        .native_abi
+                        .struct_result_pointer
+                        .filter(|_| through_pointer);
+                    push_use(sret, fixed, false);
                 }
-                for (arg, _) in args {
+                let can_spill = !matches!(run_cfg.spill_area, SpillArea::None);
+                for (index, (arg, _)) in args.iter().enumerate() {
                     if let crate::machine::machine_ir::NativeCallCArg::Value(v) = arg {
-                        push_use(v, !matches!(run_cfg.spill_area, SpillArea::None));
+                        let fixed = abi
+                            .args
+                            .get(index)
+                            .filter(|argument| !argument.is_aggregate)
+                            .and_then(|argument| run_cfg.native_abi.argument(argument));
+                        push_use(v, fixed, can_spill);
                     }
                 }
             } else {
@@ -1000,7 +1085,11 @@ fn try_allocate_whole_function(
                         let class_idx = kind.reg_class() as usize;
                         let mut avail = env.preferred_regs_by_class[class_idx];
                         avail.union_from(env.non_preferred_regs_by_class[class_idx]);
-                        if let Some(ret_preg) = avail.into_iter().next() {
+                        let result = abi_preg(
+                            run_cfg.native_abi.result(kind.reg_class()),
+                            kind.reg_class(),
+                        );
+                        if let Some(ret_preg) = result.or_else(|| avail.into_iter().next()) {
                             clobbers.remove(ret_preg);
                             ops.push(Operand::reg_fixed_def(v, ret_preg));
                         } else {
@@ -1171,7 +1260,11 @@ fn try_allocate_whole_function(
             MachineTerminator::ReturnScalar { value } => {
                 visit_return_value_dynamic_uses(value, in_cfg, |r| {
                     if let Some((v, _)) = reg_map.get(r.0 as usize).copied().flatten() {
-                        term_ops.push(Operand::reg_use(v));
+                        let result = run_cfg.native_abi.result(v.class());
+                        term_ops.push(match abi_preg(result, v.class()) {
+                            Some(preg) => Operand::reg_fixed_use(v, preg),
+                            None => Operand::reg_use(v),
+                        });
                     } else {
                         ok = false;
                     }
@@ -1413,6 +1506,10 @@ fn try_allocate_whole_function(
                                     }
                                 }
                             } else {
+                                let source = adapter.inst_operands[inst_id.index()]
+                                    .first()
+                                    .map(|operand| adapter.vreg_kinds[operand.vreg().vreg()]);
+                                make_float_bits_move_explicit(&mut op.kind, source, in_cfg);
                                 rewrite_dynamic_uses(&mut op.kind, in_cfg, |r| {
                                     if let Some(p) = allocs[cursor].as_reg() {
                                         *r = preg_to_machine_reg(p, config);
@@ -1935,6 +2032,28 @@ fn allocate_straight_line_region(
 
 fn is_dyn(r: MachineReg, config: BackendConfig) -> bool {
     r.0 >= MACHINE_FIXED_REG_COUNT && r.0 < config.total_reg_count()
+}
+
+fn make_float_bits_move_explicit(
+    kind: &mut MachineInstKind,
+    source: Option<RegValKind>,
+    config: BackendConfig,
+) {
+    let MachineInstKind::Move { dst, src, .. } = *kind else {
+        return;
+    };
+    let MachineValue::Reg(src_reg) = src else {
+        return;
+    };
+    if is_fp_reg(dst, config) || !is_fp_reg(src_reg, config) {
+        return;
+    }
+    let op = match source {
+        Some(RegValKind::F32) => MachineConvertOp::I32ReinterpretF32,
+        Some(RegValKind::F64) => MachineConvertOp::I64ReinterpretF64,
+        Some(RegValKind::Int | RegValKind::V128) | None => return,
+    };
+    *kind = MachineInstKind::Convert { op, dst, src };
 }
 
 fn is_rewritable_inst(kind: &MachineInstKind) -> bool {

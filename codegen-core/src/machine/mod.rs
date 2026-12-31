@@ -50,7 +50,9 @@ pub use lower_native::{
     lower_native_ssa_module, LoweredNativeMachineModule, NativeMachineFunctionMeta,
 };
 pub use optimize::{optimize_function, optimize_function_with_regalloc, optimize_module};
-pub use regalloc::{FunctionRegallocRecord, RegallocOutcome, RegallocRunConfig, SpillArea};
+pub use regalloc::{
+    FunctionRegallocRecord, NativeAbiRegs, RegallocOutcome, RegallocRunConfig, SpillArea,
+};
 
 /// Compile a standalone SSA function through shared lowering and object emission.
 /// The SSA uses the selected target's ABI and may not reference other functions.

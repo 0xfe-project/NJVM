@@ -682,8 +682,11 @@ impl<'a> X86_64Backend<'a> {
                 args,
                 sret_dst,
                 result,
-                ..
-            } => self.lower_native_call_c_x64(target, abi, *sig_idx, args, *sret_dst, *result),
+                is_tail,
+                fixed_args: _,
+            } => self.lower_native_call_c_x64(
+                target, abi, *sig_idx, args, *sret_dst, *result, *is_tail,
+            ),
         }
     }
     // ── Move / const ────────────────────────────────────────────────────────
@@ -699,8 +702,9 @@ impl<'a> X86_64Backend<'a> {
             match src {
                 MachineValue::Reg(src_reg) if self.core.is_fp_reg(src_reg) => {
                     let src_fp = self.map_fp_reg(src_reg)? as u8;
-                    let src_width = self.core.fp_reg_width(src_reg)?;
-                    if src_width != width {
+                    if self.core.native_ctx.is_none()
+                        && self.core.fp_reg_width(src_reg)? != width
+                    {
                         return Err(WasmError::invalid(
                             "x86_64 typed float move width mismatch: dst expects , src is",
                         ));
@@ -2474,7 +2478,11 @@ impl<'a> X86_64Backend<'a> {
                 // MOV r32, r32 zero-extends
                 enc::mov_rr_32(&mut self.core.text, dst_gp, src_gp);
             }
-            MachineConvertOp::I32ReinterpretF32 | MachineConvertOp::I64ReinterpretF64 => {
+            MachineConvertOp::I32ReinterpretF32 => {
+                let dst_gp = self.map_gp_reg(dst)?;
+                enc::mov_rr_32(&mut self.core.text, dst_gp, src_gp);
+            }
+            MachineConvertOp::I64ReinterpretF64 => {
                 let dst_gp = self.map_gp_reg(dst)?;
                 if dst_gp != src_gp {
                     enc::mov_rr_64(&mut self.core.text, dst_gp, src_gp);
