@@ -1553,7 +1553,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
 
     /// Compute an effective address into `dst`. May use an additional scratch
     /// register from the pool for large offsets.
-    fn lower_addr_into(&mut self, dst: Arm64Reg, addr: MachineAddr) -> Result<(), WasmError> {
+    pub(super) fn lower_addr_into(&mut self, dst: Arm64Reg, addr: MachineAddr) -> Result<(), WasmError> {
         let base = self.map_gp_reg(addr.base)?;
         let offset = addr.offset as i64;
         if offset == 0 {

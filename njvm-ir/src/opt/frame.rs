@@ -251,7 +251,7 @@ fn pointer_constant(e: &Expr) -> Option<i64> {
     }
 }
 
-fn length_constant(e: &Expr) -> Option<i64> {
+pub(crate) fn length_constant(e: &Expr) -> Option<i64> {
     match e {
         Expr::Const {
             val: ConstVal::I64(v),

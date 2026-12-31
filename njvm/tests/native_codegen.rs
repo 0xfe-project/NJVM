@@ -293,3 +293,88 @@ int main(void) {
         export(module, "tested", tested.clone());
     });
 }
+
+const LONGEST_BLOCK: i64 = 140;
+
+fn block_functions(name: &str, contents: AbiType, len: i64, module: &mut Module) {
+    let func_idx = module.extern_funcs.len() as u32;
+    module.extern_funcs.push(ExternFunc {
+        name: name.into(),
+        sig: module.call_c_sigs.len() as u32,
+    });
+    module.call_c_sigs.push(CallCSig {
+        params: list([AbiType::Ptr, contents, AbiType::I64]),
+        ret: AbiType::Ptr,
+        fixed_args: None,
+    });
+    let result = 2;
+    let shifted = |local, by| {
+        let by = Expr::Const {
+            ty: Type::Ptr,
+            val: ConstVal::I64(by),
+        };
+        Expr::binary(BinaryOp::Add, Expr::LocalGet(local), by, Type::Ptr)
+    };
+    let given = match contents {
+        AbiType::Ptr => shifted(1, 5),
+        _ => constant(Type::I32, 0x1a5),
+    };
+    let function = Function {
+        params: list([Type::Ptr, Type::Ptr]),
+        locals: list([Type::Ptr]),
+        results: list([Type::Ptr]),
+        body: list([
+            Op::CallC {
+                func_idx,
+                sig_override: None,
+                args: list([shifted(0, 3), given, constant(Type::I64, len)]),
+                sret_dst: None,
+                ret_local: Some(result),
+            },
+            Op::Return {
+                vals: list([Expr::LocalGet(result)]),
+            },
+        ]),
+    };
+    export(module, &format!("{name}_{len}"), function);
+}
+
+#[test]
+fn blocks_of_every_length_are_written_as_the_c_library_does() {
+    let mut driver = String::from(
+        "#include <string.h>
+static unsigned char want[400], got[400];
+static void fill(unsigned char *p) { for (int i = 0; i < 400; i++) p[i] = i * 7 + 1; }
+",
+    );
+    let mut checks = String::new();
+    for len in 0..=LONGEST_BLOCK {
+        for name in ["memcpy", "memmove", "memset"] {
+            writeln!(driver, "void *{name}_{len}(void *, void *);").unwrap();
+        }
+        for (to, from) in [(0, 200), (10, 0), (0, 9), (40, 40)] {
+            writeln!(
+                checks,
+                "  fill(want); fill(got); memmove(want + {to} + 3, want + {from} + 5, {len});
+  if (memmove_{len}(got + {to}, got + {from}) != got + {to} + 3 || memcmp(want, got, 400)) return 1;"
+            )
+            .unwrap();
+        }
+        writeln!(
+            checks,
+            "  fill(want); fill(got); memcpy(want + 3, want + 205, {len});
+  if (memcpy_{len}(got, got + 200) != got + 3 || memcmp(want, got, 400)) return 2;
+  fill(want); fill(got); memset(want + 3, 0xa5, {len});
+  if (memset_{len}(got, got) != got + 3 || memcmp(want, got, 400)) return 3;"
+        )
+        .unwrap();
+    }
+    writeln!(driver, "int main(void) {{\n{checks}  return 0;\n}}").unwrap();
+    run_everywhere("blocks", &driver, |module| {
+        for len in 0..=LONGEST_BLOCK {
+            block_functions("memcpy", AbiType::Ptr, len, module);
+            block_functions("memmove", AbiType::Ptr, len, module);
+            block_functions("memset", AbiType::I32, len, module);
+        }
+    });
+}

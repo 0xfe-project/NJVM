@@ -15,6 +15,7 @@
 //! verified again by the backend after optimization.
 
 pub mod cfg;
+mod copies;
 pub mod fold;
 mod frame;
 pub mod inline;
@@ -25,7 +26,7 @@ mod noreturn;
 mod thread_locals;
 pub mod vectorize;
 
-use crate::module::{ExternGlobal, Function, Module};
+use crate::module::{ExternFunc, ExternGlobal, Function, Module};
 
 /// Optimization level, matching the shared code generator policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,27 +74,36 @@ pub fn optimize_module(m: &mut Module, level: Level) -> bool {
     if level == Level::O0 {
         return false;
     }
-    let mut changed = each_function(m, &|f, globals| prepare(f, level, globals));
+    let mut changed = each_function(m, &|f, externs| prepare(f, level, externs));
     changed |= noreturn::module(m);
     if level.inline() {
         changed |= inline::module(m);
     }
     let thread_locals = m.extern_tls_globals.clone();
     changed
-        | each_function(m, &|f, globals| {
-            optimize_with_frame(f, level, globals)
+        | each_function(m, &|f, externs| {
+            optimize_with_frame(f, level, externs)
                 | thread_locals::share_addresses(f, &thread_locals)
         })
 }
 
-type FunctionPass<'a> = &'a (dyn Fn(&mut Function, &[ExternGlobal]) -> bool + Sync);
+#[derive(Clone, Copy, Default)]
+struct Externs<'a> {
+    globals: &'a [ExternGlobal],
+    functions: &'a [ExternFunc],
+}
+
+type FunctionPass<'a> = &'a (dyn Fn(&mut Function, Externs) -> bool + Sync);
 
 fn each_function(m: &mut Module, pass: FunctionPass) -> bool {
-    let globals = &m.extern_globals[..];
+    let externs = Externs {
+        globals: &m.extern_globals,
+        functions: &m.extern_funcs,
+    };
     let run = |functions: &mut [Function]| {
         functions
             .iter_mut()
-            .fold(false, |changed, f| pass(f, globals) | changed)
+            .fold(false, |changed, f| pass(f, externs) | changed)
     };
     #[cfg(feature = "parallel")]
     {
@@ -117,19 +127,20 @@ fn each_function(m: &mut Module, pass: FunctionPass) -> bool {
     run(&mut m.functions)
 }
 
-fn prepare(f: &mut Function, level: Level, globals: &[ExternGlobal]) -> bool {
-    let mut changed = cfg::simplify(&mut f.body);
+fn prepare(f: &mut Function, level: Level, externs: Externs) -> bool {
+    let mut changed = copies::expand(f, externs.functions, level.vectorize());
+    changed |= cfg::simplify(&mut f.body);
     changed |= fold::body(&mut f.body);
     changed |= local::simplify(f, level.cse());
-    changed | frame::promote(f, globals)
+    changed | frame::promote(f, externs.globals)
 }
 
 /// Optimize one function in place. Returns true when it changed something.
 pub fn optimize_function(f: &mut Function, level: Level) -> bool {
-    level != Level::O0 && optimize_with_frame(f, level, &[])
+    level != Level::O0 && optimize_with_frame(f, level, Externs::default())
 }
 
-fn optimize_with_frame(f: &mut Function, level: Level, globals: &[ExternGlobal]) -> bool {
+fn optimize_with_frame(f: &mut Function, level: Level, externs: Externs) -> bool {
     let mut changed = false;
     // Three rounds are enough for the transformations here to reach a fixed
     // point in practice: each round only exposes work for the next one by
@@ -138,7 +149,8 @@ fn optimize_with_frame(f: &mut Function, level: Level, globals: &[ExternGlobal])
         let mut round = cfg::simplify(&mut f.body);
         round |= fold::body(&mut f.body);
         round |= local::simplify(f, level.cse());
-        round |= frame::promote(f, globals);
+        round |= copies::expand(f, externs.functions, level.vectorize());
+        round |= frame::promote(f, externs.globals);
         if level.licm() {
             round |= loops::body(f);
         }
