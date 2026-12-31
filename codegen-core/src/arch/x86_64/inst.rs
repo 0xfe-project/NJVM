@@ -946,7 +946,7 @@ impl<'a> X86_64Backend<'a> {
                 let scratch1 = self.gp_scratch.scoped_alloc().detach();
                 let idx = match extend {
                     MachineIndexExtend::None => index_x86,
-                    MachineIndexExtend::ZeroExtend32 => {
+                    MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
                         let idx = if base_x86 == *scratch0 {
                             *scratch1
                         } else {
@@ -956,7 +956,7 @@ impl<'a> X86_64Backend<'a> {
                             idx != dst,
                             "x86_64 load+ALU fusion scratch must not alias the ALU destination"
                         );
-                        enc::mov_rr_32(&mut self.core.text, idx, index_x86);
+                        self.extend_index(idx, index_x86, *extend);
                         idx
                     }
                 };
@@ -1002,8 +1002,8 @@ impl<'a> X86_64Backend<'a> {
                 let index = self.map_gp_reg(*index)?;
                 let index = match extend {
                     MachineIndexExtend::None => index,
-                    MachineIndexExtend::ZeroExtend32 => {
-                        enc::mov_rr_32(&mut self.core.text, *scratch, index);
+                    MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
+                        self.extend_index(*scratch, index, *extend);
                         *scratch
                     }
                 };
@@ -3254,6 +3254,23 @@ impl<'a> X86_64Backend<'a> {
         enc::pop(&mut self.core.text, X86Reg::RSI);
     }
 
+    pub(super) fn extend_index(
+        &mut self,
+        extended: X86Reg,
+        index: X86Reg,
+        extend: MachineIndexExtend,
+    ) {
+        match extend {
+            MachineIndexExtend::None => enc::mov_rr_64(&mut self.core.text, extended, index),
+            MachineIndexExtend::ZeroExtend32 => {
+                enc::mov_rr_32(&mut self.core.text, extended, index);
+            }
+            MachineIndexExtend::ShiftLeft(by) => {
+                enc::lea_scaled(&mut self.core.text, extended, index, by);
+            }
+        }
+    }
+
     /// Indexed load through one [base + index + disp] instruction. A
     /// ZeroExtend32 index is first zero-extended into a backend scratch —
     /// the MachineIR contract leaves its upper half undefined — while a
@@ -3275,7 +3292,7 @@ impl<'a> X86_64Backend<'a> {
             MachineIndexExtend::None => {
                 self.lower_load_from_idx(dst, base_x86, index_x86, offset, width, extension)
             }
-            MachineIndexExtend::ZeroExtend32 => {
+            MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
                 let scratch0 = self.gp_scratch.scoped_alloc().detach();
                 let scratch1 = self.gp_scratch.scoped_alloc().detach();
                 let idx = if base_x86 == *scratch0 {
@@ -3283,7 +3300,7 @@ impl<'a> X86_64Backend<'a> {
                 } else {
                     *scratch0
                 };
-                enc::mov_rr_32(&mut self.core.text, idx, index_x86);
+                self.extend_index(idx, index_x86, index_extend);
                 self.lower_load_from_idx(dst, base_x86, idx, offset, width, extension)
             }
         }
@@ -3316,7 +3333,7 @@ impl<'a> X86_64Backend<'a> {
                 };
                 (index_x86, materialize)
             }
-            MachineIndexExtend::ZeroExtend32 => {
+            MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
                 // One scratch holds the extended index; the other
                 // materializes the source. Neither may be the base, and
                 // the three-register pool minus at most one base overlap
@@ -3334,7 +3351,7 @@ impl<'a> X86_64Backend<'a> {
                 } else {
                     (*scratch0, *scratch1)
                 };
-                enc::mov_rr_32(&mut self.core.text, idx, index_x86);
+                self.extend_index(idx, index_x86, index_extend);
                 (idx, materialize)
             }
         };

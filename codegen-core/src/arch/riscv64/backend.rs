@@ -1922,6 +1922,11 @@ impl<'a> Riscv64Backend<'a> {
             crate::machine::machine_ir::MachineIndexExtend::ZeroExtend32 => {
                 self.zext_w(*addr, index)
             }
+            crate::machine::machine_ir::MachineIndexExtend::ShiftLeft(by) => {
+                self.core
+                    .text
+                    .emit_u32(enc::slli(*addr, index, u32::from(by)));
+            }
         }
         self.core.text.emit_u32(enc::add(*addr, base, *addr));
         if self.core.is_fp_reg(dst) {
@@ -1972,6 +1977,11 @@ impl<'a> Riscv64Backend<'a> {
             crate::machine::machine_ir::MachineIndexExtend::None => self.emit_mv(*addr, index),
             crate::machine::machine_ir::MachineIndexExtend::ZeroExtend32 => {
                 self.zext_w(*addr, index)
+            }
+            crate::machine::machine_ir::MachineIndexExtend::ShiftLeft(by) => {
+                self.core
+                    .text
+                    .emit_u32(enc::slli(*addr, index, u32::from(by)));
             }
         }
         self.core.text.emit_u32(enc::add(*addr, base, *addr));

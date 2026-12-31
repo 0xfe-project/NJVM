@@ -161,7 +161,7 @@ impl<'a> X86_64Backend<'a> {
         let scratch1 = self.gp_scratch.scoped_alloc().detach();
         let index = match fusion.index_extend {
             MachineIndexExtend::None => index,
-            MachineIndexExtend::ZeroExtend32 => {
+            MachineIndexExtend::ZeroExtend32 | MachineIndexExtend::ShiftLeft(_) => {
                 // The MachineIR contract leaves the upper half undefined;
                 // extend into a scratch that is neither base nor operand.
                 let idx = if base == *scratch0 || operand == Some(*scratch0) {
@@ -169,7 +169,7 @@ impl<'a> X86_64Backend<'a> {
                 } else {
                     *scratch0
                 };
-                enc::mov_rr_32(&mut self.core.text, idx, index);
+                self.extend_index(idx, index, fusion.index_extend);
                 idx
             }
         };

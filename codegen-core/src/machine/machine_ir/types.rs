@@ -107,6 +107,7 @@ pub enum MachineIndexExtend {
     /// Zero-extend the index from 32-bit to 64-bit.
     /// ARM64: UXTW addressing. x86_64: use the 32-bit sub-register.
     ZeroExtend32,
+    ShiftLeft(u8),
 }
 
 /// Scalar integer width.

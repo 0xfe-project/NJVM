@@ -2067,12 +2067,12 @@ impl<'a> FunctionLowerer<'a> {
                 let v = self.emit_prim(prim, &[l_i64, r_i64], SsaType::I32)?;
                 return Ok((v, SsaType::I32));
             }
-            if op == BinaryOp::Add && matches!(l_ty, SsaType::Ptr { .. }) && r_ty == SsaType::I64 {
-                let v = self.emit_prim(P::NativePtrAdd, &[l, r], native_ptr_type())?;
+            if op == BinaryOp::Add && matches!(l_ty, SsaType::Ptr { .. }) {
+                let v = self.emit_prim(P::NativePtrAdd, &[l, r_i64], native_ptr_type())?;
                 return Ok((v, native_ptr_type()));
             }
-            if op == BinaryOp::Sub && matches!(l_ty, SsaType::Ptr { .. }) && r_ty == SsaType::I64 {
-                let v = self.emit_prim(P::NativePtrSub, &[l, r], native_ptr_type())?;
+            if op == BinaryOp::Sub && matches!(l_ty, SsaType::Ptr { .. }) {
+                let v = self.emit_prim(P::NativePtrSub, &[l, r_i64], native_ptr_type())?;
                 return Ok((v, native_ptr_type()));
             }
             let prim = match op {

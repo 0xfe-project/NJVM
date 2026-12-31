@@ -88,6 +88,13 @@ pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
             continue;
         }
 
+        if let Some(consumed) = try_fuse_scaled_index(&block.ops[read..len], term) {
+            block.ops[write] = consumed.fused;
+            read += consumed.skip;
+            write += 1;
+            continue;
+        }
+
         // --- Pattern B: base_add + load/store ---
         if let Some(consumed) = try_fuse_indexed(&block.ops[read..len], term) {
             block.ops[write] = consumed.fused;
@@ -615,6 +622,89 @@ fn try_fuse_uxtw_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Optio
 }
 
 /// Try to fuse `i64.Add(base, index) + load/store`.
+fn try_fuse_scaled_index(ops: &[MachineInst], term: &MachineTerminator) -> Option<FusedResult> {
+    let [scale, add, access, later @ ..] = ops else {
+        return None;
+    };
+    let (scaled, index, shift) = match scale.kind {
+        MachineInstKind::IntBinary {
+            width: MachineIntWidth::I64,
+            op: MachineIntBinaryOp::Mul,
+            dst,
+            lhs: MachineValue::Reg(index),
+            rhs: MachineValue::Imm64(factor @ (2 | 4 | 8)),
+        } => (dst, index, factor.trailing_zeros()),
+        MachineInstKind::IntBinary {
+            width: MachineIntWidth::I64,
+            op: MachineIntBinaryOp::Shl,
+            dst,
+            lhs: MachineValue::Reg(index),
+            rhs: MachineValue::Imm64(by @ 1..=3),
+        } => (dst, index, by as u32),
+        _ => return None,
+    };
+    let (address, base) = match add.kind {
+        MachineInstKind::IntBinary {
+            width: MachineIntWidth::I64,
+            op: MachineIntBinaryOp::Add,
+            dst,
+            lhs: MachineValue::Reg(lhs),
+            rhs: MachineValue::Reg(rhs),
+        } if (lhs == scaled) != (rhs == scaled) => (dst, if lhs == scaled { rhs } else { lhs }),
+        _ => return None,
+    };
+    let index_extend = MachineIndexExtend::ShiftLeft(shift as u8);
+    let (fused, defined) = match access.kind {
+        MachineInstKind::Load {
+            dst,
+            addr,
+            width,
+            extension,
+            ..
+        } if addr.base == address && addr.offset == 0 && width.bytes() == 1 << shift => (
+            MachineInstKind::IndexedLoad {
+                dst,
+                base,
+                index,
+                index_extend,
+                offset: 0,
+                width,
+                extension,
+            },
+            Some(dst),
+        ),
+        MachineInstKind::Store {
+            addr, width, src, ..
+        } if addr.base == address
+            && addr.offset == 0
+            && width.bytes() == 1 << shift
+            && src != MachineValue::Reg(address)
+            && src != MachineValue::Reg(scaled) =>
+        {
+            (
+                MachineInstKind::IndexedStore {
+                    base,
+                    index,
+                    index_extend,
+                    offset: 0,
+                    width,
+                    src,
+                },
+                None,
+            )
+        }
+        _ => return None,
+    };
+    let is_needed = |reg| Some(reg) != defined && reg_live_after(later, term, reg);
+    if is_needed(scaled) || is_needed(address) {
+        return None;
+    }
+    Some(FusedResult {
+        fused: MachineInst { kind: fused },
+        skip: 3,
+    })
+}
+
 fn try_fuse_indexed(ops: &[MachineInst], term: &MachineTerminator) -> Option<FusedResult> {
     // [0] i64.Add add_dst <- base index
     let (add_dst, base_reg, index_reg) = match ops.get(0)?.kind {

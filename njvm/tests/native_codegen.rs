@@ -614,3 +614,123 @@ fn short_circuits_give_what_c_gives() {
         }
     });
 }
+
+const ELEMENTS: [(MemType, Type, i64, &str); 6] = [
+    (MemType::U8, Type::U32, 1, "unsigned char"),
+    (MemType::I16, Type::I32, 2, "short"),
+    (MemType::I32, Type::I32, 4, "int"),
+    (MemType::I64, Type::I64, 8, "long long"),
+    (MemType::F32, Type::F32, 4, "float"),
+    (MemType::F64, Type::F64, 8, "double"),
+];
+
+fn element_address(bytes: i64) -> Expr {
+    let scaled = Expr::binary(
+        BinaryOp::Mul,
+        Expr::LocalGet(1),
+        constant(Type::I64, bytes),
+        Type::I64,
+    );
+    let offset = Expr::Convert {
+        from: Type::I64,
+        to: Type::Ptr,
+        val: Box::new(scaled),
+    };
+    Expr::binary(BinaryOp::Add, Expr::LocalGet(0), offset, Type::Ptr)
+}
+
+#[derive(Clone, Copy)]
+enum ElementUse {
+    Read,
+    Added,
+    Compared,
+    Updated,
+}
+
+const ELEMENT_USES: [(ElementUse, &str); 4] = [
+    (ElementUse::Read, "read"),
+    (ElementUse::Added, "added"),
+    (ElementUse::Compared, "compared"),
+    (ElementUse::Updated, "updated"),
+];
+
+fn element_function(element: MemType, ty: Type, bytes: i64, usage: ElementUse) -> Function {
+    let given = || Expr::LocalGet(2);
+    let old = || {
+        let val = Box::new(load(element, element_address(bytes)));
+        let from = match element {
+            MemType::U8 => Type::U8,
+            MemType::I16 => Type::I16,
+            _ => return *val,
+        };
+        Expr::Convert { from, to: ty, val }
+    };
+    let sum = || Expr::binary(BinaryOp::Add, given(), old(), ty);
+    let (result, returned) = match usage {
+        ElementUse::Read => (ty, old()),
+        ElementUse::Added => (ty, sum()),
+        ElementUse::Compared => (Type::I32, Expr::binary(BinaryOp::Lt, old(), given(), ty)),
+        ElementUse::Updated => (ty, given()),
+    };
+    let mut body = list([]);
+    if matches!(usage, ElementUse::Updated) {
+        body.push(Op::Store {
+            ty: element,
+            ptr: element_address(bytes),
+            val: sum(),
+            offset: 0,
+            align: 1,
+        });
+    }
+    body.push(Op::Return {
+        vals: list([returned]),
+    });
+    Function {
+        params: list([Type::Ptr, Type::I64, ty]),
+        locals: list([]),
+        results: list([result]),
+        body,
+    }
+}
+
+#[test]
+fn elements_of_every_size_are_reached_through_an_index() {
+    let mut driver = String::new();
+    let mut checks = String::new();
+    for (i, (_, ty, _, c_type)) in ELEMENTS.iter().enumerate() {
+        let wide = match ty {
+            Type::U32 => "unsigned",
+            Type::I32 => "int",
+            _ => c_type,
+        };
+        writeln!(
+            driver,
+            "{wide} read{i}({c_type} *, long long, {wide}); {wide} added{i}({c_type} *, long long, {wide});
+int compared{i}({c_type} *, long long, {wide}); {wide} updated{i}({c_type} *, long long, {wide});
+static int check{i}(void) {{
+  static {c_type} data[64], *middle = data + 32;
+  for (int i = -32; i < 32; i++) middle[i] = ({c_type})(i * 3 + 100);
+  for (int i = -32; i < 32; i++) {{
+    {wide} given = ({wide})(i * 7 + 90), old = middle[i];
+    if (read{i}(middle, i, given) != old) return 1;
+    if (added{i}(middle, i, given) != ({wide})(given + old)) return 2;
+    if (compared{i}(middle, i, given) != (old < given)) return 3;
+    if (updated{i}(middle, i, given) != given || middle[i] != ({c_type})(given + old)) return 4;
+    if (i < 31 && middle[i + 1] != ({c_type})((i + 1) * 3 + 100)) return 5;
+  }}
+  return 0;
+}}"
+        )
+        .unwrap();
+        writeln!(checks, "  if (check{i}()) return {i} * 10 + check{i}();").unwrap();
+    }
+    writeln!(driver, "int main(void) {{\n{checks}  return 0;\n}}").unwrap();
+    run_everywhere("elements", &driver, |module| {
+        for (i, (element, ty, bytes, _)) in ELEMENTS.into_iter().enumerate() {
+            for (usage, name) in ELEMENT_USES {
+                let function = element_function(element, ty, bytes, usage);
+                export(module, &format!("{name}{i}"), function);
+            }
+        }
+    });
+}

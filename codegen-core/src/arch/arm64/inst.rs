@@ -182,6 +182,20 @@ fn encode_load_imm12(offset: i32, width: MachineMemWidth) -> Option<u32> {
     Some(off >> scale_log2)
 }
 
+fn is_scaled_by_access_size(
+    extend: MachineIndexExtend,
+    width: MachineMemWidth,
+    offset: i32,
+) -> Result<bool, WasmError> {
+    match extend {
+        MachineIndexExtend::ShiftLeft(by) if 1 << by == width.bytes() && offset == 0 => Ok(true),
+        MachineIndexExtend::ShiftLeft(_) => Err(WasmError::internal(
+            "arm64 scales an index by the access size only, without an offset",
+        )),
+        MachineIndexExtend::None | MachineIndexExtend::ZeroExtend32 => Ok(false),
+    }
+}
+
 fn quotient_inst(
     width: MachineIntWidth,
     op: MachineIntBinaryOp,
@@ -549,8 +563,9 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 extension,
             } => {
                 let uxtw = *index_extend == MachineIndexExtend::ZeroExtend32;
+                let scaled = is_scaled_by_access_size(*index_extend, *width, *offset)?;
                 if *offset == 0 {
-                    self.lower_indexed_load(*dst, *base, *index, *width, *extension, false, uxtw)
+                    self.lower_indexed_load(*dst, *base, *index, *width, *extension, scaled, uxtw)
                 } else {
                     self.lower_indexed_load_with_offset(
                         *dst, *base, *index, *offset, *width, *extension, uxtw,
@@ -566,8 +581,9 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 src,
             } => {
                 let uxtw = *index_extend == MachineIndexExtend::ZeroExtend32;
+                let scaled = is_scaled_by_access_size(*index_extend, *width, *offset)?;
                 if *offset == 0 {
-                    self.lower_indexed_store(*base, *index, *width, *src, false, uxtw)
+                    self.lower_indexed_store(*base, *index, *width, *src, scaled, uxtw)
                 } else {
                     self.lower_indexed_store_with_offset(*base, *index, *offset, *width, *src, uxtw)
                 }

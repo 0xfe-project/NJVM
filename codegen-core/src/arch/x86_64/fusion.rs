@@ -710,6 +710,7 @@ mod tests {
         let index = match index_extend {
             MachineIndexExtend::None => index,
             MachineIndexExtend::ZeroExtend32 => u64::from(index as u32),
+            MachineIndexExtend::ShiftLeft(by) => index << by,
         };
         regs[usize::from(base.0)]
             .wrapping_add(index)

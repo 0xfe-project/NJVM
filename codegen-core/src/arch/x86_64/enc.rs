@@ -739,6 +739,15 @@ pub(crate) fn lea_self_scaled(
     emit_modrm_mem_idx_scaled(e, dst.idx3(), src, src, scale2, 0);
 }
 
+pub(crate) fn lea_scaled(e: &mut TextEmitter, dst: X86Reg, index: X86Reg, scale2: u8) {
+    const NO_BASE: u8 = 0b101;
+    emit_rex_idx(e, true, dst.needs_rex_ext(), index, X86Reg::RAX);
+    e.emit_u8(0x8D);
+    e.emit_u8(modrm(0b00, dst.idx3(), 0b100));
+    e.emit_u8(sib(scale2, index.idx3(), NO_BASE));
+    emit_i32(e, 0);
+}
+
 /// IDIV r/m64 (signed: RDX:RAX / src -> RAX=quot, RDX=rem)
 pub(crate) fn idiv_rm_64(e: &mut TextEmitter, src: X86Reg) {
     emit_rex_b(e, true, src);
@@ -1619,6 +1628,10 @@ mod multiply_by_immediate_encoding_tests {
         lea_self_scaled(&mut text, true, X86Reg::R9, X86Reg::R13, 2);
         lea_self_scaled(&mut text, true, X86Reg::R12, X86Reg::R12, 3);
         lea_self_scaled(&mut text, false, X86Reg::RSI, X86Reg::RBP, 1);
+        lea_scaled(&mut text, X86Reg::RAX, X86Reg::RCX, 3);
+        lea_scaled(&mut text, X86Reg::R9, X86Reg::R13, 2);
+        lea_scaled(&mut text, X86Reg::R12, X86Reg::R12, 1);
+        lea_scaled(&mut text, X86Reg::RSI, X86Reg::RBP, 3);
         let expected: &[u8] = &[
             0x6B, 0xC1, 0x0C, // imul eax, ecx, 12
             0x4D, 0x69, 0xCA, 0xA0, 0x86, 0x01, 0x00, // imul r9, r10, 100000
@@ -1628,6 +1641,10 @@ mod multiply_by_immediate_encoding_tests {
             0x4F, 0x8D, 0x4C, 0xAD, 0x00, // lea r9, [r13+r13*4+0]
             0x4F, 0x8D, 0x24, 0xE4, // lea r12, [r12+r12*8]
             0x8D, 0x74, 0x6D, 0x00, // lea esi, [rbp+rbp*2+0]
+            0x48, 0x8D, 0x04, 0xCD, 0x00, 0x00, 0x00, 0x00, // lea rax, [rcx*8]
+            0x4E, 0x8D, 0x0C, 0xAD, 0x00, 0x00, 0x00, 0x00, // lea r9, [r13*4]
+            0x4E, 0x8D, 0x24, 0x65, 0x00, 0x00, 0x00, 0x00, // lea r12, [r12*2]
+            0x48, 0x8D, 0x34, 0xED, 0x00, 0x00, 0x00, 0x00, // lea rsi, [rbp*8]
         ];
         assert_eq!(text.finish().as_slice(), expected);
     }
