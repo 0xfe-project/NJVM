@@ -163,6 +163,16 @@ impl<'o> ThreadLocalDescriptors<'o> {
     }
 }
 
+/// Code reaches a data section's symbols from the section's start, so the
+/// linker must keep the section whole.
+fn entry_within_data(s: &SymbolDef) -> u16 {
+    if s.kind == SymbolKind::Data && s.offset != 0 {
+        N_ALT_ENTRY
+    } else {
+        0
+    }
+}
+
 struct MachoSym {
     strx: u32,
     n_type: u8,
@@ -315,7 +325,7 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
             strx,
             n_type: N_SECT,
             n_sect,
-            n_desc: 0,
+            n_desc: entry_within_data(s),
             n_value,
         });
         if local_sym_idx.insert(s.id.0, sym_i).is_some() {
@@ -358,11 +368,12 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
         let strx = add_string(&mut strtab, &prefixed)?;
         let sym_i = u32::try_from(syms.len()).map_err(|_| "too many symbols")?;
         let (n_sect, n_value) = descriptors.place(s, sec_i, &sections);
-        let n_desc = if s.linkage == SymbolLinkage::Weak {
+        let weak = if s.linkage == SymbolLinkage::Weak {
             N_WEAK_DEF
         } else {
             0
         };
+        let n_desc = weak | entry_within_data(s);
         syms.push(MachoSym {
             strx,
             n_type: N_SECT | N_EXT,
