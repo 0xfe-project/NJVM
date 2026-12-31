@@ -451,6 +451,67 @@ int main(void) {{
     });
 }
 
+#[test]
+fn a_word_divided_by_a_wide_constant() {
+    let operations = [(BinaryOp::Div, "div", "/"), (BinaryOp::Rem, "rem", "%")];
+    let divisors: [i64; 7] = [
+        0x7fff_ffff,
+        0x8000_000b,
+        0xffff_fffb,
+        0xffff_ffff,
+        0x1_0000_0001,
+        152_298_216_576_673,
+        7_360_295_674_890_676_661,
+    ];
+    let mut declarations = String::new();
+    let mut checks = String::new();
+    for (_, name, symbol) in operations {
+        for divisor in divisors {
+            writeln!(
+                declarations,
+                "unsigned long long {name}_{divisor}(unsigned long long);"
+            )
+            .unwrap();
+            writeln!(
+                checks,
+                "  {{ volatile unsigned long long by = {divisor}; if ({name}_{divisor}(v) != (v & 0xffffffff) {symbol} by) return 1; }}"
+            )
+            .unwrap();
+        }
+    }
+    let driver = format!(
+        "{declarations}
+static int check(unsigned long long v) {{
+{checks}  return 0;
+}}
+int main(void) {{
+  for (int bit = 0; bit < 64; bit++)
+    for (int near = -6; near <= 6; near++)
+      if (check((1ull << bit) + near)) return 1;
+  return 0;
+}}
+"
+    );
+    run_everywhere("wide-divisors", &driver, |module| {
+        for (op, name, _) in operations {
+            for divisor in divisors {
+                let ty = Type::U64;
+                let word = Expr::binary(
+                    BinaryOp::And,
+                    Expr::LocalGet(0),
+                    constant(ty, 0xffff_ffff),
+                    ty,
+                );
+                let mut function = division(op, ty, divisor);
+                function.body = list([Op::Return {
+                    vals: list([Expr::binary(op, word, constant(ty, divisor), ty)]),
+                }]);
+                export(module, &format!("{name}_{divisor}"), function);
+            }
+        }
+    });
+}
+
 const SHORT_CIRCUITS: [&str; 6] = [
     "a && b && c",
     "a || b || c",

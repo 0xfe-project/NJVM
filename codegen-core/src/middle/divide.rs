@@ -50,7 +50,8 @@ impl Division {
     }
 
     fn reciprocal(&self) -> Option<(u64, u32)> {
-        let largest_shift = 32 + self.divisor.next_power_of_two().trailing_zeros();
+        let enough = 32 + self.divisor.next_power_of_two().trailing_zeros();
+        let largest_shift = enough.min(u64::BITS - 1);
         let spare_bits = if self.signed { 31 } else { 32 };
         (32..=largest_shift).find_map(|shift| {
             let quotient = (1u128 << shift) / u128::from(self.divisor) + 1;
