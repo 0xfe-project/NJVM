@@ -578,10 +578,17 @@ fn tail_calls_do_not_grow_the_stack() {
             });
         }
         let driver = "
+#ifdef __clang__
+#define TAIL __attribute__((musttail))
+#define JUMPS
+#else
+#define TAIL
+#define JUMPS __attribute__((optimize(\"O2\")))
+#endif
 typedef long long F(long long, long long, void *);
 F through_local, through_extern, through_pointer;
-long long bounce(long long n, long long sum, void *next) {
-  __attribute__((musttail)) return ((F *)next)(n, sum, next);
+JUMPS long long bounce(long long n, long long sum, void *next) {
+  TAIL return ((F *)next)(n, sum, next);
 }
 int main(void) {
   long long n = 1000000, sum = n * (n + 1) / 2;
