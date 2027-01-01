@@ -683,6 +683,11 @@ impl<'a> FlattenCtx<'a> {
                 Op::SimdStoreLane { .. } => {
                     return Err("unsupported op in GPU kernel: SimdStoreLane".into());
                 }
+                Op::Alloca { .. } | Op::StackSave { .. } | Op::StackRestore { .. } => {
+                    return Err(
+                        "unsupported op in GPU kernel: dynamic stack allocation (alloca)".into(),
+                    );
+                }
                 Op::MemoryCopy { .. } => {
                     return Err("unsupported op in GPU kernel: MemoryCopy".into());
                 }

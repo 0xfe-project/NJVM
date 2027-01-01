@@ -1440,6 +1440,26 @@ fn decode_one_op(r: &mut WordReader<'_>, exprs: &mut [Option<Expr>]) -> Result<O
                 val: take_expr(exprs, val_id)?,
             }
         }
+        OP_ALLOCA => {
+            let size_id = pr.read_u32()?;
+            let align = pr.read_u32()?;
+            let dst = pr.read_u32()?;
+            Op::Alloca {
+                size: take_expr(exprs, size_id)?,
+                align,
+                dst,
+            }
+        }
+        OP_STACK_SAVE => {
+            let dst = pr.read_u32()?;
+            Op::StackSave { dst }
+        }
+        OP_STACK_RESTORE => {
+            let ptr_id = pr.read_u32()?;
+            Op::StackRestore {
+                ptr: take_expr(exprs, ptr_id)?,
+            }
+        }
         OP_GPU_BARRIER => {
             let kw = pr.read_u32()?;
             let kind = decode_gpu_barrier_kind(kw)

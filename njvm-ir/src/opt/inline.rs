@@ -118,7 +118,11 @@ fn inlinable(
     for o in f.body.iter() {
         fixed_in_place |= match o {
             Op::Label { params, .. } => !params.is_empty(),
-            Op::Setjmp { .. } | Op::Longjmp { .. } => true,
+            Op::Setjmp { .. }
+            | Op::Longjmp { .. }
+            | Op::Alloca { .. }
+            | Op::StackSave { .. }
+            | Op::StackRestore { .. } => true,
             _ => false,
         };
         let mut targets = Vec::new();

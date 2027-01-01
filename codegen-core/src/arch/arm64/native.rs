@@ -83,10 +83,16 @@ pub(super) struct NativeFrame {
     saves: Vec<SaveUnit>,
     save_bytes: u32,
     local_bytes: u32,
+    has_alloca: bool,
 }
 
 impl NativeFrame {
-    fn new(saved_gp: &[Arm64Reg], saved_fp: &[Arm64FpReg], local_bytes: u32) -> Self {
+    fn new(
+        saved_gp: &[Arm64Reg],
+        saved_fp: &[Arm64FpReg],
+        local_bytes: u32,
+        has_alloca: bool,
+    ) -> Self {
         let mut saves: Vec<SaveUnit> = Vec::new();
         for pair in saved_gp.chunks(2) {
             saves.push(match *pair {
@@ -105,6 +111,7 @@ impl NativeFrame {
             saves,
             save_bytes,
             local_bytes: round16(local_bytes),
+            has_alloca,
         }
     }
 
@@ -142,6 +149,9 @@ impl NativeFrame {
 
     fn leave(&self, text: &mut TextEmitter) {
         let sp = abi::stack_reg();
+        if self.has_alloca {
+            emit_add_sub_imm64(text, sp, FRAME_BASE, 0, false);
+        }
         if self.is_one_adjustment() {
             self.emit_saves(text, true, self.local_bytes);
             if self.total_bytes() > 0 {
@@ -306,10 +316,28 @@ impl<'a> Arm64Backend<'a> {
             }
             needs_frame[at] |= uses_frame;
         }
-        if ctx.meta.total_frame_bytes > 0 {
+        let has_alloca = blocks.iter().any(|b| {
+            b.ops.iter().any(|inst| {
+                matches!(
+                    inst.kind,
+                    MachineInstKind::NativeAlloca { .. }
+                        | MachineInstKind::NativeStackSave { .. }
+                        | MachineInstKind::NativeStackRestore { .. }
+                )
+            })
+        });
+        if has_alloca {
+            needs_frame[entry.as_usize()] = true;
+        }
+        if ctx.meta.total_frame_bytes > 0 || has_alloca {
             saved.keep(PhysicalRegister::Gp(FRAME_BASE));
         }
-        let frame = NativeFrame::new(&saved.gp(), &saved.fp(), ctx.meta.total_frame_bytes);
+        let frame = NativeFrame::new(
+            &saved.gp(),
+            &saved.fp(),
+            ctx.meta.total_frame_bytes,
+            has_alloca,
+        );
         Ok((frame, FramedBlocks::plan(blocks, entry, needs_frame)))
     }
 
@@ -335,7 +363,7 @@ impl<'a> Arm64Backend<'a> {
     fn enter_native_frame(&mut self) {
         let text = &mut self.core.text;
         self.native_frame.enter(text);
-        if self.native_frame.local_bytes > 0 {
+        if self.native_frame.local_bytes > 0 || self.native_frame.has_alloca {
             emit_add_sub_imm64(text, FRAME_BASE, abi::stack_reg(), 0, false);
         }
     }
@@ -348,6 +376,84 @@ impl<'a> Arm64Backend<'a> {
     fn leave_native_frame(&mut self) {
         if self.is_in_native_frame() {
             self.native_frame.leave(&mut self.core.text);
+        }
+    }
+
+    pub(super) fn lower_native_alloca_arm64(
+        &mut self,
+        dst: MachineReg,
+        size: MachineValue,
+        align: u32,
+    ) -> Result<(), WasmError> {
+        let dst_reg = self.map_gp_reg(dst)?;
+        let eff_align = align.max(16);
+        let sp = abi::stack_reg();
+        let t0 = Arm64Reg::from_raw(16);
+        let t1 = Arm64Reg::from_raw(17);
+        let emit_u64 = |text: &mut TextEmitter, rd: Arm64Reg, val: u64| {
+            text.emit_u32(enc::movz_64(rd, (val & 0xffff) as u16, 0));
+            for shift in [16u32, 32, 48] {
+                let chunk = ((val >> shift) & 0xffff) as u16;
+                if chunk != 0 {
+                    text.emit_u32(enc::movk_64(rd, chunk, shift));
+                }
+            }
+        };
+        match size {
+            MachineValue::Reg(r) => {
+                let sr = self.map_gp_reg(r)?;
+                self.core.text.emit_u32(enc::mov_reg_64(t0, sr));
+            }
+            MachineValue::Imm64(v) => {
+                emit_u64(&mut self.core.text, t0, v);
+            }
+            _ => return Err(WasmError::internal("unsupported arm64 alloca size operand")),
+        }
+        // Round size up to 16-byte multiple: t0 = (t0 + 15) & ~15
+        self.core.text.emit_u32(enc::add_imm_64(t0, t0, 15));
+        self.core.text.emit_u32(enc::movz_64(t1, 15, 0));
+        self.core.text.emit_u32(enc::bic_reg_64(t0, t0, t1));
+        // t0 = sp - t0
+        self.core
+            .text
+            .emit_u32(enc::add_sub_reg_64_uxtx(true, t0, sp, t0));
+        if eff_align > 16 {
+            let mask = u64::from(eff_align - 1);
+            emit_u64(&mut self.core.text, t1, mask);
+            self.core.text.emit_u32(enc::bic_reg_64(t0, t0, t1));
+        }
+        // sp = t0; dst = t0
+        self.core.text.emit_u32(enc::add_imm_64(sp, t0, 0));
+        self.core.text.emit_u32(enc::mov_reg_64(dst_reg, t0));
+        Ok(())
+    }
+
+    pub(super) fn lower_native_stack_save_arm64(
+        &mut self,
+        dst: MachineReg,
+    ) -> Result<(), WasmError> {
+        let dst_reg = self.map_gp_reg(dst)?;
+        self.core
+            .text
+            .emit_u32(enc::add_imm_64(dst_reg, abi::stack_reg(), 0));
+        Ok(())
+    }
+
+    pub(super) fn lower_native_stack_restore_arm64(
+        &mut self,
+        src: MachineValue,
+    ) -> Result<(), WasmError> {
+        match src {
+            MachineValue::Reg(r) => {
+                let sr = self.map_gp_reg(r)?;
+                self.core
+                    .text
+                    .emit_u32(enc::add_imm_64(abi::stack_reg(), sr, 0));
+                Ok(())
+            }
+            _ => Err(WasmError::internal(
+                "unsupported arm64 stack restore operand",
+            )),
         }
     }
 

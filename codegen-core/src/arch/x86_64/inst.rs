@@ -678,6 +678,13 @@ impl<'a> X86_64Backend<'a> {
                 MachineStorageType::GpWord,
                 *dst,
             ),
+            MachineInstKind::NativeAlloca { dst, size, align } => {
+                self.lower_native_alloca_x64(*dst, *size, *align)
+            }
+            MachineInstKind::NativeStackSave { dst } => self.lower_native_stack_save_x64(*dst),
+            MachineInstKind::NativeStackRestore { src } => {
+                self.lower_native_stack_restore_x64(*src)
+            }
             MachineInstKind::NativeFrameAddr { dst, offset } => {
                 self.lower_native_frame_addr_x64(*dst, *offset)
             }

@@ -111,7 +111,9 @@ fn op_has_call_c(op: &Op) -> bool {
         Op::Store { ptr, val, .. } | Op::VolatileStore { ptr, val, .. } => {
             expr_has_call_c(ptr) || expr_has_call_c(val)
         }
-        Op::VolatileLoad { ptr, .. } => expr_has_call_c(ptr),
+        Op::VolatileLoad { ptr, .. } | Op::StackRestore { ptr } => expr_has_call_c(ptr),
+        Op::Alloca { size, .. } => expr_has_call_c(size),
+        Op::StackSave { .. } => false,
         Op::SimdStoreLane { ptr, vec, .. } => expr_has_call_c(ptr) || expr_has_call_c(vec),
         Op::Block { body } | Op::Loop { body } => ops_have_call_c(body),
         Op::If {
@@ -862,6 +864,17 @@ impl<'a> FnLowerer<'a> {
                 let ptr = self.lower_expr(ptr, out)?;
                 let val = self.lower_expr(val, out)?;
                 out.push(Op::VolatileStore { ptr, ty, val });
+            }
+            Op::Alloca { size, align, dst } => {
+                let size = self.lower_expr(size, out)?;
+                out.push(Op::Alloca { size, align, dst });
+            }
+            Op::StackSave { dst } => {
+                out.push(Op::StackSave { dst });
+            }
+            Op::StackRestore { ptr } => {
+                let ptr = self.lower_expr(ptr, out)?;
+                out.push(Op::StackRestore { ptr });
             }
             Op::SimdStoreLane {
                 width_bits,

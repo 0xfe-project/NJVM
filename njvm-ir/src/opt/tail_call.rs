@@ -204,10 +204,16 @@ pub(crate) fn module(m: &mut Module) -> bool {
         let eligible = {
             let f = &m.functions[caller_idx];
             cfg::is_flat(&f.body)
-                && !f
-                    .body
-                    .iter()
-                    .any(|o| matches!(o, Op::Setjmp { .. } | Op::GotoIndirect { .. }))
+                && !f.body.iter().any(|o| {
+                    matches!(
+                        o,
+                        Op::Setjmp { .. }
+                            | Op::GotoIndirect { .. }
+                            | Op::Alloca { .. }
+                            | Op::StackSave { .. }
+                            | Op::StackRestore { .. }
+                    )
+                })
                 && !has_live_frame(f, &m.extern_globals)
         };
         if !eligible {

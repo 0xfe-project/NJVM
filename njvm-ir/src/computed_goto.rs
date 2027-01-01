@@ -506,7 +506,9 @@ macro_rules! op_exprs {
                 $f(ptr);
                 $f(val);
             }
-            Op::VolatileLoad { ptr, .. } => $f(ptr),
+            Op::VolatileLoad { ptr, .. } | Op::StackRestore { ptr } => $f(ptr),
+            Op::Alloca { size, .. } => $f(size),
+            Op::StackSave { .. } => {}
             Op::SimdStoreLane { ptr, vec, .. } => {
                 $f(ptr);
                 $f(vec);

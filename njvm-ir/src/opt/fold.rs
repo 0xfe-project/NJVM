@@ -647,7 +647,9 @@ pub(crate) fn op(o: &mut Op) -> bool {
             changed |= expr(ptr);
             changed |= expr(val);
         }
-        Op::VolatileLoad { ptr, .. } => changed |= expr(ptr),
+        Op::VolatileLoad { ptr, .. } | Op::StackRestore { ptr } => changed |= expr(ptr),
+        Op::Alloca { size, .. } => changed |= expr(size),
+        Op::StackSave { .. } => {}
         Op::SimdStoreLane { ptr, vec, .. } => {
             changed |= expr(ptr);
             changed |= expr(vec);

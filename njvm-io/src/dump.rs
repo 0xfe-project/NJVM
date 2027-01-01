@@ -364,6 +364,17 @@ impl Printer {
                 self.line(format_args!("volatile.store {}", mem(*ty)));
                 self.exprs(&[ptr, val]);
             }
+            Op::Alloca { size, align, dst } => {
+                self.line(format_args!("alloca align={align} -> local.{dst}"));
+                self.exprs(&[size]);
+            }
+            Op::StackSave { dst } => {
+                self.line(format_args!("stack.save -> local.{dst}"));
+            }
+            Op::StackRestore { ptr } => {
+                self.line(format_args!("stack.restore"));
+                self.exprs(&[ptr]);
+            }
             Op::Block { body } => {
                 self.line(format_args!("block"));
                 self.nested(|p| p.body(body));

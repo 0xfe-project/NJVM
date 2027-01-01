@@ -156,6 +156,9 @@ fn preserves_load(kind: &MachineInstKind, load: ContextLoad) -> bool {
         | MachineInstKind::NativeMemcpy { .. }
         | MachineInstKind::AtomicLoad { .. }
         | MachineInstKind::VolatileLoad { .. }
+        | MachineInstKind::NativeAlloca { .. }
+        | MachineInstKind::NativeStackSave { .. }
+        | MachineInstKind::NativeStackRestore { .. }
         | MachineInstKind::VolatileStore { .. }
         | MachineInstKind::SimdVolatileLoad { .. }
         | MachineInstKind::SimdVolatileStore { .. }

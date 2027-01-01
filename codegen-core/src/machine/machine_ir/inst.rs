@@ -710,6 +710,20 @@ pub enum MachineInstKind {
         addr: MachineAddr,
         src: MachineValue,
     },
+    /// Dynamic native stack allocation: `dst <- align_down(sp - size, max(align, 16))`.
+    NativeAlloca {
+        dst: MachineReg,
+        size: MachineValue,
+        align: u32,
+    },
+    /// Save current native stack pointer: `dst <- sp`.
+    NativeStackSave {
+        dst: MachineReg,
+    },
+    /// Restore native stack pointer: `sp <- src`.
+    NativeStackRestore {
+        src: MachineValue,
+    },
     /// Atomic read-modify-write: `dst <- atomic_rmw(op, addr, src)`.
     ///
     /// `dst` receives the value observed before the modification.
@@ -926,12 +940,15 @@ impl MachineInstKind {
             | Self::NativeFrameAddr { .. }
             | Self::NativeExternGlobalAddr { .. }
             | Self::NativeThreadLocalLookup { .. }
-            | Self::NativeLocalFuncAddr { .. } => Some(MachineRegOwner::LinearValue),
+            | Self::NativeLocalFuncAddr { .. }
+            | Self::NativeAlloca { .. }
+            | Self::NativeStackSave { .. } => Some(MachineRegOwner::LinearValue),
             Self::NativeCallC { result, .. } => match result {
                 Some(_) => Some(MachineRegOwner::LinearValue),
                 None => None,
             },
             Self::Store { .. }
+            | Self::NativeStackRestore { .. }
             | Self::IndexedStore { .. }
             | Self::TrapIf { .. }
             | Self::CallRuntime(_)
@@ -1021,12 +1038,15 @@ impl MachineInstKind {
             | Self::NativeFrameAddr { dst, .. }
             | Self::NativeExternGlobalAddr { dst, .. }
             | Self::NativeThreadLocalLookup { dst, .. }
-            | Self::NativeLocalFuncAddr { dst, .. } => f(*dst),
+            | Self::NativeLocalFuncAddr { dst, .. }
+            | Self::NativeAlloca { dst, .. }
+            | Self::NativeStackSave { dst } => f(*dst),
             Self::NativeCallC { result, .. } => {
                 if let Some((dst, _)) = result {
                     f(*dst);
                 }
             }
+            Self::NativeStackRestore { .. } => {}
             Self::V128Const { dst, .. }
             | Self::V128FromRaw { dst, .. }
             | Self::V128ToRaw { dst, .. }

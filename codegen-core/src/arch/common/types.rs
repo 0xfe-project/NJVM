@@ -160,6 +160,7 @@ pub enum NativeRelocTarget {
     LocalFunc(MachineFuncId),
     ExternFunc(u32),
     ExternGlobal(u32),
+    RuntimeSymbol(&'static str),
 }
 
 /// Abstract relocation patch emitted by a native C-ABI function.

@@ -247,6 +247,9 @@ fn loop_preserves_frame_value(
             | MachineInstKind::NativeMemcpy { .. }
             | MachineInstKind::AtomicLoad { .. }
             | MachineInstKind::VolatileLoad { .. }
+            | MachineInstKind::NativeAlloca { .. }
+            | MachineInstKind::NativeStackSave { .. }
+            | MachineInstKind::NativeStackRestore { .. }
             | MachineInstKind::VolatileStore { .. }
             | MachineInstKind::SimdVolatileLoad { .. }
             | MachineInstKind::SimdVolatileStore { .. }
