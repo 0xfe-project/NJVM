@@ -280,10 +280,12 @@ pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> V
     out.push(module.extern_tls_globals.len() as u32);
     out.extend_from_slice(&module.extern_tls_globals);
 
-    out.push(module.inline_hints.len() as u32);
-    for &(func_idx, hint) in &module.inline_hints {
-        out.push(func_idx);
-        out.push(encode_inline_hint(hint));
+    if !module.inline_hints.is_empty() {
+        out.push(module.inline_hints.len() as u32);
+        for &(func_idx, hint) in &module.inline_hints {
+            out.push(func_idx);
+            out.push(encode_inline_hint(hint));
+        }
     }
 
     out
