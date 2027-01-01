@@ -5,7 +5,7 @@ use njvm_ir::*;
 use support::{Runner, LEVELS};
 use tracked_alloc::{vec, Vec};
 use Expr::LocalGet as get;
-use Type::{I32, I64, U32};
+use Type::{Ptr, I32, I64, U32};
 
 fn number(ty: Type, value: i64) -> Expr {
     let val = match ty {
@@ -39,6 +39,59 @@ fn export(module: &mut Module, name: &str, params: Vec<Type>, locals: Vec<Type>,
         results,
         body,
     });
+}
+
+fn scatter(layout: TargetLayout) -> Module {
+    let (to, from, count, offset, at, slot) = (0, 1, 2, 3, 4, 5);
+    let i32_op = |op, lhs, rhs| Expr::binary(op, lhs, rhs, I32);
+    let convert = |from, to, val: Expr| Expr::Convert {
+        from,
+        to,
+        val: val.boxed(),
+    };
+    let element = |array, index| {
+        let wide = convert(I32, I64, get(index));
+        let bytes = Expr::binary(BinaryOp::Mul, wide, number(I64, 4), I64);
+        Expr::binary(BinaryOp::Add, get(array), convert(I64, Ptr, bytes), Ptr)
+    };
+    let in_range = || i32_op(BinaryOp::Lt, get(at), get(count));
+    let body = vec![
+        set(at, number(I32, 0)),
+        Op::JmpIf {
+            cond: i32_op(BinaryOp::Ge, get(at), get(count)),
+            target: 2,
+        },
+        label(1),
+        set(slot, i32_op(BinaryOp::Sub, get(at), get(offset))),
+        Op::Store {
+            ty: MemType::I32,
+            ptr: element(to, slot),
+            val: i32_op(
+                BinaryOp::Add,
+                Expr::Load {
+                    ty: MemType::I32,
+                    ptr: element(from, at).boxed(),
+                    offset: 0,
+                    align: 4,
+                },
+                get(at),
+            ),
+            offset: 0,
+            align: 4,
+        },
+        set(at, i32_op(BinaryOp::Add, get(at), number(I32, 1))),
+        Op::JmpIf {
+            cond: in_range(),
+            target: 1,
+        },
+        label(2),
+        Op::Return { vals: vec![] },
+    ];
+    let mut module = Module::with_target_layout(layout);
+    let params = vec![Ptr, Ptr, I32, I32];
+    export(&mut module, "scatter", params, vec![I32, I32], body);
+    verify_module(&module).expect("a valid module");
+    module
 }
 
 fn fibonacci(layout: TargetLayout) -> Module {
@@ -83,10 +136,44 @@ fn arm64_words(module: &Module) -> std::vec::Vec<u32> {
 }
 
 #[test]
+fn a_load_and_a_store_in_a_loop_both_scale_the_index_while_addressing() {
+    let words = arm64_words(&scatter(TargetLayout::linux_arm64()));
+    let count = |mask: u32, pattern: u32| words.iter().filter(|w| **w & mask == pattern).count();
+    assert_eq!(count(0xffe0_fc00, 0xb860_7800), 1, "{words:08x?}");
+    assert_eq!(count(0xffe0_fc00, 0xb820_7800), 1, "{words:08x?}");
+}
+
+#[test]
 fn a_loop_without_calls_leaves_the_link_register_alone() {
     let words = arm64_words(&fibonacci(TargetLayout::linux_arm64()));
     let stores_link = |word: &u32| word & 0xffc0_001f == 0xf900_001e;
     assert!(!words.iter().any(stores_link), "{words:08x?}");
+}
+
+#[test]
+fn a_loop_scatters_through_signed_indices_and_overlapping_arrays() {
+    let driver = "
+void scatter(int *, int *, int, int);
+static int actual[300], expected[300];
+static int check(int to, int from, int count, int offset) {
+  for (int i = 0; i < 300; i++) actual[i] = expected[i] = i * 7919;
+  scatter(actual + to, actual + from, count, offset);
+  for (int i = 0; i < count; i++)
+    expected[to + i - offset] = expected[from + i] + i;
+  for (int i = 0; i < 300; i++) if (actual[i] != expected[i]) return 1;
+  return 0;
+}
+int main(void) {
+  return check(150, 20, 100, 0) | check(150, 50, 100, 40) | check(101, 100, 100, 50)
+       | check(100, 101, 100, 50) | check(100, 100, 100, 100) | check(0, 0, 0, 0);
+}
+";
+    for runner in Runner::available() {
+        let module = scatter(runner.layout());
+        for level in LEVELS {
+            runner.run("scatter", &module, level, driver);
+        }
+    }
 }
 
 #[test]
