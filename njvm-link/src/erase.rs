@@ -12,12 +12,13 @@
 //!
 //! # Narrow types
 //!
-//! A narrow value (I8/U8/I16/U16) can only be produced by `Load` (load8_s,
-//! load8_u, load16_s, load16_u) or `Convert`, and only be consumed by
-//! `Convert`, `Store`, `Drop`, or as a condition. On the wasm stack it is an
-//! i32 already normalized to its width (sign-extended for I8/I16,
-//! zero-extended for U8/U16). Anywhere else (Binary, Unary, Select operands,
-//! Const, locals, signatures) a narrow type is an error.
+//! A narrow value (I8/U8/I16/U16) can only be produced by `Load` and
+//! `VolatileLoad` (load8_s, load8_u, load16_s, load16_u) or `Convert`, kept in a
+//! local of its type, and only be consumed by `Convert`, `Store`, `Drop`, or as
+//! a condition. On the wasm stack and in a local it is an i32 already normalized
+//! to its width (sign-extended for I8/I16, zero-extended for U8/U16). Anywhere
+//! else (Binary, Unary, Select operands, Const, signatures) a narrow type is an
+//! error.
 //!
 //! # Scope
 //!
@@ -73,7 +74,7 @@ use super::types::{
 };
 
 /// Why a function body could not be lowered. `at` is the index of the
-/// top-level op in `Function::body` (for `NarrowLocal`, `None`).
+/// top-level op in `Function::body`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EraseError {
     pub at: Option<usize>,
@@ -100,11 +101,6 @@ pub enum EraseErrorKind {
     },
     /// `Expr::LabelAddr` or `Op::GotoIndirect` is still present.
     UnloweredComputedGoto,
-    /// A local declared with a narrow type; wasm has no such local type.
-    NarrowLocal {
-        idx: u32,
-        ty: Type,
-    },
     /// A narrow type where a full wasm value is required (Binary/Unary/Select
     /// operand, Const, call argument, ...).
     NarrowValue {
@@ -320,14 +316,7 @@ struct Cx<'a, 'm> {
 
 /// Lower one function body. `env` is built once per module with [`Env::new`].
 pub fn lower_function(env: &Env<'_>, func: &Function) -> Result<Lowered, EraseError> {
-    let mut locals = Vec::with_capacity(func.locals.len());
-    for (i, &t) in func.locals.iter().enumerate() {
-        let idx = (func.params.len() + i) as u32;
-        locals.push(wide(t).map_err(|_| EraseError {
-            at: None,
-            kind: EraseErrorKind::NarrowLocal { idx, ty: t },
-        })?);
-    }
+    let mut locals: Vec<ValType> = func.locals.iter().map(|&t| class(t)).collect();
     let mut cx = Cx {
         env,
         func,

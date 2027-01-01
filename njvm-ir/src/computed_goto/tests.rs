@@ -310,6 +310,29 @@ fn no_computed_goto_is_identity() {
     assert_eq!(l.function, f);
 }
 
+#[test]
+fn a_frame_binding_stays_the_first_op() {
+    let mut fb = FunctionBuilder::new(vec![], vec![], vec![Type::Ptr]);
+    let binding = Op::LocalSet {
+        idx: 0,
+        val: Expr::ExternGlobalAddr(0),
+    };
+    fb.push_op(binding.clone());
+    fb.push_op(Op::GotoIndirect {
+        target: Expr::LabelAddr(1),
+    });
+    fb.label(1, vec![]);
+    fb.push_op(Op::Return { vals: vec![] });
+    let lowered = lower_function(&fb.build(), 0).unwrap();
+    let entry = lowered.dispatch.unwrap().entry;
+    assert_eq!(
+        lowered.function.body[..2],
+        [binding.clone(), Op::Jmp { target: entry }]
+    );
+    let bindings = lowered.function.body.iter().filter(|op| **op == binding);
+    assert_eq!(bindings.count(), 1);
+}
+
 /// Fallthrough into a taken label gets `sel = n; Jmp D` inserted before it.
 #[test]
 fn fallthrough_is_redirected() {

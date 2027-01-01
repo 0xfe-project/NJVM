@@ -1571,3 +1571,136 @@ fn cross_target_alloca_arm64_and_win64_chkstk() {
         "Win64 alloca object must emit __chkstk symbol reference"
     );
 }
+
+const WIDE_ALIGNS: [u32; 4] = [16, 32, 64, 4096];
+
+fn misalignment(local: u32, align: u32) -> Expr {
+    let address = Expr::Convert {
+        from: Type::Ptr,
+        to: Type::I64,
+        val: Box::new(Expr::LocalGet(local)),
+    };
+    let low_bits = constant(Type::I64, i64::from(align) - 1);
+    Expr::binary(BinaryOp::And, address, low_bits, Type::I64)
+}
+
+fn word_at(local: u32, offset: u32) -> Expr {
+    Expr::Load {
+        ty: MemType::I64,
+        ptr: Box::new(Expr::LocalGet(local)),
+        offset,
+        align: 8,
+    }
+}
+
+fn aligned_storage(reserve: impl Fn(u32) -> Op, align: u32) -> Function {
+    let store = |offset| Op::Store {
+        ty: MemType::I64,
+        ptr: Expr::LocalGet(1),
+        val: Expr::LocalGet(0),
+        offset,
+        align: 8,
+    };
+    let differs = Expr::binary(
+        BinaryOp::Sub,
+        Expr::binary(BinaryOp::Add, word_at(1, 0), word_at(1, 24), Type::I64),
+        Expr::binary(
+            BinaryOp::Add,
+            Expr::LocalGet(0),
+            Expr::LocalGet(0),
+            Type::I64,
+        ),
+        Type::I64,
+    );
+    Function {
+        params: list([Type::I64]),
+        locals: list([Type::Ptr]),
+        results: list([Type::I64]),
+        body: list([
+            reserve(1),
+            store(0),
+            store(24),
+            Op::Return {
+                vals: list([Expr::binary(
+                    BinaryOp::Or,
+                    misalignment(1, align),
+                    differs,
+                    Type::I64,
+                )]),
+            },
+        ]),
+    }
+}
+
+fn bytes_moving_the_stack_by_every_multiple_of_16(calls: &str) -> String {
+    format!(
+        "#include <stdint.h>\n#include <string.h>\n\
+         #define EACH(X) X(16) X(32) X(64) X(4096)\n\
+         #define DECLARE(align) extern int64_t in_frame_##align(int64_t), \
+         in_alloca_##align(int64_t), calls_in_frame_##align(int64_t);\n\
+         EACH(DECLARE)\n\
+         static int check(int64_t shift) {{\n\
+           volatile char moved[shift * 16 + 1]; memset((void *)moved, 1, sizeof moved);\n\
+           {calls}\n\
+           return 0; }}\n\
+         int main(void) {{ for (int64_t shift = 0; shift < 16; shift++) \
+         if (check(shift)) return 1; return 0; }}\n"
+    )
+}
+
+#[test]
+fn stack_storage_is_aligned_as_it_asks() {
+    let driver = bytes_moving_the_stack_by_every_multiple_of_16(
+        "#define CHECK(align) if (in_frame_##align(shift) || in_alloca_##align(shift) || \
+         calls_in_frame_##align(shift)) return 1;\n EACH(CHECK)",
+    );
+    run_everywhere("stack_alignment", &driver, |module| {
+        for align in WIDE_ALIGNS {
+            let frame = module.extern_globals.len() as u32;
+            module.extern_globals.push(ExternGlobal {
+                name: "__wcc_frame_32".into(),
+                ty: Type::Ptr,
+                mutable: true,
+                size: 32,
+                align,
+            });
+            let in_frame = module.functions.len() as u32;
+            let bind = |idx| Op::LocalSet {
+                idx,
+                val: Expr::ExternGlobalAddr(frame),
+            };
+            export(
+                module,
+                &format!("in_frame_{align}"),
+                aligned_storage(bind, align),
+            );
+            let allocate = |dst| Op::Alloca {
+                size: constant(Type::I64, 32),
+                align,
+                dst,
+            };
+            export(
+                module,
+                &format!("in_alloca_{align}"),
+                aligned_storage(allocate, align),
+            );
+            let mut caller = aligned_storage(bind, align);
+            let call = |func_idx| Expr::Call {
+                func_idx,
+                args: list([Expr::LocalGet(0)]),
+            };
+            let in_narrower_frame = 0;
+            let calls = Expr::binary(
+                BinaryOp::Or,
+                call(in_narrower_frame),
+                call(in_frame),
+                Type::I64,
+            );
+            let Some(Op::Return { vals }) = caller.body.last_mut() else {
+                unreachable!()
+            };
+            vals[0] = Expr::binary(BinaryOp::Or, calls, vals[0].clone(), Type::I64);
+            export(module, &format!("calls_in_frame_{align}"), caller);
+        }
+    });
+}

@@ -47,20 +47,19 @@ const MAX_PARAMS: usize = 6;
 const ALWAYS_IN_REGISTERS: usize = 4;
 const MAX_CALLER_BODY: usize = 4096;
 const MAX_MERGED_FRAME: u32 = 1 << 16;
+const STACK_ALIGN: u32 = 16;
 
 fn round16(n: u32) -> u32 {
     (n.saturating_add(15)) & !15
 }
 
-fn detect_frame_binding(f: &Function, m: &Module) -> Option<(u32, u32)> {
-    frame_binding(f, &m.extern_globals).map(|frame| (frame.local, frame.size))
-}
-
 /// Finds or creates an `ExternGlobal` entry for `__wcc_frame_<size>`.
-fn intern_frame_global(m: &mut Module, size: u32) -> u32 {
+fn intern_frame_global(m: &mut Module, size: u32, align: u32) -> u32 {
     let aligned = round16(size.max(16));
     let name = format!("__wcc_frame_{aligned}");
-    if let Some(pos) = m.extern_globals.iter().position(|g| g.name == name) {
+    let is_same_frame =
+        |g: &ExternGlobal| g.name == name && g.align.max(STACK_ALIGN) == align.max(STACK_ALIGN);
+    if let Some(pos) = m.extern_globals.iter().position(is_same_frame) {
         return pos as u32;
     }
     let id = m.extern_globals.len() as u32;
@@ -69,7 +68,7 @@ fn intern_frame_global(m: &mut Module, size: u32) -> u32 {
         ty: Type::Ptr,
         mutable: true,
         size: aligned,
-        align: 16,
+        align: align.max(STACK_ALIGN),
     });
     id
 }
@@ -96,7 +95,9 @@ fn inlinable(
     if f.body.len() > max_body || f.params.len() > MAX_PARAMS || f.results.len() > 1 {
         return None;
     }
-    let frame = detect_frame_binding(f, m);
+    let frame = frame_binding(f, &m.extern_globals)
+        .filter(|frame| frame.align <= STACK_ALIGN)
+        .map(|frame| (frame.local, frame.size));
     // Reject non-canonical `__wcc_frame_*` bindings (e.g. odd size or mid-body).
     if frame.is_none() {
         if let Some(Op::LocalSet {
@@ -527,7 +528,9 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
         return false;
     }
     let expanded_at: Vec<bool> = m.functions[caller].body.iter().map(is_expanded).collect();
-    let bound_frame = detect_frame_binding(&m.functions[caller], m);
+    let binding = frame_binding(&m.functions[caller], &m.extern_globals);
+    let frame_align = binding.as_ref().map_or(STACK_ALIGN, |frame| frame.align);
+    let bound_frame = binding.map(|frame| (frame.local, frame.size));
     let mut frame = bound_frame;
     let slice_off = bound_frame.map_or(0, |(_, size)| round16(size));
     let f = &mut m.functions[caller];
@@ -563,7 +566,7 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
     if let Some((local, size)) = frame.filter(|_| frame != bound_frame) {
         let binding = Op::LocalSet {
             idx: local,
-            val: Expr::ExternGlobalAddr(intern_frame_global(m, size)),
+            val: Expr::ExternGlobalAddr(intern_frame_global(m, size, frame_align)),
         };
         let body = &mut m.functions[caller].body;
         if bound_frame.is_some() {
