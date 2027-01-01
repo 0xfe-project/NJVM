@@ -2801,6 +2801,11 @@ impl<'a> FunctionLowerer<'a> {
                 "tail call passes an aggregate through a copy in the caller's frame",
             ));
         }
+        if callee.align > STACK_ALIGN {
+            return Err(bad(
+                "tail call passes an aggregate the stack its caller received may misalign",
+            ));
+        }
         let func_index = self.func_index.ok_or(bad("tail call outside a function"))?;
         let caller_sig = local_signature(self.module, func_index)?;
         let caller = classify(self.target.abi, &self.module.abi_structs, &caller_sig)?;

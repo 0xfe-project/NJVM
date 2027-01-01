@@ -94,6 +94,35 @@ fn darwin_ignores_the_alignment_of_a_pair_in_registers_and_of_an_hfa() {
 }
 
 #[test]
+fn an_over_aligned_aggregate_raises_the_alignment_of_the_call() {
+    let ls = [aligned(64, &[I64]), aligned(32, &[F64, F64, F64, F64])];
+    let wide = Struct(AbiStructId(0));
+    let hfa = Struct(AbiStructId(1));
+    let on_the_stack = sig(&[F64, F64, F64, F64, F64, F64, F64, F64, F64, hfa], Void);
+
+    let p = classify(SYS.abi, &ls, &sig(&[wide, I64], wide)).unwrap();
+    assert_eq!(p.args[0].pieces[0].place, Stack(0));
+    assert_eq!(p.args[1].pieces[0].place, Gp(1));
+    assert_eq!((p.align, p.frame), (64, 64));
+    let p = classify(SYS.abi, &ls, &on_the_stack).unwrap();
+    assert_eq!(p.args[9].pieces[0].place, Stack(32));
+    assert_eq!(p.align, 32);
+
+    for target in [ARM, DARWIN] {
+        let p = classify(target.abi, &ls, &sig(&[wide, I64], wide)).unwrap();
+        assert_eq!(p.args[0].pieces[0].place, Gp(0));
+        assert_eq!((p.args[0].copy, p.align), (Some(0), 64));
+        let p = classify(target.abi, &ls, &sig(&[hfa], hfa)).unwrap();
+        assert_eq!(p.args[0].pieces[3].place, Fp(3));
+        assert_eq!((p.align, p.frame), (16, 0));
+    }
+    let p = classify(ARM.abi, &ls, &on_the_stack).unwrap();
+    assert_eq!((p.args[9].pieces[0].place, p.align), (Stack(16), 16));
+    let p = classify(DARWIN.abi, &ls, &on_the_stack).unwrap();
+    assert_eq!((p.args[9].pieces[0].place, p.align), (Stack(8), 16));
+}
+
+#[test]
 fn reject_wrong_mode_and_layout() {
     for t in [SYS, ARM] {
         let m = module(t);

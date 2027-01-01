@@ -29,8 +29,12 @@ pub struct Plan {
     pub args: Vec<Argument>,
     pub result: Vec<Piece>,
     pub frame: u32,
+    pub align: u32,
     pub xmm: Option<u8>,
 }
+
+pub const STACK_ALIGN: u32 = 16;
+const MAX_ALIGN: u32 = 65536;
 
 pub(super) fn round(n: u32, a: u32) -> u32 {
     (n + a - 1) & !(a - 1)
@@ -44,7 +48,7 @@ fn layout(ls: &[AbiStructLayout], t: AbiType) -> Result<(u32, u32)> {
         V128 => 16,
         Struct(id) => {
             let l = ls.get(id.0 as usize).ok_or(bad("unknown struct"))?;
-            if l.size == 0 || l.size > 65536 || !l.align.is_power_of_two() || l.align > 16 {
+            if l.size == 0 || l.size > 65536 || !l.align.is_power_of_two() || l.align > MAX_ALIGN {
                 return Err(bad("unsupported aggregate size or alignment"));
             }
             return Ok((l.size, l.align));
@@ -144,6 +148,27 @@ fn classes(ls: &[AbiStructLayout], t: AbiType, arm: bool) -> Result<Option<Vec<P
         }
     }
     Ok(Some(pieces))
+}
+
+fn place_copies(
+    ls: &[AbiStructLayout],
+    sig: &CallCSig,
+    args: &mut [Argument],
+    stack: &mut u32,
+) -> Result<u32> {
+    let mut widest = STACK_ALIGN;
+    for (argument, &ty) in args.iter_mut().zip(&sig.params) {
+        if argument.copy.is_some() {
+            let align = layout(ls, ty)?.1.max(STACK_ALIGN);
+            widest = widest.max(align);
+            *stack = round(*stack, align);
+            argument.copy = Some(*stack);
+            *stack = stack
+                .checked_add(round(argument.size, STACK_ALIGN))
+                .ok_or(bad("frame overflow"))?;
+        }
+    }
+    Ok(widest)
 }
 
 /// Classify a Win64 (Microsoft x64) call-site signature.
@@ -275,19 +300,12 @@ fn classify_win64(ls: &[AbiStructLayout], sig: &CallCSig) -> Result<Plan> {
             is_aggregate: matches!(t, Struct(_)),
         });
     }
-    for a in &mut args {
-        if a.copy.is_some() {
-            stack = round(stack, 16);
-            a.copy = Some(stack);
-            stack = stack
-                .checked_add(round(a.size, 16))
-                .ok_or(bad("frame overflow"))?;
-        }
-    }
+    let align = place_copies(ls, sig, &mut args, &mut stack)?;
     Ok(Plan {
         args,
         result,
-        frame: round(stack, 16),
+        frame: round(stack, align),
+        align,
         xmm: None,
     })
 }
@@ -313,6 +331,7 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
     let mut gp = 0;
     let mut fp = 0;
     let mut stack = 0;
+    let mut stack_align = STACK_ALIGN;
     let result = if sig.ret == Void {
         Vec::new()
     } else if let Some(p) = classes(ls, sig.ret, arm)? {
@@ -355,7 +374,7 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
             .count() as u8;
         let nf = pieces.len() as u8 - ng;
         let force_stack = darwin_arm && sig.fixed_args.is_some_and(|n| i >= n as usize);
-        if arm && !darwin_arm && ng > 0 && align == 16 && !indirect && !force_stack {
+        if arm && !darwin_arm && ng > 0 && align >= 16 && !indirect && !force_stack {
             gp = (gp + 1) & !1
         }
         if !force_stack && !pieces.is_empty() && gp + ng <= if arm { 8 } else { 6 } && fp + nf <= 8
@@ -384,13 +403,18 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
                 && !force_stack
                 && !indirect
                 && (in_fp_registers || !matches!(t, Struct(_)));
-            let align = if darwin_arm && in_fp_registers {
+            let align = if indirect {
+                8
+            } else if darwin_arm && in_fp_registers {
                 pieces[0].bytes
+            } else if arm {
+                align.min(STACK_ALIGN)
             } else {
                 align
             };
             let slot = if packs_tightly { align } else { align.max(8) };
-            stack = round(stack, if indirect { 8 } else { slot });
+            stack_align = stack_align.max(slot);
+            stack = round(stack, slot);
             pieces = vec![Piece {
                 place: Place::Stack(stack),
                 offset: 0,
@@ -411,19 +435,12 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
             is_aggregate: matches!(t, Struct(_)),
         });
     }
-    for a in &mut args {
-        if a.copy.is_some() {
-            stack = round(stack, 16);
-            a.copy = Some(stack);
-            stack = stack
-                .checked_add(round(a.size, 16))
-                .ok_or(bad("frame overflow"))?
-        }
-    }
+    let align = place_copies(ls, sig, &mut args, &mut stack)?.max(stack_align);
     Ok(Plan {
         args,
         result,
-        frame: round(stack, 16),
+        frame: round(stack, align),
+        align,
         xmm: (!arm && sig.fixed_args.is_some()).then_some(fp),
     })
 }

@@ -9,7 +9,7 @@ use crate::machine::machine_ir::{
     MachineStorageType, MachineValue, NativeCallCArg, NativeCallCTarget, MACHINE_FP_REG,
     NATIVE_CALL_WITHOUT_C_SIGNATURE,
 };
-use crate::native::{Place, Plan};
+use crate::native::{Place, Plan, STACK_ALIGN};
 use crate::object::RelocKind;
 use crate::target::{TargetAbi, TargetOs};
 use njvm_ir::AbiType;
@@ -1224,6 +1224,7 @@ impl<'a> X86_64Backend<'a> {
         let result_off = out_stack;
         let sret_off = result_off + 64;
         let target_off = sret_off + 16;
+        let caller_rsp_off = target_off + 8;
         let save_gp_off = target_off + 16;
         let save_fp_off = save_gp_off + save_gp_bytes;
         let mut frame = save_fp_off + save_fp_bytes;
@@ -1239,9 +1240,22 @@ impl<'a> X86_64Backend<'a> {
                 })
                 .ok_or_else(|| WasmError::internal("x86_64 NativeCallC frame overflow"))?;
         }
-        frame = round16(frame);
+        frame = frame.next_multiple_of(plan.align);
 
+        let realigns = plan.align > STACK_ALIGN;
+        if realigns {
+            enc::mov_rr_64(&mut self.core.text, X86Reg::RAX, X86Reg::RSP);
+        }
         emit_sub_rsp(&mut self.core.text, frame);
+        if realigns {
+            enc::and_ri_64(&mut self.core.text, X86Reg::RSP, -(plan.align as i32));
+            enc::store_64(
+                &mut self.core.text,
+                X86Reg::RSP,
+                caller_rsp_off as i32,
+                X86Reg::RAX,
+            );
+        }
 
         if save_volatiles {
             for (i, &g) in VOLATILE_GP.iter().enumerate() {
@@ -1578,7 +1592,16 @@ impl<'a> X86_64Backend<'a> {
             }
         }
 
-        emit_add_rsp(&mut self.core.text, frame);
+        if realigns {
+            enc::load_64(
+                &mut self.core.text,
+                X86Reg::RSP,
+                X86Reg::RSP,
+                caller_rsp_off as i32,
+            );
+        } else {
+            emit_add_rsp(&mut self.core.text, frame);
+        }
         Ok(())
     }
 }
