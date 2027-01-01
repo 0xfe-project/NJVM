@@ -23,7 +23,8 @@ type NSUInteger = usize;
 const MTL_RESOURCE_STORAGE_MODE_SHARED: NSUInteger = 0;
 const MTL_RESOURCE_USAGE_READ_WRITE: NSUInteger = 1 | 2;
 const MTL_LANGUAGE_VERSION_3_0: NSUInteger = 0x30000;
-const MTL_COMMAND_BUFFER_STATUS_ERROR: NSUInteger = 4;
+const MTL_COMMAND_BUFFER_STATUS_COMPLETED: NSUInteger = 4;
+const MTL_COMMAND_BUFFER_STATUS_ERROR: NSUInteger = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -412,7 +413,7 @@ pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u
     if !staging_buf.is_null() {
         msg0_void(staging_buf, sel(b"release\0"));
     }
-    if status == MTL_COMMAND_BUFFER_STATUS_ERROR {
+    if status == MTL_COMMAND_BUFFER_STATUS_ERROR || status != MTL_COMMAND_BUFFER_STATUS_COMPLETED {
         NJVM_GPU_ERR_DISPATCH
     } else {
         NJVM_GPU_OK
