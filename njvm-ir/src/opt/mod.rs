@@ -17,6 +17,7 @@ pub mod local;
 pub mod loops;
 mod noreturn;
 mod tail_call;
+mod thread_jumps;
 mod thread_locals;
 mod unroll;
 pub mod vectorize;
@@ -141,6 +142,9 @@ fn optimize_with_frame(f: &mut Function, level: Level, externs: Externs) -> bool
         round |= local::simplify(f, level.cse());
         round |= copies::expand(f, externs.functions, level.vectorize());
         round |= frame::promote(f, externs.globals);
+        if level.cse() {
+            round |= thread_jumps::body(f);
+        }
         if level.vectorize() {
             round |= unroll::body(f);
         }

@@ -625,6 +625,14 @@ pub(crate) fn for_each_expr(op: &Op, f: &mut dyn FnMut(&Expr)) {
     op_exprs!(op, f, iter)
 }
 
+pub(crate) fn replace_local(e: &mut Expr, local: u32, value: &Expr) {
+    if matches!(e, Expr::LocalGet(i) if *i == local) {
+        *e = value.clone();
+        return;
+    }
+    e.visit_operands_mut(&mut |operand| replace_local(operand, local, value));
+}
+
 /// Visit the root expressions of a single operation (excluding child bodies).
 pub fn for_each_expr_mut(op: &mut Op, f: &mut dyn FnMut(&mut Expr)) {
     op_exprs!(op, f, iter_mut)

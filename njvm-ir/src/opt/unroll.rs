@@ -1,41 +1,17 @@
 use crate::collections::Vec;
-use crate::computed_goto::{for_each_expr, for_each_expr_mut, visit_expr};
+use crate::computed_goto::{for_each_expr, for_each_expr_mut, replace_local, visit_expr};
 use crate::expr::Expr;
 use crate::module::Function;
 use crate::op::{LabelId, Op};
 use crate::types::ConstVal;
 
-use super::cfg;
+use super::cfg::{self, Jumps};
 use super::fold;
 use super::inline::{highest_label, retarget};
 use super::local;
 
 const MAX_TRIPS: usize = 8;
 const MAX_UNROLLED_OPS: usize = 256;
-
-struct Jumps {
-    sources: Vec<(LabelId, usize)>,
-}
-
-impl Jumps {
-    fn of(ops: &[Op]) -> Self {
-        let mut sources = Vec::new();
-        let mut targets = Vec::new();
-        for (at, o) in ops.iter().enumerate() {
-            targets.clear();
-            cfg::push_targets(o, &mut targets);
-            sources.extend(targets.iter().map(|target| (*target, at)));
-        }
-        sources.sort_unstable();
-        Jumps { sources }
-    }
-
-    fn to(&self, label: LabelId) -> &[(LabelId, usize)] {
-        let first = self.sources.partition_point(|(target, _)| *target < label);
-        let count = self.sources[first..].partition_point(|(target, _)| *target == label);
-        &self.sources[first..first + count]
-    }
-}
 
 struct CountedLoop {
     head: usize,
@@ -54,14 +30,6 @@ fn constant_i32(e: &Expr) -> Option<i32> {
         } => Some(*v),
         _ => None,
     }
-}
-
-fn replace_local(e: &mut Expr, local: u32, value: &Expr) {
-    if matches!(e, Expr::LocalGet(i) if *i == local) {
-        *e = value.clone();
-        return;
-    }
-    e.visit_operands_mut(&mut |operand| replace_local(operand, local, value));
 }
 
 fn with_local(e: &Expr, local: u32, value: &Expr) -> Expr {

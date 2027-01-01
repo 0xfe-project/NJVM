@@ -125,6 +125,30 @@ fn retarget(o: &mut Op, map: &dyn Fn(LabelId) -> LabelId) {
     }
 }
 
+pub(crate) struct Jumps {
+    sources: Vec<(LabelId, usize)>,
+}
+
+impl Jumps {
+    pub(crate) fn of(ops: &[Op]) -> Self {
+        let mut sources = Vec::new();
+        let mut targets = Vec::new();
+        for (at, o) in ops.iter().enumerate() {
+            targets.clear();
+            push_targets(o, &mut targets);
+            sources.extend(targets.iter().map(|target| (*target, at)));
+        }
+        sources.sort_unstable();
+        Jumps { sources }
+    }
+
+    pub(crate) fn to(&self, label: LabelId) -> &[(LabelId, usize)] {
+        let first = self.sources.partition_point(|(target, _)| *target < label);
+        let count = self.sources[first..].partition_point(|(target, _)| *target == label);
+        &self.sources[first..first + count]
+    }
+}
+
 pub(crate) fn ends_transfer(o: &Op) -> bool {
     matches!(
         o,
