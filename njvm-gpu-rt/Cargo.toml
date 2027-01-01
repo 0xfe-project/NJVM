@@ -1,0 +1,14 @@
+[package]
+name = "njvm-gpu-rt"
+version.workspace = true
+edition = "2021"
+license = "Apache-2.0"
+description = "Lightweight static GPU runtime for NJVM Fat Objects (Vulkan 1.2+ BDA / native Metal 3)"
+
+[lib]
+name = "njvm_gpu_rt"
+crate-type = ["staticlib", "rlib"]
+
+[dev-dependencies]
+njvm = { path = "../njvm" }
+njvm-ir = { path = "../njvm-ir" }

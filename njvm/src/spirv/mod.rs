@@ -1,4 +1,4 @@
-//! `njvm-spirv`: Vulkan 1.2+ SPIR-V 1.5 (`PhysicalStorageBuffer64`) backend for NJVM.
+//! Vulkan 1.2+ SPIR-V 1.5 (`PhysicalStorageBuffer64`) backend for NJVM.
 
 pub mod emit;
 pub mod spirv;

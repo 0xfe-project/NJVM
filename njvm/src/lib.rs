@@ -1,11 +1,18 @@
 //! Native NJVM v2 frontend. No Wasm representation or runtime is involved.
-#![no_std]
+#![cfg_attr(not(feature = "gpu"), no_std)]
+
+#[cfg(feature = "gpu")]
+pub mod gpu_embed;
+#[cfg(feature = "gpu")]
+pub mod spirv;
 pub use codegen_core::native::{NativeSsaFunction, NativeSsaModule};
 use codegen_core::{native, CodegenError, CompiledObject, TargetSpec};
 pub use codegen_core::{
     CompileInput, CompiledArtifact, NjvmCompileInput, OptimizationLevel, StaticDataInput,
 };
 use njvm_ir::{AbiType, CallCSig, ExternFunc, Module, Op};
+#[cfg(feature = "gpu")]
+pub use njvm_metal as metal;
 
 /// Run frontend-semantic pre-lowering transforms (computed-goto lowering,
 /// setjmp/longjmp libc expansion, and frontend NJVM-IR local/expression cleanup)
@@ -128,6 +135,22 @@ pub fn compile_artifact_with_options(
     static_data: codegen_core::collections::Vec<StaticDataInput>,
     function_sections: bool,
 ) -> Result<CompiledArtifact, CodegenError> {
+    #[cfg(feature = "gpu")]
+    if !input.gpu_kernels.is_empty() {
+        let embedded = gpu_embed::compile_gpu_kernels_for_target(target, input)?;
+        let host_mod = gpu_embed::slice_host_module(input);
+        let ssa = lower_to_ssa(target, &host_mod, level)?;
+        let mut artifact =
+            codegen_core::compile_artifact(CompileInput::NjvmNative(NjvmCompileInput {
+                module: ssa,
+                level,
+                static_data,
+                function_sections,
+            }))?;
+        gpu_embed::attach_gpu_kernels(&mut artifact, &embedded);
+        return Ok(artifact);
+    }
+
     let ssa = lower_to_ssa(target, input, level)?;
     codegen_core::compile_artifact(CompileInput::NjvmNative(NjvmCompileInput {
         module: ssa,

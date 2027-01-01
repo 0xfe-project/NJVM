@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use njvm_gpu_lower::{GpuExpr, GpuKernelFn, GpuMemWidth, GpuModule, GpuScalarType, GpuStmt};
 use njvm_ir::{AtomicOp, BinaryOp, ConstVal, GpuBarrierKind, GpuBuiltin, GpuScope, UnaryOp};
 
-use crate::spirv::*;
+use super::spirv::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpirvError {
