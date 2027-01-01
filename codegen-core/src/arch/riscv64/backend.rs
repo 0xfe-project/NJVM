@@ -1101,6 +1101,7 @@ impl<'a> Riscv64Backend<'a> {
             | MachineInstKind::AtomicStore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicCmpxchgPair { .. }
             | MachineInstKind::AtomicFence => {
                 return Err(WasmError::internal(
                     "atomic instructions not yet implemented on riscv64",

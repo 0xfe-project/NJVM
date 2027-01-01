@@ -228,6 +228,8 @@ macro_rules! for_each_primitive_op {
             NativePtrToInt => (1, 1),
             NativeIntToPtr => (1, 1),
             NativeMemcpy { size: u32 } => (2, 0),
+            NativeAtomicCopyPair => (2, 0),
+            NativeAtomicCmpxchgPair => (3, 1),
             NativeAtomicLoad { width: u8, offset: i32 } => (1, 1),
             NativeAtomicStore { width: u8, offset: i32 } => (2, 0),
             NativeVolatileLoadI8S { offset: i32 } => (1, 1),
@@ -670,7 +672,9 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::NativeStoreV128 { .. }
         | PrimitiveOpKind::NativeStoreLaneV128 { .. }
         | PrimitiveOpKind::NativeMemcpy { .. }
+        | PrimitiveOpKind::NativeAtomicCopyPair
         | PrimitiveOpKind::NativeAtomicStore { .. } => return None,
+        PrimitiveOpKind::NativeAtomicCmpxchgPair => ValueType::I32,
         PrimitiveOpKind::NativeAtomicLoad { width, .. }
         | PrimitiveOpKind::NativeAtomicRmw { width, .. }
         | PrimitiveOpKind::NativeAtomicCmpxchg { width, .. } => {

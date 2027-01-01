@@ -1198,6 +1198,52 @@ impl<'a> FunctionLowerer<'a> {
 
     /// Peels constant byte offsets from `ptr + const` chains so loads/stores use the
     /// hardware displacement directly instead of materializing an extra pointer value.
+    fn lower_atomic_pair(
+        &mut self,
+        op: njvm_ir::AtomicOp,
+        offset: u32,
+        object: &Expr,
+        value: Option<&Expr>,
+        replacement: Option<&Expr>,
+        dest: Option<u32>,
+    ) -> Result<()> {
+        use njvm_ir::AtomicOp;
+        let object = Expr::Binary {
+            op: BinaryOp::Add,
+            lhs: Box::new(object.clone()),
+            rhs: Box::new(Expr::Const {
+                ty: Type::U64,
+                val: ConstVal::I64(i64::from(offset)),
+            }),
+            ty: Type::Ptr,
+        };
+        let (object, _) = self.lower_expr(&object)?;
+        let (value, _) =
+            self.lower_expr(value.ok_or(bad("16-byte atomic misses the value's address"))?)?;
+        match (op, replacement, dest) {
+            (AtomicOp::Load, None, None) => {
+                self.emit_prim_void(P::NativeAtomicCopyPair, &[value, object])
+            }
+            (AtomicOp::Store, None, None) => {
+                self.emit_prim_void(P::NativeAtomicCopyPair, &[object, value])
+            }
+            (AtomicOp::Cmpxchg, Some(replacement), Some(dest)) => {
+                let (replacement, _) = self.lower_expr(replacement)?;
+                let exchanged = self.emit_prim(
+                    P::NativeAtomicCmpxchgPair,
+                    &[object, value, replacement],
+                    SsaType::I32,
+                )?;
+                *self
+                    .env
+                    .get_mut(dest as usize)
+                    .ok_or(bad("atomic dest out of range"))? = exchanged;
+                Ok(())
+            }
+            _ => Err(bad("unsupported 16-byte atomic op")),
+        }
+    }
+
     fn decompose_ptr_offset<'b>(mut ptr: &'b Expr, base_offset: u32) -> (&'b Expr, u32) {
         let mut total = u64::from(base_offset);
         fn const_u64_offset(e: &Expr) -> Option<u64> {
@@ -1659,6 +1705,17 @@ impl<'a> FunctionLowerer<'a> {
                     return Ok(false);
                 }
                 let ptr_expr = ptr.as_ref().ok_or(bad("native atomic missing ptr"))?;
+                if *width == 16 {
+                    self.lower_atomic_pair(
+                        *op,
+                        *offset,
+                        ptr_expr,
+                        val.as_ref(),
+                        replacement.as_ref(),
+                        *dest,
+                    )?;
+                    return Ok(false);
+                }
                 let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr_expr, *offset);
                 let (p, _) = self.lower_expr(base_ptr)?;
                 let off =
@@ -2799,6 +2856,11 @@ impl<'a> FunctionLowerer<'a> {
         if callee.args.iter().any(|argument| argument.copy.is_some()) {
             return Err(bad(
                 "tail call passes an aggregate through a copy in the caller's frame",
+            ));
+        }
+        if callee.align > STACK_ALIGN {
+            return Err(bad(
+                "tail call passes an aggregate the stack its caller received may misalign",
             ));
         }
         let func_index = self.func_index.ok_or(bad("tail call outside a function"))?;

@@ -60,6 +60,12 @@ impl<'a> X86_64Backend<'a> {
             | MachineInstKind::AtomicWait32 { .. }
             | MachineInstKind::AtomicWait64 { .. }
             | MachineInstKind::AtomicNotify { .. } => self.lower_atomic(inst),
+            MachineInstKind::AtomicCmpxchgPair { .. }
+            | MachineInstKind::NativeMemcpy {
+                as_one_pair: true, ..
+            } => Err(WasmError::internal(
+                "x86_64 backend has no 16-byte atomic instructions",
+            )),
             MachineInstKind::Load {
                 dst,
                 addr,
@@ -701,6 +707,7 @@ impl<'a> X86_64Backend<'a> {
                 dst_ptr,
                 src_ptr,
                 size,
+                as_one_pair: false,
             } => self.lower_native_memcpy_x64(*dst_ptr, *src_ptr, *size),
             MachineInstKind::NativeCallC {
                 target,

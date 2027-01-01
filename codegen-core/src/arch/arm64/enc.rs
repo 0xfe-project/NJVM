@@ -954,6 +954,15 @@ pub(crate) fn str_s_reg_uxtw(rt: Arm64FpReg, rn: Arm64Reg, rm: Arm64Reg) -> u32 
     fp_ldst_register_offset(0xbc20_4800, rt, rn, rm, false)
 }
 
+pub(crate) fn align_down_to_sp(rn: Arm64Reg, align: u32) -> u32 {
+    let cleared = align.trailing_zeros();
+    0x9240_0000
+        | ((64 - cleared) << 16)
+        | ((63 - cleared) << 10)
+        | (rn.index() << 5)
+        | abi::stack_reg().index()
+}
+
 pub(crate) fn stp_64(rt: Arm64Reg, rt2: Arm64Reg, rn: Arm64Reg, imm7: i32) -> u32 {
     load_store_pair(0xa900_0000, rt, rt2, rn, imm7)
 }
@@ -2482,6 +2491,14 @@ pub(crate) fn stlr(size: u32, rn: Arm64Reg, rt: Arm64Reg) -> u32 {
 
 /// LDAXR (load-acquire exclusive register).
 /// Encoding: size:2 0 0 1 0 0 0 0 1 0 1 1111 1 Rn:5 Rt:5
+pub(crate) fn caspal(first_expected: Arm64Reg, first_replacement: Arm64Reg, rn: Arm64Reg) -> u32 {
+    0x4860_fc00 | (first_expected.index() << 16) | (rn.index() << 5) | first_replacement.index()
+}
+
+pub(crate) fn ccmp_reg_64(rn: Arm64Reg, rm: Arm64Reg, flags_otherwise: u32, cond: Cond) -> u32 {
+    0xfa40_0000 | (rm.index() << 16) | ((cond as u32) << 12) | (rn.index() << 5) | flags_otherwise
+}
+
 pub(crate) fn ldaxr(size: u32, rn: Arm64Reg, rt: Arm64Reg) -> u32 {
     (size << 30)
         | (0b001000010 << 21)

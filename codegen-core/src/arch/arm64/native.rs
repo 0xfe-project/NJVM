@@ -14,7 +14,7 @@ use crate::machine::machine_ir::{
 use crate::machine::peephole::helpers::{visit_source_values, visit_terminator_source_regs};
 use crate::machine::peephole::visit_edges;
 use crate::machine::NativeMachineFunctionMeta;
-use crate::native::{Argument, Place, Plan};
+use crate::native::{Argument, Place, Plan, STACK_ALIGN};
 use crate::object::RelocKind;
 use njvm_ir::AbiType;
 
@@ -23,7 +23,7 @@ use super::backend::Arm64Backend;
 use super::enc;
 use super::native_moves::{
     emit_add_sub_imm64, emit_mem_copy, emit_mem_fp, emit_mem_gp, FpSource, GpSource, ParallelMoves,
-    Widening, DATA_SCRATCH,
+    Widening, ADDRESS_SCRATCH, DATA_SCRATCH,
 };
 use super::reg::{Arm64FpReg, Arm64Reg};
 
@@ -1105,13 +1105,26 @@ impl<'a> Arm64Backend<'a> {
         let save_volatiles = !self.native_ctx()?.meta.regalloc_handled_call_clobbers;
         let result_slot = scratch.bytes;
         let volatile_save = result_slot + 16;
-        let frame = if save_volatiles {
+        let caller_sp_slot = if save_volatiles {
             volatile_save + VOLATILE_GP_BYTES + VOLATILE_FP_BYTES
         } else {
             scratch.bytes
         };
+        let realigns = plan.align > STACK_ALIGN;
+        let frame = if realigns {
+            (caller_sp_slot + 16).next_multiple_of(plan.align)
+        } else {
+            caller_sp_slot
+        };
         if frame > 0 {
             emit_add_sub_imm64(&mut self.core.text, sp, sp, frame, true);
+        }
+        if realigns {
+            let text = &mut self.core.text;
+            text.emit_u32(enc::add_imm_64(ADDRESS_SCRATCH, sp, 0));
+            emit_add_sub_imm64(text, DATA_SCRATCH, ADDRESS_SCRATCH, frame, false);
+            text.emit_u32(enc::align_down_to_sp(ADDRESS_SCRATCH, plan.align));
+            emit_mem_gp(text, false, DATA_SCRATCH, sp, caller_sp_slot, 8);
         }
         if save_volatiles {
             self.move_volatile_registers(false, volatile_save);
@@ -1212,7 +1225,11 @@ impl<'a> Arm64Backend<'a> {
                 }
             }
         }
-        if frame > 0 {
+        if realigns {
+            let text = &mut self.core.text;
+            emit_mem_gp(text, true, DATA_SCRATCH, sp, caller_sp_slot, 8);
+            text.emit_u32(enc::add_imm_64(sp, DATA_SCRATCH, 0));
+        } else if frame > 0 {
             emit_add_sub_imm64(&mut self.core.text, sp, sp, frame, false);
         }
         Ok(())

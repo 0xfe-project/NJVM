@@ -15,7 +15,7 @@ use crate::{
 };
 use njvm_ir::{AbiType, CallCSig, Function, TargetLayout, Type};
 
-pub use abi::{classify, Argument, Piece, Place, Plan};
+pub use abi::{classify, Argument, Piece, Place, Plan, STACK_ALIGN};
 pub use ssa_lower::{
     lower_block_to_ssa, lower_function_to_ssa, lower_module_to_ssa, njvm_type_to_ssa,
     NativeSsaFunction, NativeSsaModule,

@@ -1437,6 +1437,52 @@ impl<'a> BlockLowerContext<'a> {
                         dst_ptr,
                         src_ptr,
                         size: *size,
+                        as_one_pair: false,
+                    },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeAtomicCopyPair => {
+                let (dst_arg, src_arg) = two_args(args)?;
+                let dst_ptr = self.lower_operand(dst_arg)?;
+                let src_ptr = self.lower_operand(src_arg)?;
+                for kind in [
+                    MachineInstKind::AtomicFence,
+                    MachineInstKind::NativeMemcpy {
+                        dst_ptr,
+                        src_ptr,
+                        size: 16,
+                        as_one_pair: true,
+                    },
+                    MachineInstKind::AtomicFence,
+                ] {
+                    self.emit_machine_inst(MachineInst { kind });
+                }
+                LeafLowering::InPlace
+            }
+            P::NativeAtomicCmpxchgPair => {
+                let (object, expected, replacement) = three_args(args)?;
+                let base = self.use_native_memory_pointer(object.unwrap_value())?;
+                let expected = MachineValue::Reg(self.use_value(expected.unwrap_value())?);
+                let replacement = MachineValue::Reg(self.use_value(replacement.unwrap_value())?);
+                let dst = self.borrow_free_gp_dynamic_regs(1)?[0];
+                let result = single_result(results)?;
+                let ty = lir_value_storage_type(self.program(), result);
+                let result = self.alloc_result_value(result)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::AtomicCmpxchgPair {
+                        dst,
+                        addr: MachineAddr { base, offset: 0 },
+                        expected,
+                        replacement,
+                    },
+                });
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::Move {
+                        owner: MachineRegOwner::LinearValue,
+                        ty,
+                        dst: result,
+                        src: MachineValue::Reg(dst),
                     },
                 });
                 LeafLowering::InPlace

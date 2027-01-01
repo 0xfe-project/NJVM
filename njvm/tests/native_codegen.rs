@@ -137,6 +137,201 @@ static void check_{name}({item} old, {item} given, {item} other) {{
     });
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn atomic_pair(op: AtomicOp) -> Function {
+    let (object, value, replacement, exchanged) = (0, 1, 2, 3);
+    let exchanges = op == AtomicOp::Cmpxchg;
+    Function {
+        params: list([Type::Ptr, Type::Ptr, Type::Ptr]),
+        locals: list([Type::I32]),
+        results: list([Type::I32]),
+        body: list([
+            Op::Atomic {
+                op,
+                width: 16,
+                offset: 16,
+                ptr: Some(Expr::LocalGet(object)),
+                val: Some(Expr::LocalGet(value)),
+                replacement: exchanges.then_some(Expr::LocalGet(replacement)),
+                dest: exchanges.then_some(exchanged),
+            },
+            Op::Return {
+                vals: list([Expr::LocalGet(exchanged)]),
+            },
+        ]),
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const PAIR_DRIVER: &str = "#include <pthread.h>
+typedef struct { _Alignas(16) unsigned long long low; unsigned long long high; } Pair;
+int pair_load(Pair *, Pair *, void *), pair_store(Pair *, Pair *, void *);
+int pair_exchange(Pair *, Pair *, Pair *);
+static _Atomic Pair items[2];
+enum { ROUNDS = 100000 };
+static int torn;
+static void *ours(void *unused) {
+  Pair seen;
+  for (int i = 0; i < ROUNDS; i++) {
+    pair_load((Pair *)items, &seen, 0);
+    Pair next;
+    do {
+      if (seen.high != ~seen.low) torn++;
+      next = (Pair){seen.low + 1, ~(seen.low + 1)};
+    } while (!pair_exchange((Pair *)items, &seen, &next));
+  }
+  return 0;
+}
+static void *theirs(void *unused) {
+  Pair seen = __c11_atomic_load(&items[1], 5), next;
+  for (int i = 0; i < ROUNDS; i++)
+    do {
+      if (seen.high != ~seen.low) torn++;
+      next = (Pair){seen.low + 1, ~(seen.low + 1)};
+    } while (!__c11_atomic_compare_exchange_strong(&items[1], &seen, next, 5, 5));
+  return 0;
+}
+int main(void) {
+  Pair zero = {0, ~0ull}, seen;
+  pair_store((Pair *)items, &zero, 0);
+  pthread_t threads[4];
+  for (int i = 0; i < 4; i++) pthread_create(&threads[i], 0, i % 2 ? ours : theirs, 0);
+  for (int i = 0; i < 4; i++) pthread_join(threads[i], 0);
+  pair_load((Pair *)items, &seen, 0);
+  if (torn || seen.low != 4 * ROUNDS || seen.high != ~seen.low) return 1;
+  Pair half = {seen.low, 0};
+  if (pair_exchange((Pair *)items, &half, &zero) || half.high != seen.high) return 2;
+  return 0;
+}";
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn sixteen_byte_atomics_work_with_those_of_the_c_compiler() {
+    let functions = [
+        ("pair_load", AtomicOp::Load),
+        ("pair_store", AtomicOp::Store),
+        ("pair_exchange", AtomicOp::Cmpxchg),
+    ];
+    for runner in Runner::available() {
+        let mut module = Module::with_target_layout(runner.layout());
+        for (name, op) in functions {
+            export(&mut module, name, atomic_pair(op));
+        }
+        for level in LEVELS {
+            if runner.target() == TargetSpec::darwin_arm64_aot() {
+                runner.run("atomic-pairs", &module, level, PAIR_DRIVER);
+            } else {
+                let error = runner.compile(&module, level).unwrap_err();
+                assert!(error.message.contains("AtomicWidth"), "{error:?}");
+            }
+        }
+    }
+}
+
+fn passes_on(module: &mut Module, layout: AbiStructLayout, leading: usize, name: &str) {
+    let aggregate = AbiType::Struct(AbiStructId(module.abi_structs.len() as u32));
+    module.abi_structs.push(layout);
+    let mut params = vec![AbiType::F64; leading];
+    params.extend([aggregate, AbiType::I32]);
+    let sig = CallCSig {
+        params: list(params),
+        ret: aggregate,
+        fixed_args: None,
+    };
+    let signature = module.call_c_sigs.len() as u32;
+    module.call_c_sigs.push(sig);
+    let func_idx = module.extern_funcs.len() as u32;
+    module.extern_funcs.push(ExternFunc {
+        name: format!("host_{name}").as_str().into(),
+        sig: signature,
+        noreturn: false,
+    });
+    let mut args: Vec<Expr> = (0..leading)
+        .map(|index| constant(Type::F64, index as i64))
+        .collect();
+    args.extend([Expr::LocalGet(1), constant(Type::I32, 7)]);
+    export(
+        module,
+        &format!("pass_{name}"),
+        Function {
+            params: list([Type::Ptr, Type::Ptr]),
+            locals: list([]),
+            results: list([]),
+            body: list([
+                Op::CallC {
+                    func_idx,
+                    sig_override: None,
+                    args: list(args),
+                    sret_dst: Some(Expr::LocalGet(0)),
+                    ret_local: None,
+                },
+                Op::Return { vals: list([]) },
+            ]),
+        },
+    );
+}
+
+#[test]
+fn aggregates_aligned_above_sixteen_bytes_reach_the_c_compiler() {
+    let mut driver = String::new();
+    let mut checks = String::new();
+    let mut shapes = Vec::new();
+    for (element, c_name, kind) in [
+        (AbiType::I64, "long long", "words"),
+        (AbiType::F64, "double", "doubles"),
+    ] {
+        for align in [32, 128] {
+            for leading in [0, 9] {
+                let name = format!("{kind}_{align}_{leading}");
+                let doubles: String = (0..leading).map(|i| format!("double a{i}, ")).collect();
+                let arrived: String = (0..leading).map(|i| format!(" || a{i} != {i}")).collect();
+                let count = align / 8;
+                writeln!(
+                    driver,
+                    "typedef struct {{ _Alignas({align}) {c_name} v[{count}]; }} T_{name};
+void pass_{name}(T_{name} *, T_{name} *);
+static int failed_{name} = 1;
+T_{name} host_{name}({doubles}T_{name} t, int last) {{
+  unsigned long address = (unsigned long)&t;
+  __asm__(\"\" : \"+r\"(address));
+  failed_{name} = last != 7 || address % {align}{arrived};
+  for (int i = 0; i < {count}; i++) {{ if (t.v[i] != i + 3) failed_{name} = 1; t.v[i] *= 2; }}
+  return t;
+}}
+static int check_{name}(void) {{
+  T_{name} in, out;
+  for (int i = 0; i < {count}; i++) in.v[i] = i + 3;
+  pass_{name}(&out, &in);
+  for (int i = 0; i < {count}; i++) if (in.v[i] != i + 3 || out.v[i] != 2 * i + 6) return 1;
+  return failed_{name};
+}}"
+                )
+                .unwrap();
+                writeln!(checks, "  failures += check_{name}();").unwrap();
+                let layout = AbiStructLayout {
+                    size: align,
+                    align,
+                    fields: list((0..count).map(|i| AbiField {
+                        ty: element,
+                        offset: i * 8,
+                    })),
+                };
+                shapes.push((name, layout, leading));
+            }
+        }
+    }
+    writeln!(
+        driver,
+        "int main(void) {{ int failures = 0;\n{checks}  return failures; }}"
+    )
+    .unwrap();
+    run_everywhere("over-aligned", &driver, |module| {
+        for (name, layout, leading) in &shapes {
+            passes_on(module, layout.clone(), *leading, name);
+        }
+    });
+}
+
 fn sums_a_constant_per_statement(statements: i64) -> Function {
     let (times, out) = (0, 1);
     let label = |id| Op::Label {

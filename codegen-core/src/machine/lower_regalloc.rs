@@ -1236,6 +1236,12 @@ fn visit_inst_source_regs(kind: &MachineInstKind, mut visit: impl FnMut(MachineR
             expected,
             replacement,
             ..
+        }
+        | MachineInstKind::AtomicCmpxchgPair {
+            addr,
+            expected,
+            replacement,
+            ..
         } => {
             visit(addr.base);
             visit_value_reg(expected, &mut visit);
