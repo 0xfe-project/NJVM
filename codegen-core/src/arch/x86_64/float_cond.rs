@@ -17,12 +17,13 @@ use crate::{
         MachineInstKind, MachineIntWidth, MachineReg, MachineStorageType, MachineTerminator,
         MachineValue,
     },
+    machine::register_liveness::RegisterLiveness,
 };
 
 use super::{
     backend::X86_64Backend,
     enc::{self, Cc},
-    narrow_equality::{dead_on_edge, dynamic_gp},
+    narrow_equality::dynamic_gp,
 };
 
 /// How a Wasm float comparison reads from the flags of one UCOMIS.
@@ -67,7 +68,7 @@ pub(super) struct FloatBranch {
 
 pub(super) fn float_compare_branch(
     block: &MachineBlock,
-    blocks: &[MachineBlock],
+    liveness: &RegisterLiveness,
 ) -> Option<FloatBranch> {
     let index = block.ops.len().checked_sub(1)?;
     let MachineInstKind::FloatCompare {
@@ -80,12 +81,7 @@ pub(super) fn float_compare_branch(
     else {
         return None;
     };
-    let MachineTerminator::Branch {
-        cond,
-        then_edge,
-        else_edge,
-    } = &block.terminator
-    else {
+    let MachineTerminator::Branch { cond, .. } = &block.terminator else {
         return None;
     };
     let negate = match *cond {
@@ -103,10 +99,7 @@ pub(super) fn float_compare_branch(
         }
         _ => return None,
     };
-    if !dynamic_gp(dst)
-        || !dead_on_edge(blocks, then_edge, dst)
-        || !dead_on_edge(blocks, else_edge, dst)
-    {
+    if !dynamic_gp(dst) || liveness.live_on_any_edge(&block.terminator, dst) {
         return None;
     }
     Some(FloatBranch {
@@ -494,14 +487,23 @@ mod tests {
             MachineBranchCond::Value(MachineValue::Reg(MachineReg(7))),
             false,
         );
-        let plan = float_compare_branch(&direct[0], &direct).expect("direct branch");
+        let plan = float_compare_branch(&direct[0], &RegisterLiveness::new(&direct))
+            .expect("direct branch");
         assert!(!plan.negate);
         assert_eq!(plan.index, 0);
         for swapped in [false, true] {
             let eqz = program(eq_zero(MachineCompareKind::Eq, swapped), false);
-            assert!(float_compare_branch(&eqz[0], &eqz).expect("eqz").negate);
+            assert!(
+                float_compare_branch(&eqz[0], &RegisterLiveness::new(&eqz))
+                    .expect("eqz")
+                    .negate
+            );
             let nez = program(eq_zero(MachineCompareKind::Ne, swapped), false);
-            assert!(!float_compare_branch(&nez[0], &nez).expect("nez").negate);
+            assert!(
+                !float_compare_branch(&nez[0], &RegisterLiveness::new(&nez))
+                    .expect("nez")
+                    .negate
+            );
         }
     }
 
@@ -511,13 +513,22 @@ mod tests {
             MachineBranchCond::Value(MachineValue::Reg(MachineReg(7))),
             true,
         );
-        assert_eq!(float_compare_branch(&live[0], &live), None);
+        assert_eq!(
+            float_compare_branch(&live[0], &RegisterLiveness::new(&live)),
+            None
+        );
         let ordered = program(eq_zero(MachineCompareKind::Lt, false), false);
-        assert_eq!(float_compare_branch(&ordered[0], &ordered), None);
+        assert_eq!(
+            float_compare_branch(&ordered[0], &RegisterLiveness::new(&ordered)),
+            None
+        );
         let other_reg = program(
             MachineBranchCond::Value(MachineValue::Reg(MachineReg(9))),
             false,
         );
-        assert_eq!(float_compare_branch(&other_reg[0], &other_reg), None);
+        assert_eq!(
+            float_compare_branch(&other_reg[0], &RegisterLiveness::new(&other_reg)),
+            None
+        );
     }
 }

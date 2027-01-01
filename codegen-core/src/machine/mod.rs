@@ -32,6 +32,7 @@ mod optimize;
 mod ownership;
 pub mod peephole;
 pub mod regalloc;
+pub(crate) mod register_liveness;
 pub mod validate;
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use crate::{
 
 #[cfg(any())]
 use crate::machine::low32_liveness::Low32DeadHiDefs;
+use crate::machine::register_liveness::RegisterLiveness;
 use crate::runtime_abi::CodegenModuleView;
 
 use super::helpers::{trap_kind_index, MACHINE_TRAP_KIND_COUNT};
@@ -77,6 +78,7 @@ pub struct CompilerCore<'a> {
     pub fp_reg_widths: collections::Vec<Option<MachineFloatWidth>>,
     #[cfg(any())]
     pub low32_dead_hi_defs: Low32DeadHiDefs,
+    pub(crate) liveness: RegisterLiveness<'a>,
     pub current_block: Option<MachineBlockId>,
     pub current_op_index: Option<usize>,
     pub current_edge_target: Option<MachineBlockId>,
@@ -170,6 +172,10 @@ impl<'a> CompilerCore<'a> {
             fp_reg_widths,
             #[cfg(any())]
             low32_dead_hi_defs,
+            liveness: RegisterLiveness::new(
+                body.mir_function()
+                    .map_or(&[], |function| &function.program.blocks),
+            ),
             current_block: None,
             current_op_index: None,
             current_edge_target: None,
@@ -223,6 +229,11 @@ impl<'a> CompilerCore<'a> {
 
     pub(crate) fn mir_blocks(&self) -> Result<&'a [MachineBlock], WasmError> {
         Ok(&self.mir_function()?.program.blocks)
+    }
+
+    pub(crate) fn dead_after(&self, op_index: usize, reg: MachineReg) -> bool {
+        self.current_block
+            .is_some_and(|block| !self.liveness.live_after(block, op_index, reg))
     }
 
     #[cfg(any())]

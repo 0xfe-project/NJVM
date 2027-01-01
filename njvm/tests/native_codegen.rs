@@ -884,6 +884,165 @@ int main(void) {
     });
 }
 
+fn returns_a_value_after_two_branches_meet(
+    computed: [Expr; 3],
+    condition: Expr,
+    stored: Expr,
+) -> Function {
+    let (out, first, second, returned) = (5, 6, 7, 8);
+    let store = |offset, val| Op::Store {
+        ty: MemType::I32,
+        ptr: Expr::LocalGet(out),
+        val,
+        offset,
+        align: 4,
+    };
+    let label = |id| Op::Label {
+        id,
+        params: list([]),
+    };
+    let set = |idx, val| Op::LocalSet { idx, val };
+    let [first_value, second_value, returned_value] = computed;
+    Function {
+        params: list([
+            Type::F64,
+            Type::Ptr,
+            Type::I32,
+            Type::I32,
+            Type::I32,
+            Type::Ptr,
+        ]),
+        locals: list([Type::I32, Type::I32, Type::I32]),
+        results: list([Type::I32]),
+        body: list([
+            set(first, first_value),
+            set(second, second_value),
+            set(returned, returned_value),
+            Op::JmpIf {
+                cond: condition,
+                target: 1,
+            },
+            store(4, stored.clone()),
+            Op::Jmp { target: 2 },
+            label(1),
+            store(0, stored),
+            label(2),
+            store(12, constant(Type::I32, 4)),
+            Op::Return {
+                vals: list([Expr::LocalGet(returned)]),
+            },
+        ]),
+    }
+}
+
+#[test]
+fn a_value_read_by_a_fused_instruction_survives_past_the_next_block() {
+    let driver = "typedef int function(double, const unsigned char *, int, int, int, int *);
+function below_one, same_byte, same_half, differing_bits, cleared_bits, chosen;
+static int expect(function *f, double x, int word, int other, int choose,
+                  int result, int first, int second) {
+  static const unsigned char bytes[] = {7, 9};
+  int out[4] = {0};
+  return f(x, bytes, word, other, choose, out) != result || out[0] != first ||
+         out[1] != second || out[3] != 4;
+}
+int main(void) {
+  if (expect(below_one, 0.5, 0, 9, 0, 1, 9, 0)) return 1;
+  if (expect(below_one, 2, 0, 9, 0, 0, 0, 9)) return 2;
+  if (expect(same_byte, 0, 0x107, 9, 0, 7, 9, 0)) return 3;
+  if (expect(same_byte, 0, 0x308, 9, 0, 8, 0, 9)) return 4;
+  if (expect(same_half, 0, 0x50907, 9, 0, 0x907, 9, 0)) return 5;
+  if (expect(same_half, 0, 0x50908, 9, 0, 0x908, 0, 9)) return 6;
+  if (expect(differing_bits, 0, 0x107, 9, 0, 0, 9, 0)) return 7;
+  if (expect(differing_bits, 0, 0x108, 9, 0, 15, 0, 9)) return 8;
+  if (expect(cleared_bits, 0, 12345, 99, 1, ~12345, 99 & ~12345, 0)) return 9;
+  if (expect(cleared_bits, 0, 12345, 99, 0, ~12345, 0, 99 & ~12345)) return 10;
+  if (expect(chosen, 0, 3, 4, 1, 1, 3, 0)) return 11;
+  if (expect(chosen, 0, 4, 3, 0, 0, 0, 3)) return 12;
+  return 0;
+}
+";
+    let (x, bytes, word, other, choose, first, second) = (0, 1, 2, 3, 4, 6, 7);
+    let get = Expr::LocalGet;
+    let int = |value| constant(Type::I32, value);
+    let binary = |op, lhs, rhs| Expr::binary(op, lhs, rhs, Type::I32);
+    let equal = |lhs, rhs| binary(BinaryOp::Eq, lhs, rhs);
+    let first_item = |from, width| Expr::Convert {
+        from,
+        to: Type::I32,
+        val: Box::new(load(width, get(bytes))),
+    };
+    run_everywhere("survives", driver, |module| {
+        let below_one = Expr::binary(BinaryOp::Lt, get(x), constant(Type::F64, 1), Type::F64);
+        let mut add = |name, computed, condition, stored| {
+            export(
+                module,
+                name,
+                returns_a_value_after_two_branches_meet(computed, condition, stored),
+            );
+        };
+        add(
+            "below_one",
+            [below_one, int(0), get(first)],
+            get(first),
+            get(other),
+        );
+        for (name, ty, width, mask) in [
+            ("same_byte", Type::U8, MemType::U8, 0xff),
+            ("same_half", Type::U16, MemType::U16, 0xffff),
+        ] {
+            add(
+                name,
+                [
+                    first_item(ty, width),
+                    binary(BinaryOp::And, get(word), int(mask)),
+                    get(second),
+                ],
+                equal(get(first), get(second)),
+                get(other),
+            );
+        }
+        add(
+            "differing_bits",
+            [
+                first_item(Type::U8, MemType::U8),
+                binary(
+                    BinaryOp::Xor,
+                    get(first),
+                    binary(BinaryOp::And, get(word), int(0xff)),
+                ),
+                get(second),
+            ],
+            equal(get(second), int(0)),
+            get(other),
+        );
+        add(
+            "cleared_bits",
+            [
+                binary(BinaryOp::Xor, get(word), int(-1)),
+                binary(BinaryOp::And, get(first), get(other)),
+                get(first),
+            ],
+            get(choose),
+            get(second),
+        );
+        add(
+            "chosen",
+            [
+                binary(BinaryOp::Lt, get(word), get(other)),
+                Expr::Select {
+                    cond: Box::new(get(first)),
+                    then_val: Box::new(get(word)),
+                    else_val: Box::new(get(other)),
+                },
+                get(first),
+            ],
+            get(choose),
+            get(second),
+        );
+    });
+}
+
 #[test]
 fn volatile_load_and_store_roundtrip_all_opt_levels() {
     let driver = r#"
