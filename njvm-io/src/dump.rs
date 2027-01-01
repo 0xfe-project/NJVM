@@ -228,8 +228,9 @@ impl Printer {
             self.line(format_args!("extern_funcs:"));
             self.nested(|p| {
                 for (i, ef) in m.extern_funcs.iter().enumerate() {
+                    let nr = if ef.noreturn { " noreturn" } else { "" };
                     p.line(format_args!(
-                        "extern_func {i} {:?}: sig {}",
+                        "extern_func {i} {:?}: sig {}{nr}",
                         ef.name, ef.sig
                     ));
                 }

@@ -212,6 +212,7 @@ pub struct CallCSig {
 pub struct ExternFunc {
     pub name: String,
     pub sig: u32,
+    pub noreturn: bool,
 }
 
 /// Compute kernel entry-point metadata for GPU targets.

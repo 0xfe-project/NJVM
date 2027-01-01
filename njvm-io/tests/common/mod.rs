@@ -300,10 +300,12 @@ pub fn native64_v2() -> Module {
     let printf_fn = mb.add_extern_func(ExternFunc {
         name: "printf".into(),
         sig: printf_sig,
+        noreturn: false,
     });
     let make_pair_fn = mb.add_extern_func(ExternFunc {
         name: "make_pair".into(),
         sig: make_pair_sig,
+        noreturn: false,
     });
     let stdout_glob = mb.add_extern_global(ExternGlobal {
         name: "stdout".into(),
@@ -370,6 +372,7 @@ pub fn tail_calls_and_overflow() -> Module {
     let step = mb.add_extern_func(ExternFunc {
         name: "step".into(),
         sig,
+        noreturn: false,
     });
     let unary = |body| func(vec![Type::I64], vec![Type::I64], vec![], body);
     let args = || vec![Expr::LocalGet(0)];

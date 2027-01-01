@@ -46,3 +46,47 @@ fn dump_round_trips_through_bytes() {
         );
     }
 }
+
+#[test]
+fn extern_func_noreturn_roundtrip_and_dump() {
+    use njvm_link::{AbiType, CallCSig, ExternFunc, ModuleBuilder, TargetLayout};
+
+    let mut mb = ModuleBuilder::with_target_layout(TargetLayout::linux_x86_64());
+    let sig = mb.add_call_c_sig(CallCSig {
+        params: vec![],
+        ret: AbiType::Void,
+        fixed_args: None,
+    });
+    mb.add_extern_func(ExternFunc {
+        name: "normal_fn".into(),
+        sig,
+        noreturn: false,
+    });
+    mb.add_extern_func(ExternFunc {
+        name: "fatal_fn".into(),
+        sig,
+        noreturn: true,
+    });
+    let m = mb.build();
+
+    let bytes = write_module(&m);
+    let back = read_module(&bytes).expect("read_module");
+    assert_eq!(back, m);
+    assert!(!back.extern_funcs[0].noreturn);
+    assert!(back.extern_funcs[1].noreturn);
+
+    let text = dump_module(&back, FORMAT_VERSION);
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| *l == r#"extern_func 0 "normal_fn": sig 0"#),
+        "{text}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| *l == r#"extern_func 1 "fatal_fn": sig 0 noreturn"#),
+        "{text}"
+    );
+}

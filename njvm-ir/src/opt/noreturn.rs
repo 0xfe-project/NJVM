@@ -23,9 +23,15 @@ impl NeverReturns {
             | Op::Drop {
                 val: Expr::Call { func_idx, .. },
             } => self.local[*func_idx as usize],
-            Op::CallC { func_idx, .. } | Op::ReturnCallC { func_idx, .. } => {
-                self.external[*func_idx as usize]
+            Op::CallC { func_idx, .. }
+            | Op::ReturnCallC { func_idx, .. }
+            | Op::LocalSet {
+                val: Expr::CallC { func_idx, .. },
+                ..
             }
+            | Op::Drop {
+                val: Expr::CallC { func_idx, .. },
+            } => self.external[*func_idx as usize],
             _ => false,
         }
     }
@@ -66,7 +72,11 @@ pub(crate) fn module(m: &mut Module) -> bool {
     let is_c_exit = |name: &str| C_FUNCTIONS_THAT_NEVER_RETURN.contains(&name);
     let mut known = NeverReturns {
         local: vec![false; m.functions.len()],
-        external: m.extern_funcs.iter().map(|f| is_c_exit(&f.name)).collect(),
+        external: m
+            .extern_funcs
+            .iter()
+            .map(|f| f.noreturn || is_c_exit(&f.name))
+            .collect(),
     };
     let mut changed = false;
     let mut learned = true;
@@ -81,4 +91,85 @@ pub(crate) fn module(m: &mut Module) -> bool {
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::collections::vec;
+    use crate::opt::{optimize_module, Level};
+    use crate::{
+        AbiType, CallCSig, ConstVal, Expr, ExternFunc, Function, Module, Op, TargetLayout, Type,
+    };
+
+    #[test]
+    fn custom_extern_noreturn_truncates_and_propagates_to_local_callers() {
+        let mut m = Module::with_target_layout(TargetLayout::linux_x86_64());
+        m.call_c_sigs.push(CallCSig {
+            params: vec![],
+            ret: AbiType::Void,
+            fixed_args: None,
+        });
+        m.extern_funcs.push(ExternFunc {
+            name: "custom_fatal".into(),
+            sig: 0,
+            noreturn: true,
+        });
+
+        // func 0: calls custom_fatal, followed by dead return 1
+        let mut fatal_wrapper = Function::new(vec![], vec![Type::I32], vec![]);
+        fatal_wrapper.body = vec![
+            Op::CallC {
+                func_idx: 0,
+                sig_override: None,
+                args: vec![],
+                sret_dst: None,
+                ret_local: None,
+            },
+            Op::Return {
+                vals: vec![Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(1),
+                }],
+            },
+        ];
+
+        // func 1: calls func 0, followed by dead return 2
+        let mut caller = Function::new(vec![], vec![Type::I32], vec![Type::I32]);
+        caller.body = vec![
+            Op::LocalSet {
+                idx: 0,
+                val: Expr::Call {
+                    func_idx: 0,
+                    args: vec![],
+                },
+            },
+            Op::Return {
+                vals: vec![Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(2),
+                }],
+            },
+        ];
+
+        m.functions.push(fatal_wrapper);
+        m.functions.push(caller);
+        crate::verify_module(&m).unwrap();
+
+        assert!(optimize_module(&mut m, Level::O1));
+        crate::verify_module(&m).unwrap();
+
+        // Dead Return after CallC(custom_fatal) must be truncated to Unreachable.
+        assert!(matches!(m.functions[0].body.last(), Some(Op::Unreachable)));
+        assert!(!m.functions[0]
+            .body
+            .iter()
+            .any(|op| matches!(op, Op::Return { .. })));
+
+        // Propagated noreturn: dead Return in caller must also be truncated to Unreachable.
+        assert!(matches!(m.functions[1].body.last(), Some(Op::Unreachable)));
+        assert!(!m.functions[1]
+            .body
+            .iter()
+            .any(|op| matches!(op, Op::Return { .. })));
+    }
 }

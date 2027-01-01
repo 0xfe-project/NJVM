@@ -26,6 +26,7 @@ fn build_cross_module(layout: TargetLayout) -> (Module, Vec<u8>) {
     m.extern_funcs.push(ExternFunc {
         name: "printf".into(),
         sig: 0,
+        noreturn: false,
     });
 
     // Func 0: add6(i64 x 6) -> i64

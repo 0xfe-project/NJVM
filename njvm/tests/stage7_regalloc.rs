@@ -65,6 +65,7 @@ fn build_stress_native_module(target: TargetSpec) -> Module {
     m.extern_funcs.push(ExternFunc {
         name: "clobber_and_check_align".into(),
         sig: sig_idx,
+        noreturn: false,
     });
 
     // 1. stress_spill_reload_int(a0, a1, a2, a3) -> i64

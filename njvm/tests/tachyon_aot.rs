@@ -67,6 +67,7 @@ fn build_func_addr_module(layout: TargetLayout) -> Module {
     m.extern_funcs.push(ExternFunc {
         name: "invoke_cb".into(),
         sig: 0,
+        noreturn: false,
     });
 
     // func 0: helper_add_mul(a: i64, b: i64) -> i64 { return a * 3 + b; }

@@ -1191,12 +1191,16 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
                 }
             }
             let new_ef = if let Some(&existing) = ext_func_intern.get(&ef.name) {
+                if ef.noreturn {
+                    merged.extern_funcs[existing as usize].noreturn = true;
+                }
                 existing
             } else {
                 let id = merged.extern_funcs.len() as u32;
                 merged.extern_funcs.push(ExternFunc {
                     name: ef.name.clone(),
                     sig: mapped_sig,
+                    noreturn: ef.noreturn,
                 });
                 ext_func_intern.insert(ef.name.clone(), id);
                 id

@@ -146,6 +146,7 @@ fn call_c_direct_and_index_shift() {
     m.extern_funcs.push(ExternFunc {
         name: "c_add".into(),
         sig: 0,
+        noreturn: false,
     });
 
     let wasm = emit(&m).expect("emit CallC module");
@@ -186,6 +187,7 @@ fn call_c_reuses_existing_env_import() {
     m.extern_funcs.push(ExternFunc {
         name: "abs".into(),
         sig: 0,
+        noreturn: false,
     });
 
     let wasm = emit(&m).expect("emit reused import");
@@ -240,6 +242,7 @@ fn call_c_struct_sret_and_byval() {
     m.extern_funcs.push(ExternFunc {
         name: "pair_flip".into(),
         sig: 0,
+        noreturn: false,
     });
 
     let wasm = emit(&m).expect("emit struct CallC");
@@ -271,6 +274,7 @@ fn call_c_variadic_zero_and_multiple_varargs() {
     m.extern_funcs.push(ExternFunc {
         name: "printf".into(),
         sig: 0,
+        noreturn: false,
     });
     let wasm = emit(&m).expect("emit variadic with 0 varargs");
     validate_wasm(&wasm);
@@ -323,6 +327,7 @@ fn call_c_variadic_zero_and_multiple_varargs() {
     m2.extern_funcs.push(ExternFunc {
         name: "printf".into(),
         sig: 0,
+        noreturn: false,
     });
     let wasm2 = emit(&m2).expect("emit variadic with 2 varargs");
     validate_wasm(&wasm2);
@@ -831,6 +836,7 @@ fn unary_i64_module(tail: Op, extern_step: bool) -> Module {
         mb.add_extern_func(ExternFunc {
             name: "step".into(),
             sig,
+            noreturn: false,
         });
     }
     let mut body = vec![];
