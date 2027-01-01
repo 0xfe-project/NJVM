@@ -333,7 +333,12 @@ pub(crate) fn compile_native_function<'a, A: ArchBackend<'a>>(
 
     b.lower_native_prologue()?;
 
-    let block_layout = b.core().block_layout()?;
+    let block_layout: collections::Vec<MachineBlockId> = b
+        .core()
+        .mir_blocks()?
+        .iter()
+        .map(|block| block.id)
+        .collect();
     let is_loop_header = {
         let function = b.core().mir_function()?;
         loop_headers(&function.program.blocks, function.program.entry)

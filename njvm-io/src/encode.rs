@@ -280,12 +280,17 @@ pub(crate) fn encode_module_meta(module: &Module, strtab: &mut StringTable) -> V
     out.push(module.extern_tls_globals.len() as u32);
     out.extend_from_slice(&module.extern_tls_globals);
 
-    if !module.inline_hints.is_empty() {
+    if !module.inline_hints.is_empty() || !module.cold_functions.is_empty() {
         out.push(module.inline_hints.len() as u32);
         for &(func_idx, hint) in &module.inline_hints {
             out.push(func_idx);
             out.push(encode_inline_hint(hint));
         }
+    }
+
+    if !module.cold_functions.is_empty() {
+        out.push(module.cold_functions.len() as u32);
+        out.extend_from_slice(&module.cold_functions);
     }
 
     out
@@ -357,17 +362,23 @@ pub(crate) fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<
     }
 
     out.push(module.extern_funcs.len() as u32);
-    for ExternFunc {
-        name,
-        sig,
-        noreturn,
-    } in &module.extern_funcs
+    for (
+        index,
+        ExternFunc {
+            name,
+            sig,
+            noreturn,
+        },
+    ) in module.extern_funcs.iter().enumerate()
     {
         out.push(strtab.intern(name));
         out.push(*sig);
         let mut flags = 0u32;
         if *noreturn {
             flags |= EXTERN_FUNC_NORETURN;
+        }
+        if module.cold_extern_funcs.contains(&(index as u32)) {
+            flags |= EXTERN_FUNC_COLD;
         }
         out.push(flags);
     }

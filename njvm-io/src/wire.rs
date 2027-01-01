@@ -84,6 +84,7 @@ pub const DATA_SYM_IS_LOCAL: u32 = 1 << 3;
 
 /// ExternFunc flag bits.
 pub const EXTERN_FUNC_NORETURN: u32 = 1 << 0;
+pub const EXTERN_FUNC_COLD: u32 = 1 << 1;
 
 /// Expr opcodes (0x0001..0x00FF).
 pub const EXPR_CONST: u16 = 0x0001;

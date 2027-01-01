@@ -319,6 +319,7 @@ pub fn lower_native_ssa_module(
                 is_native: true,
                 input_config: use_virtual_regalloc.then_some(virtual_backend),
                 native_abi: native_ssa.target.native_abi_regs().with_entry_params(meta),
+                rarely_called: Some(&native_ssa.rarely_called),
             },
         );
         if use_virtual_regalloc && !outcome.record.whole_function {

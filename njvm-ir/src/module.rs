@@ -277,6 +277,8 @@ pub struct Module {
     /// Indices into `extern_globals` that refer to ELF/native thread-local (`STT_TLS`) symbols.
     pub extern_tls_globals: Vec<u32>,
     pub inline_hints: Vec<(u32, InlineHint)>,
+    pub cold_functions: Vec<u32>,
+    pub cold_extern_funcs: Vec<u32>,
     /// Optional native thread-local initialized data (`.tdata`) bytes.
     pub tls_data: Vec<u8>,
     /// Optional native thread-local zero-initialized size (`.tbss`) in bytes.
@@ -332,6 +334,8 @@ impl Module {
             func_c_abi_sigs: Vec::new(),
             extern_tls_globals: Vec::new(),
             inline_hints: Vec::new(),
+            cold_functions: Vec::new(),
+            cold_extern_funcs: Vec::new(),
             tls_data: Vec::new(),
             tls_bss_size: 0,
             gpu_kernels: Vec::new(),
