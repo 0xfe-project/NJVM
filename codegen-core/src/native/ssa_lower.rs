@@ -16,6 +16,7 @@
 
 use super::*;
 use crate::collections::{vec, Vec};
+use crate::machine::RarelyCalled;
 use crate::middle::frame::{FrameSlot, FrameSpan};
 use crate::middle::ssa_ir::core::{AddressSpace, Type as SsaType};
 use crate::middle::ssa_ir::ir::{
@@ -53,6 +54,7 @@ pub struct NativeSsaModule {
     pub export_aliases: Vec<(u32, alloc::string::String)>,
     /// External function symbol names indexed by `extern_func_idx`.
     pub extern_funcs: Vec<alloc::string::String>,
+    pub rarely_called: RarelyCalled,
     /// External global symbol names indexed by `global_idx`.
     pub extern_globals: Vec<alloc::string::String>,
     /// Parallel to `extern_globals`: true when the global is thread-local (`STT_TLS`).
@@ -297,6 +299,7 @@ pub fn lower_module_to_ssa(
         functions,
         export_aliases,
         extern_funcs,
+        rarely_called: RarelyCalled::in_module(module),
         extern_globals,
         extern_globals_tls,
         abi_structs: module.abi_structs.clone(),

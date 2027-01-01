@@ -21,13 +21,13 @@ pub fn optimize_function(function: &mut MachineFunction, config: BackendConfig) 
 pub fn optimize_function_with_regalloc(
     function: &mut MachineFunction,
     config: BackendConfig,
-    run_cfg: super::regalloc::RegallocRunConfig,
+    run_cfg: super::regalloc::RegallocRunConfig<'_>,
 ) -> super::regalloc::RegallocOutcome {
     let pre_cfg = run_cfg.input_config.unwrap_or(config);
     peephole::optimize(&mut function.program, pre_cfg);
     let outcome = super::regalloc::allocate_machine_program(&mut function.program, config, run_cfg);
-    if run_cfg.is_native && outcome.record.whole_function {
-        super::layout::arrange_blocks(&mut function.program);
+    if run_cfg.is_native {
+        super::layout::arrange_blocks(&mut function.program, run_cfg.rarely_called);
     }
     // Note: do NOT run full peephole::optimize after regalloc2, because whole-function
     // regalloc2 clears non-entry block.params and edge.args (materializing edge moves as

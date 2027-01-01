@@ -2031,3 +2031,108 @@ fn stack_storage_is_aligned_as_it_asks() {
         }
     });
 }
+
+fn calls_a_cold_function_in_a_loop(module: &mut Module) -> Function {
+    let signature = u32::try_from(module.call_c_sigs.len()).unwrap();
+    module.call_c_sigs.push(CallCSig {
+        params: list([AbiType::I64, AbiType::F64, AbiType::I64]),
+        ret: AbiType::I64,
+        fixed_args: None,
+    });
+    let rescue = u32::try_from(module.extern_funcs.len()).unwrap();
+    module.extern_funcs.push(ExternFunc {
+        name: "rescue".into(),
+        sig: signature,
+        noreturn: false,
+    });
+    module.cold_extern_funcs.push(rescue);
+    let (rounds, every, sum, scale, at) = (0, 1, 2, 3, 4);
+    let local = Expr::LocalGet;
+    let whole = |op, lhs, rhs| Expr::binary(op, lhs, rhs, Type::I64);
+    let set = |idx, val| Op::LocalSet { idx, val };
+    let label = |id| Op::Label {
+        id,
+        params: list([]),
+    };
+    let one = || constant(Type::I64, 1);
+    Function {
+        params: list([Type::I64, Type::I64, Type::I64, Type::F64]),
+        locals: list([Type::I64]),
+        results: list([Type::I64]),
+        body: list([
+            set(at, constant(Type::I64, 0)),
+            label(0),
+            Op::JmpIf {
+                cond: whole(BinaryOp::Ge, local(at), local(rounds)),
+                target: 3,
+            },
+            Op::JmpIf {
+                cond: whole(
+                    BinaryOp::Ne,
+                    whole(BinaryOp::And, local(at), local(every)),
+                    constant(Type::I64, 0),
+                ),
+                target: 1,
+            },
+            Op::CallC {
+                func_idx: rescue,
+                sig_override: None,
+                args: list([local(at), local(scale), local(sum)]),
+                sret_dst: None,
+                ret_local: Some(sum),
+            },
+            label(1),
+            set(
+                sum,
+                whole(
+                    BinaryOp::Add,
+                    whole(BinaryOp::Mul, local(sum), constant(Type::I64, 3)),
+                    local(at),
+                ),
+            ),
+            set(
+                scale,
+                Expr::binary(
+                    BinaryOp::Add,
+                    local(scale),
+                    constant(Type::F64, 1),
+                    Type::F64,
+                ),
+            ),
+            set(at, whole(BinaryOp::Add, local(at), one())),
+            Op::Jmp { target: 0 },
+            label(3),
+            Op::Return {
+                vals: list([whole(BinaryOp::Add, local(sum), local(every))]),
+            },
+        ]),
+    }
+}
+
+#[test]
+fn values_held_across_a_cold_call_come_back_from_it() {
+    let driver = "long long folds(long long rounds, long long every, long long sum, double scale);
+long long rescue(long long at, double scale, long long sum) {
+  volatile double held[40];
+  for (int i = 0; i < 40; i++) held[i] = at * i + scale;
+  return sum + at * 7 + (long long)(held[39] * 2);
+}
+int main(void) {
+  for (long long every = 0; every < 9; every++) {
+    long long sum = 5;
+    double scale = 0.5;
+    for (long long at = 0; at < 20; at++) {
+      if (!(at & every)) sum = rescue(at, scale, sum);
+      sum = sum * 3 + at;
+      scale += 1;
+    }
+    if (folds(20, every, 5, 0.5) != sum + every) return (int)every + 1;
+  }
+  return 0;
+}
+";
+    run_everywhere("cold_call", driver, |module| {
+        let function = calls_a_cold_function_in_a_loop(module);
+        export(module, "folds", function);
+    });
+}

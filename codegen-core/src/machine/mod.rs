@@ -32,6 +32,7 @@ pub mod machine_ir;
 mod optimize;
 mod ownership;
 pub mod peephole;
+mod rarely_run;
 pub mod regalloc;
 pub(crate) mod register_liveness;
 pub mod validate;
@@ -53,6 +54,7 @@ pub use lower_native::{
     lower_native_ssa_module, LoweredNativeMachineModule, NativeMachineFunctionMeta,
 };
 pub use optimize::{optimize_function, optimize_function_with_regalloc, optimize_module};
+pub use rarely_run::RarelyCalled;
 pub use regalloc::{
     FunctionRegallocRecord, NativeAbiRegs, RegallocOutcome, RegallocRunConfig, SpillArea,
 };
