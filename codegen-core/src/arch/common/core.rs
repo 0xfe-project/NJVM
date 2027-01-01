@@ -21,7 +21,7 @@ use super::text_emitter::TextEmitter;
 use super::types::DebugRegion;
 use super::types::{
     ConstPoolPatch, DirectCallPatch, EdgeStub, FunctionArtifact, HostSymbolPatch, LocalPtrPatch,
-    NativeFunctionEmitContext, NativeRelocPatch, PendingLocalPtrPatch,
+    NativeFunctionEmitContext, NativeRelocPatch, PendingLocalPtrPatch, TableEntry,
 };
 
 /// Function body source for a backend emission pass.
@@ -68,6 +68,7 @@ pub struct CompilerCore<'a> {
     pub edge_stubs: collections::Vec<EdgeStub>,
     pub resolved_ptr_patches: collections::Vec<LocalPtrPatch>,
     pub local_ptr_patches: collections::Vec<PendingLocalPtrPatch>,
+    pub table_entries: collections::Vec<TableEntry>,
     pub direct_call_patches: collections::Vec<DirectCallPatch>,
     pub const_pool_patches: collections::Vec<ConstPoolPatch>,
     pub host_symbol_patches: collections::Vec<HostSymbolPatch>,
@@ -161,6 +162,7 @@ impl<'a> CompilerCore<'a> {
             edge_stubs: collections::Vec::new(),
             resolved_ptr_patches: collections::Vec::new(),
             local_ptr_patches: collections::Vec::new(),
+            table_entries: collections::Vec::new(),
             direct_call_patches: collections::Vec::new(),
             const_pool_patches: collections::Vec::new(),
             host_symbol_patches: collections::Vec::new(),
@@ -690,15 +692,43 @@ impl<'a> CompilerCore<'a> {
         Ok(())
     }
 
+    pub(crate) fn emit_table_of_offsets(&mut self, labels: &[usize]) -> usize {
+        let table_offset = self.text.len();
+        for &target_label in labels {
+            let entry_offset = self.text.emit_u32(0);
+            self.table_entries.push(TableEntry {
+                entry_offset,
+                table_offset,
+                target_label,
+            });
+        }
+        table_offset
+    }
+
+    fn resolve_table_entries(&mut self) -> Result<(), WasmError> {
+        for entry in &self.table_entries {
+            let target = self
+                .labels
+                .get(entry.target_label)
+                .and_then(|offset| *offset)
+                .ok_or_else(|| WasmError::internal("jump table target label is unresolved"))?;
+            let distance = i32::try_from(target as i64 - entry.table_offset as i64)
+                .map_err(|_| WasmError::internal("jump table target is out of range"))?;
+            self.text.patch_i32(entry.entry_offset, distance);
+        }
+        Ok(())
+    }
+
     // ── Artifact extraction ──────────────────────────────────────────────
 
     /// Resolve pending local-ptr patches and build the final artifact.
     pub(crate) fn finish_artifact(
-        self,
+        mut self,
         internal_entry_offset: usize,
         body_local_error_offset: usize,
         #[cfg(debug_assertions)] debug_regions: collections::Vec<DebugRegion>,
     ) -> Result<FunctionArtifact, WasmError> {
+        self.resolve_table_entries()?;
         let mut local_ptr_patches = self.resolved_ptr_patches;
         local_ptr_patches.reserve(self.local_ptr_patches.len());
         for patch in &self.local_ptr_patches {

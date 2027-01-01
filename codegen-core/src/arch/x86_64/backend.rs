@@ -86,6 +86,7 @@ pub struct X86_64Backend<'a> {
     /// body next to the FP literal pool so table data never sits in the
     /// instruction stream between a dispatch and its handlers.
     pub(super) pending_jump_tables: collections::Vec<PendingJumpTable>,
+    pub(super) pending_offset_tables: collections::Vec<PendingOffsetTable>,
     /// 1-slot peephole lookahead for load+ALU, compare+select, and GP
     /// address snapshots immediately followed by a narrow load.
     /// `emit_inst_at` proves each pair before lowering it together.
@@ -105,6 +106,11 @@ pub struct X86_64Backend<'a> {
 /// table's address, and the resolved edge label for every entry.
 pub(super) struct PendingJumpTable {
     pub(super) base_imm_offset: usize,
+    pub(super) entry_labels: collections::Vec<usize>,
+}
+
+pub(super) struct PendingOffsetTable {
+    pub(super) displacement_offset: usize,
     pub(super) entry_labels: collections::Vec<usize>,
 }
 
@@ -241,6 +247,7 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
             int_flags: None,
             overflow_flags_at: None,
             pending_jump_tables: collections::Vec::new(),
+            pending_offset_tables: collections::Vec::new(),
             pending_op: None,
             narrow_equality: None,
             branch_load_compare: None,
@@ -299,6 +306,13 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
                     );
                 }
             }
+        }
+        for table in core::mem::take(&mut self.pending_offset_tables) {
+            while self.core.text.len() % 4 != 0 {
+                self.core.text.emit_u8(0);
+            }
+            let table_offset = self.core.emit_table_of_offsets(&table.entry_labels);
+            enc::patch_rel32(&mut self.core.text, table.displacement_offset, table_offset);
         }
         if self.fp_literals.is_empty() {
             return Ok(());
