@@ -26,7 +26,7 @@ pub(crate) fn is_signed(ty: Type) -> bool {
     matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
 }
 
-fn read_int(val: ConstVal, ty: Type) -> Option<u64> {
+pub(super) fn read_int(val: ConstVal, ty: Type) -> Option<u64> {
     let bits = int_bits(ty)?;
     let raw = match val {
         ConstVal::I32(v) => v as u32 as u64,
@@ -351,7 +351,7 @@ pub(crate) fn eval_convert(from: Type, to: Type, val: ConstVal) -> Option<ConstV
     float_const(to, f64_of(val)?)
 }
 
-fn as_const(e: &Expr) -> Option<(Type, ConstVal)> {
+pub(super) fn as_const(e: &Expr) -> Option<(Type, ConstVal)> {
     match e {
         Expr::Const { ty, val } => Some((*ty, *val)),
         _ => None,
