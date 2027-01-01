@@ -301,6 +301,7 @@ fn block_functions(name: &str, contents: AbiType, len: i64, module: &mut Module)
     module.extern_funcs.push(ExternFunc {
         name: name.into(),
         sig: module.call_c_sigs.len() as u32,
+        noreturn: false,
     });
     module.call_c_sigs.push(CallCSig {
         params: list([AbiType::Ptr, contents, AbiType::I64]),
@@ -808,6 +809,7 @@ fn leaves_early_or_calls(module: &mut Module) -> Function {
     module.extern_funcs.push(ExternFunc {
         name: "combine".into(),
         sig: signature,
+        noreturn: false,
     });
     let param = Expr::LocalGet;
     let add = |lhs, rhs| Expr::binary(BinaryOp::Add, lhs, rhs, Type::I64);

@@ -169,10 +169,12 @@ fn fixture(t: TargetSpec) -> Module {
         ExternFunc {
             name: "twice".into(),
             sig: 0,
+            noreturn: false,
         },
         ExternFunc {
             name: "sum".into(),
             sig: 1,
+            noreturn: false,
         },
     ];
     add(
@@ -520,6 +522,7 @@ fn c_abi_int_fp_v128_stack_align_and_callee_saved() {
         m.extern_funcs.push(ExternFunc {
             name: "c_check_align_helper".into(),
             sig: helper_sig,
+            noreturn: false,
         });
         let mutate_sig = m.call_c_sigs.len() as u32;
         m.call_c_sigs.push(CallCSig {
@@ -530,6 +533,7 @@ fn c_abi_int_fp_v128_stack_align_and_callee_saved() {
         m.extern_funcs.push(ExternFunc {
             name: "c_mutate_i32".into(),
             sig: mutate_sig,
+            noreturn: false,
         });
         m.extern_globals.push(ExternGlobal {
             name: "__wcc_frame_16".into(),
@@ -1102,6 +1106,7 @@ fn jit_executes_merged_nir_cross_module_call() {
     mod_a.extern_funcs.push(ExternFunc {
         name: "helper".into(),
         sig: 0,
+        noreturn: false,
     });
     let mut entry = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::I32]);
     entry.body = vec![

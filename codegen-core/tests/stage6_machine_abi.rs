@@ -330,6 +330,7 @@ fn native_machine_ir_covers_frame_extern_global_sret_variadic_stack_args_and_sim
         m.extern_funcs.push(ExternFunc {
             name: "ext_variadic".into(),
             sig: var_sig,
+            noreturn: false,
         });
         m.extern_globals.push(ExternGlobal {
             name: "__wcc_frame_64".into(),

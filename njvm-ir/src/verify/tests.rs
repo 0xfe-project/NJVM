@@ -1423,10 +1423,12 @@ fn ok_and_err_v2_call_c_and_abi_structs() {
     let div_fn = mb.add_extern_func(ExternFunc {
         name: "div".into(),
         sig: div_sig,
+        noreturn: false,
     });
     let printf_fn = mb.add_extern_func(ExternFunc {
         name: "printf".into(),
         sig: printf_base,
+        noreturn: false,
     });
     mb.add_function(func(
         vec![Type::Ptr, Type::Ptr],
@@ -1496,6 +1498,7 @@ fn ok_and_err_v2_call_c_and_abi_structs() {
     let fidx = mb_bad.add_extern_func(ExternFunc {
         name: "f".into(),
         sig,
+        noreturn: false,
     });
     mb_bad.add_function(func(
         vec![],
@@ -1573,6 +1576,7 @@ fn ok_and_err_v2_call_c_and_abi_structs() {
     let fn_id = mb_arg.add_extern_func(ExternFunc {
         name: "puts".into(),
         sig: s_id,
+        noreturn: false,
     });
     mb_arg.add_function(func(
         vec![],

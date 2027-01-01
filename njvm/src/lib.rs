@@ -43,6 +43,7 @@ pub fn prepare_module(input: &Module, level: OptimizationLevel) -> Result<Module
                 m.extern_funcs.push(ExternFunc {
                     name: if long { "longjmp" } else { "setjmp" }.into(),
                     sig,
+                    noreturn: false,
                 });
                 id
             });

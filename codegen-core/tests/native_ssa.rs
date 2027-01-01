@@ -397,6 +397,7 @@ fn struct_abi_and_variadic_constraints_on_x64_and_arm64() {
             m.extern_funcs.push(ExternFunc {
                 name: (*name).into(),
                 sig: i as u32,
+                noreturn: false,
             });
         }
         // Frame reservation local for struct storage

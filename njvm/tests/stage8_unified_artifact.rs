@@ -56,6 +56,7 @@ fn build_side_effect_module(layout: TargetLayout) -> Module {
     m.extern_funcs.push(ExternFunc {
         name: "host_record_side_effect".into(),
         sig: 0,
+        noreturn: false,
     });
     m.extern_globals.push(ExternGlobal {
         name: "__static_counter".into(),

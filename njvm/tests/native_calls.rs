@@ -277,6 +277,7 @@ impl Case {
         module.extern_funcs.push(ExternFunc {
             name: format!("target_{index}").into(),
             sig: callee_sig,
+            noreturn: false,
         });
         let tail = match self.callee {
             Callee::Extern => Op::ReturnCallC {
@@ -454,6 +455,7 @@ fn empty_module(runner: Runner) -> Module {
     module.extern_funcs.push(ExternFunc {
         name: "note".into(),
         sig: 0,
+        noreturn: false,
     });
     module
 }
@@ -510,6 +512,7 @@ fn tail_calls_do_not_grow_the_stack() {
         module.extern_funcs.push(ExternFunc {
             name: "bounce".into(),
             sig: 0,
+            noreturn: false,
         });
         let get = Expr::LocalGet;
         let constant = |value| Expr::Const {

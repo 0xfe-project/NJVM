@@ -605,6 +605,8 @@ pub struct ExternFunc {
     pub name: String,
     /// 索引 Module::call_c_sigs。
     pub sig: u32,
+    /// 函数是否标记为 noreturn（不返回）。
+    pub noreturn: bool,
 }
 ```
 

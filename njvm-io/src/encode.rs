@@ -349,9 +349,19 @@ pub(crate) fn encode_abi_info(module: &Module, strtab: &mut StringTable) -> Vec<
     }
 
     out.push(module.extern_funcs.len() as u32);
-    for ExternFunc { name, sig } in &module.extern_funcs {
+    for ExternFunc {
+        name,
+        sig,
+        noreturn,
+    } in &module.extern_funcs
+    {
         out.push(strtab.intern(name));
         out.push(*sig);
+        let mut flags = 0u32;
+        if *noreturn {
+            flags |= EXTERN_FUNC_NORETURN;
+        }
+        out.push(flags);
     }
 
     out.push(module.extern_globals.len() as u32);

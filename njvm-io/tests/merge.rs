@@ -45,6 +45,7 @@ fn merge_internalizes_cross_module_call_and_passes_verifier() {
     mod_a.extern_funcs.push(ExternFunc {
         name: "helper".into(),
         sig: 0,
+        noreturn: false,
     });
     let mut main_fn = Function::new(vec![], vec![Type::I32], vec![Type::I32]);
     main_fn.body = vec![
@@ -279,6 +280,7 @@ fn bench_merge_150_modules_3000_functions() {
             module.extern_funcs.push(ExternFunc {
                 name: format!("mod{}_entry", m + 1),
                 sig: 0,
+                noreturn: false,
             });
         }
         for k in 0..funcs_per_mod {
@@ -406,6 +408,7 @@ fn merge_turns_extern_tail_calls_into_local_ones() {
         caller.extern_funcs.push(ExternFunc {
             name: name.into(),
             sig: 0,
+            noreturn: false,
         });
     }
     for func_idx in [0, 1] {
@@ -450,4 +453,51 @@ fn merge_turns_extern_tail_calls_into_local_ones() {
         Op::ReturnCallC { func_idx, .. }
             if merged.extern_funcs[*func_idx as usize].name == "elsewhere"
     )));
+}
+
+#[test]
+fn merge_preserves_extern_func_noreturn_flag() {
+    let layout = TargetLayout::linux_x86_64();
+    let sig = CallCSig {
+        params: vec![],
+        ret: AbiType::Void,
+        fixed_args: None,
+    };
+    let make_mod = |export_name: &str, noreturn: bool| {
+        let mut m = Module::with_target_layout(layout);
+        m.call_c_sigs.push(sig.clone());
+        m.extern_funcs.push(ExternFunc {
+            name: "die_now".into(),
+            sig: 0,
+            noreturn,
+        });
+        let mut f = Function::new(vec![], vec![], vec![]);
+        f.body = vec![
+            Op::CallC {
+                func_idx: 0,
+                sig_override: None,
+                args: vec![],
+                sret_dst: None,
+                ret_local: None,
+            },
+            Op::Unreachable,
+        ];
+        m.functions.push(f);
+        m.exports.push(Export {
+            name: export_name.into(),
+            kind: ExportKind::Function,
+            index: 0,
+        });
+        write_module(&m)
+    };
+    let a = make_mod("a", false);
+    let b = make_mod("b", true);
+    let out = merge_nir_bytes(&[&a, &b], &MergeOptions::default()).expect("merge");
+    let merged = read_module(&out.bytes).expect("read merged");
+    let ef = merged
+        .extern_funcs
+        .iter()
+        .find(|ef| ef.name == "die_now")
+        .expect("die_now extern_func");
+    assert!(ef.noreturn);
 }

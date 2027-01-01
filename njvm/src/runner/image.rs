@@ -40,6 +40,7 @@ fn bulk(m: &mut Module, fill: bool) -> u32 {
     m.extern_funcs.push(ExternFunc {
         name: if fill { "memset" } else { "memmove" }.into(),
         sig,
+        noreturn: false,
     });
     id
 }

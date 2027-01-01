@@ -569,7 +569,12 @@ pub(crate) fn decode_abi_info(
     for _ in 0..n {
         let name = get_str(strtab, r.read_u32()?)?.to_owned();
         let sig = r.read_u32()?;
-        module.extern_funcs.push(ExternFunc { name, sig });
+        let flags = r.read_u32()?;
+        module.extern_funcs.push(ExternFunc {
+            name,
+            sig,
+            noreturn: (flags & EXTERN_FUNC_NORETURN) != 0,
+        });
     }
 
     let n = r.read_u32()? as usize;
