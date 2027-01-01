@@ -24,8 +24,8 @@ use crate::machine::{
 use crate::middle::frame::FrameLayoutPlan;
 use crate::middle::ssa_ir::core::{AddressSpace, Type as SsaType};
 use crate::middle::ssa_ir::ir::{
-    Program, SsaBinding, SsaBlock, SsaCallArgs, SsaCallOp, SsaCallOperandLoc, SsaEdge, SsaInst,
-    SsaInstView, SsaOp, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
+    Program, SsaBinding, SsaBlock, SsaCCallee, SsaCallArgs, SsaCallOp, SsaCallOperandLoc, SsaEdge,
+    SsaInst, SsaInstView, SsaOp, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
 };
 use crate::middle::ssa_ir::validate_program;
 use crate::middle::ssa_passes::{use_values_across_blocks_without_params, visit_term_edges};
@@ -98,12 +98,17 @@ pub fn lower_native_ssa_module(
     // calls (longjmp unwinds SP after subsequent calls clobber that transient area); route
     // them through Fastalloc whole-function regalloc2 even at O0 so live values stay in
     // frame spill slots or callee-saved registers.
-    let has_setjmp = native_ssa.extern_funcs.iter().any(|name| {
-        matches!(
-            name.as_str(),
-            "setjmp" | "_setjmp" | "sigsetjmp" | "__sigsetjmp"
-        )
-    });
+    let returns_twice: Vec<bool> = native_ssa
+        .extern_funcs
+        .iter()
+        .map(|name| {
+            matches!(
+                name.as_str(),
+                "setjmp" | "_setjmp" | "sigsetjmp" | "__sigsetjmp"
+            )
+        })
+        .collect();
+    let has_setjmp = returns_twice.contains(&true);
     let use_virtual_regalloc = physical_backend.gp_unit_bytes == 8
         && (level != crate::OptimizationLevel::O0 || has_setjmp);
     if use_virtual_regalloc {
@@ -142,7 +147,13 @@ pub fn lower_native_ssa_module(
         validate_program(&program)?;
 
         let (spilled_program, mut total_frame_bytes, param_spill_offsets) =
-            legalize_native_ssa_for_reg_budget(program, func.frame_bytes, gp_budget, fp_budget)?;
+            legalize_native_ssa_for_reg_budget(
+                program,
+                func.frame_bytes,
+                gp_budget,
+                fp_budget,
+                &returns_twice,
+            )?;
         validate_program(&spilled_program)?;
 
         let result_count = u16::try_from(spilled_program.result_types.len())
@@ -727,6 +738,19 @@ fn frame_addresses(program: &Program) -> Vec<Option<u32>> {
     addresses
 }
 
+fn blocks_entered_again_by_longjmp(program: &Program, returns_twice: &[bool]) -> Vec<bool> {
+    let calls_setjmp = |block: &SsaBlock| {
+        (0..block.ops.len()).any(|at| match block.view(at, program) {
+            SsaInstView::Call(SsaCallOp::CallC {
+                callee: SsaCCallee::Extern(callee),
+                ..
+            }) => returns_twice.get(*callee as usize) == Some(&true),
+            _ => false,
+        })
+    };
+    program.blocks.iter().map(calls_setjmp).collect()
+}
+
 struct BlockSpan {
     value: usize,
     first: usize,
@@ -736,6 +760,7 @@ struct BlockSpan {
 fn spans_of_values_crossing_blocks(
     program: &Program,
     defined_in: &[usize],
+    is_entered_again: &[bool],
     mut uses: Vec<(usize, usize)>,
 ) -> Vec<BlockSpan> {
     let preds = predecessors(program);
@@ -755,15 +780,21 @@ fn spans_of_values_crossing_blocks(
         let Some(span) = spans.last_mut() else {
             continue;
         };
+        let mut is_kept_for_longjmp = is_entered_again[defining_block];
         pending.push(using_block);
         while let Some(block) = pending.pop() {
             if block == defining_block || live_in_for[block] == value {
                 continue;
             }
             live_in_for[block] = value;
+            is_kept_for_longjmp |= is_entered_again[block];
             span.first = span.first.min(block);
             span.last = span.last.max(block);
             pending.extend_from_slice(&preds[block]);
+        }
+        if is_kept_for_longjmp {
+            span.first = 0;
+            span.last = usize::MAX;
         }
     }
     spans
@@ -775,6 +806,7 @@ fn assign_spill_slots(
     program: &Program,
     frame_addresses: &[Option<u32>],
     first_offset: u32,
+    is_entered_again: &[bool],
 ) -> Result<(Vec<u32>, u32), WasmError> {
     let value_count = program.value_types.len();
     let defined_in = defining_blocks(program);
@@ -786,7 +818,7 @@ fn assign_spill_slots(
             if frame_addresses[value].is_some() {
                 return;
             }
-            if defined_in[value] == index {
+            if defined_in[value] == index && !is_entered_again[index] {
                 last_use[value] = Some(at);
             } else {
                 crossing_uses.push((value, index));
@@ -801,7 +833,8 @@ fn assign_spill_slots(
     let mut area = SpillArea { end: first_offset };
     let mut slots = vec![first_offset; value_count];
     let mut is_confined = vec![true; value_count];
-    let mut spans = spans_of_values_crossing_blocks(program, &defined_in, crossing_uses);
+    let mut spans =
+        spans_of_values_crossing_blocks(program, &defined_in, is_entered_again, crossing_uses);
     spans.sort_unstable_by_key(|span| span.first);
     let mut occupied: BinaryHeap<Reverse<(usize, u32)>> = Default::default();
     for span in spans {
@@ -865,6 +898,7 @@ fn legalize_native_ssa_for_reg_budget(
     user_frame_bytes: u32,
     gp_budget: usize,
     fp_budget: usize,
+    returns_twice: &[bool],
 ) -> Result<(Program, u32, Vec<Option<u32>>), WasmError> {
     let entry_param_count = program
         .blocks
@@ -876,8 +910,12 @@ fn legalize_native_ssa_for_reg_budget(
 
     use_values_across_blocks_without_params(&mut program);
     let frame_addresses = frame_addresses(&program);
-    let (val_slot, mut next_offset) =
-        assign_spill_slots(&program, &frame_addresses, (user_frame_bytes + 15) & !15)?;
+    let (val_slot, mut next_offset) = assign_spill_slots(
+        &program,
+        &frame_addresses,
+        (user_frame_bytes + 15) & !15,
+        &blocks_entered_again_by_longjmp(&program, returns_twice),
+    )?;
     let home_of = |value: SsaValue| {
         let value = value.0 as usize;
         frame_addresses[value].map_or(Home::Slot(val_slot[value]), Home::FrameAddress)
@@ -1375,7 +1413,7 @@ mod tests {
             .unwrap();
         let program = builder.finish().unwrap();
 
-        let (legalized, _, _) = legalize_native_ssa_for_reg_budget(program, 16, 2, 2).unwrap();
+        let (legalized, _, _) = legalize_native_ssa_for_reg_budget(program, 16, 2, 2, &[]).unwrap();
 
         validate_program(&legalized).unwrap();
         let in_second = &legalized.blocks[second.as_usize()].ops[0];
