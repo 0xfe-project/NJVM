@@ -1,5 +1,6 @@
 mod support;
 
+use codegen_core::TargetSpec;
 use njvm_ir::*;
 use std::fmt::Write;
 use support::{Runner, LEVELS};
@@ -970,6 +971,137 @@ int main(void) {{
     run_everywhere("deep", &driver, |module| {
         export(module, "recurse", recurses_after_many_short_lived_values());
     });
+}
+
+fn repeats_a_step_on_values_all_in_use(count: u32) -> Function {
+    let (times, out, held) = (0, 1, 2);
+    let binary = |op, lhs, rhs| Expr::binary(op, lhs, rhs, Type::I64);
+    let value = |i: u32| Expr::LocalGet(held + i % count);
+    let label = |id| Op::Label {
+        id,
+        params: list([]),
+    };
+    let mut body = list((0..count).map(|i| Op::LocalSet {
+        idx: held + i,
+        val: Expr::Load {
+            ty: MemType::I64,
+            ptr: Box::new(Expr::LocalGet(out)),
+            offset: i * 8,
+            align: 8,
+        },
+    }));
+    body.push(label(0));
+    for i in 0..count {
+        body.extend([
+            Op::JmpIf {
+                cond: Expr::binary(
+                    BinaryOp::Eq,
+                    binary(BinaryOp::And, value(i), constant(Type::I64, 1)),
+                    constant(Type::I64, 0),
+                    Type::I64,
+                ),
+                target: i + 1,
+            },
+            Op::LocalSet {
+                idx: held + i,
+                val: binary(
+                    BinaryOp::Add,
+                    binary(BinaryOp::Mul, value(i), constant(Type::I64, 3)),
+                    value(i + 1),
+                ),
+            },
+            label(i + 1),
+        ]);
+    }
+    body.extend([
+        Op::LocalSet {
+            idx: times,
+            val: Expr::binary(
+                BinaryOp::Sub,
+                Expr::LocalGet(times),
+                constant(Type::I32, 1),
+                Type::I32,
+            ),
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Ne,
+                Expr::LocalGet(times),
+                constant(Type::I32, 0),
+                Type::I32,
+            ),
+            target: 0,
+        },
+    ]);
+    body.extend((0..count).map(|i| Op::Store {
+        ty: MemType::I64,
+        ptr: Expr::LocalGet(out),
+        val: value(i),
+        offset: i * 8,
+        align: 8,
+    }));
+    body.push(Op::Return { vals: list([]) });
+    Function {
+        params: list([Type::I32, Type::Ptr]),
+        locals: list((0..count).map(|_| Type::I64)),
+        results: list([]),
+        body,
+    }
+}
+
+const VALUES_IN_USE: [u32; 5] = [20, 120, 130, 200, 400];
+
+#[test]
+fn many_values_in_use_keep_their_contents_across_blocks() {
+    for count in VALUES_IN_USE {
+        let driver = format!(
+            "void repeat(int, unsigned long long *);
+int main(void) {{
+  unsigned long long values[{count}], expected[{count}];
+  for (int i = 0; i < {count}; i++) values[i] = expected[i] = i * 7919ull;
+  for (int k = 0; k < 5; k++) for (int i = 0; i < {count}; i++)
+    if (expected[i] & 1) expected[i] = expected[i] * 3 + expected[(i + 1) % {count}];
+  repeat(5, values);
+  for (int i = 0; i < {count}; i++) if (values[i] != expected[i]) return 1;
+  return 0;
+}}"
+        );
+        run_everywhere("in-use", &driver, |module| {
+            export(module, "repeat", repeats_a_step_on_values_all_in_use(count));
+        });
+    }
+}
+
+#[test]
+fn code_grows_in_proportion_to_the_values_in_use() {
+    const MOST_BYTES_PER_VALUE: usize = 200;
+    for (target, layout) in [
+        (
+            TargetSpec::linux_x86_64_native(),
+            TargetLayout::linux_x86_64(),
+        ),
+        (
+            TargetSpec::linux_arm64_native(),
+            TargetLayout::linux_arm64(),
+        ),
+    ] {
+        for level in LEVELS {
+            for count in VALUES_IN_USE {
+                let mut module = Module::with_target_layout(layout);
+                export(
+                    &mut module,
+                    "repeat",
+                    repeats_a_step_on_values_all_in_use(count),
+                );
+                let object = njvm::compile_with_optimization(target, &module, level).unwrap();
+                let bytes = object.sections[0].bytes.len();
+                assert!(
+                    bytes < MOST_BYTES_PER_VALUE * count as usize,
+                    "{target:?} {level:?}: {count} values take {bytes} bytes"
+                );
+            }
+        }
+    }
 }
 
 fn returns_a_value_after_two_branches_meet(

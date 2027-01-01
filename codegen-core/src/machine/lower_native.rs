@@ -28,6 +28,7 @@ use crate::middle::ssa_ir::ir::{
     SsaInstView, SsaOp, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
 };
 use crate::middle::ssa_ir::validate_program;
+use crate::middle::ssa_passes::{use_values_across_blocks_without_params, visit_term_edges};
 use crate::middle::wasm_adapter::WasmSsaProgram;
 use crate::native::{NativeSsaFunction, NativeSsaModule, Plan};
 use crate::runtime_abi::SelfAbsoluteFunctionRange;
@@ -699,20 +700,9 @@ fn defining_blocks(program: &Program) -> Vec<usize> {
 fn predecessors(program: &Program) -> Vec<Vec<usize>> {
     let mut preds = vec![Vec::new(); program.blocks.len()];
     for (index, block) in program.blocks.iter().enumerate() {
-        let mut enter = |edge: &SsaEdge| preds[edge.target.as_usize()].push(index);
-        match &block.terminator {
-            SsaTerminator::Goto(edge) => enter(edge),
-            SsaTerminator::Branch {
-                then_edge,
-                else_edge,
-                ..
-            } => {
-                enter(then_edge);
-                enter(else_edge);
-            }
-            SsaTerminator::BrTable { entries, .. } => entries.iter().for_each(enter),
-            _ => {}
-        }
+        visit_term_edges(&block.terminator, &mut |edge| {
+            preds[edge.target.as_usize()].push(index);
+        });
     }
     preds
 }
@@ -843,17 +833,8 @@ fn assign_spill_slots(program: &Program, first_offset: u32) -> Result<(Vec<u32>,
     Ok((slots, area.end))
 }
 
-/// Legalize a public SSA program so every block stays within the target's
-/// dynamic register budget.
-///
-/// When the program already fits comfortably within `(gp_budget, fp_budget)`,
-/// it is returned unchanged with zero overhead. Otherwise, every SSA value and
-/// block parameter is assigned a 16-byte slot in the function's native stack
-/// frame above `user_frame_bytes`; operands are reloaded immediately before
-/// each instruction and results are stored immediately after, using standard
-/// public SSA `NativeFrameAddr` + `NativeLoad*` / `NativeStore*` ops.
 fn legalize_native_ssa_for_reg_budget(
-    program: Program,
+    mut program: Program,
     user_frame_bytes: u32,
     gp_budget: usize,
     fp_budget: usize,
@@ -866,6 +847,7 @@ fn legalize_native_ssa_for_reg_budget(
         return Ok((program, user_frame_bytes, vec![None; entry_param_count]));
     }
 
+    use_values_across_blocks_without_params(&mut program);
     let (val_slot, mut next_offset) = assign_spill_slots(&program, (user_frame_bytes + 15) & !15)?;
 
     // Build a fresh public SSA program with empty non-entry block params (values
