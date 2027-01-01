@@ -501,10 +501,11 @@ fn promotable_slots(mut uses: Uses, first_local: u32) -> Vec<Slot> {
                 slot.end = slot.end.max(end);
                 if slot.ty != access.ty {
                     *whole &= slot.ty != MemType::V128;
-                    slot.held_as = if width(access.ty) == 8 {
-                        Type::I64
-                    } else {
-                        Type::I32
+                    slot.held_as = match (slot.held_as, register_type(access.ty)) {
+                        (Type::F64, _) | (_, Type::F64) => Type::F64,
+                        (Type::F32, _) | (_, Type::F32) => Type::F32,
+                        _ if width(access.ty) == 8 => Type::I64,
+                        _ => Type::I32,
                     };
                 }
             }

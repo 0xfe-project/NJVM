@@ -486,6 +486,10 @@ impl Rewriter<'_> {
             _ => {}
         }
         e.visit_operands_mut(&mut |operand| changed |= self.expr(operand));
+        if let Some(original) = self.before_round_trip(e) {
+            *e = original;
+            return true;
+        }
         if let Expr::Load {
             ty, ptr, offset, ..
         } = e
@@ -498,6 +502,24 @@ impl Rewriter<'_> {
             }
         }
         changed
+    }
+
+    fn before_round_trip(&self, e: &Expr) -> Option<Expr> {
+        let Expr::Bitcast { to, val, .. } = e else {
+            return None;
+        };
+        let Expr::LocalGet(bits) = **val else {
+            return None;
+        };
+        match self.facts.get(bits) {
+            Some(Fact::Computed(held)) => match &**held {
+                Expr::Bitcast { from, val, .. } if from == to && is_plain_value(val) => {
+                    Some((**val).clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn held_as(&self, operand: &mut Expr, wanted: fn(&Expr) -> bool) -> bool {
