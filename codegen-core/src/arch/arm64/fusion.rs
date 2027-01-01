@@ -5,9 +5,9 @@
 //! instruction encodings. No compiler state is accessed.
 
 use crate::machine::machine_ir::{
-    MachineBranchCond, MachineCompareKind, MachineIndexExtend, MachineInst, MachineInstKind,
-    MachineIntBinaryOp, MachineIntWidth, MachineLoadExtension, MachineMemWidth, MachineReg,
-    MachineSign, MachineStorageType, MachineValue, MACHINE_MEM0_BASE_REG,
+    MachineAddr, MachineBranchCond, MachineCompareKind, MachineIndexExtend, MachineInst,
+    MachineInstKind, MachineIntBinaryOp, MachineIntWidth, MachineLoadExtension, MachineMemWidth,
+    MachineReg, MachineSign, MachineStorageType, MachineValue, MACHINE_MEM0_BASE_REG,
 };
 
 use njvm_ir::OverflowOp;
@@ -328,46 +328,69 @@ pub(super) fn cond_tests_nonzero(cond: &MachineBranchCond, reg: MachineReg) -> b
     }
 }
 
-// ── Zero-store pair fusion ───────────────────────────────────────────────────
+// ── General-purpose register pairs ───────────────────────────────────────────
 
-/// Detect consecutive `Store { src: Imm64(0), width: U64 }` pairs with the same
-/// base register and adjacent 8-byte-aligned offsets → fuse into STP XZR, XZR.
-pub(super) fn zero_store_pair_fusion(
-    a: &crate::machine::machine_ir::MachineInst,
-    b: &crate::machine::machine_ir::MachineInst,
-) -> Option<(MachineReg, i32)> {
-    let (
-        MachineInstKind::Store {
-            addr: addr_a,
-            width: MachineMemWidth::U64,
-            src: MachineValue::Imm64(0),
-            ..
-        },
-        MachineInstKind::Store {
-            addr: addr_b,
-            width: MachineMemWidth::U64,
-            src: MachineValue::Imm64(0),
-            ..
-        },
-    ) = (&a.kind, &b.kind)
-    else {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GpPair {
+    pub is_load: bool,
+    pub width: MachineMemWidth,
+    pub base: MachineReg,
+    pub offset: i32,
+    pub first: MachineValue,
+    pub second: MachineValue,
+}
+
+/// Two accesses to neighbouring words, in either order, as one `ldp` or `stp`.
+pub(super) fn gp_pair_fusion(a: &MachineInst, b: &MachineInst) -> Option<GpPair> {
+    let (is_load, width, addr_a, value_a) = pairable_access(a)?;
+    let (b_is_load, b_width, addr_b, value_b) = pairable_access(b)?;
+    if (is_load, width, addr_a.base) != (b_is_load, b_width, addr_b.base) {
+        return None;
+    }
+    let base = MachineValue::Reg(addr_a.base);
+    if is_load && (value_a == value_b || value_a == base) {
+        return None;
+    }
+    let bytes = width.bytes() as i32;
+    let (offset, first, second) = if addr_b.offset == addr_a.offset.checked_add(bytes)? {
+        (addr_a.offset, value_a, value_b)
+    } else if addr_a.offset == addr_b.offset.checked_add(bytes)? {
+        (addr_b.offset, value_b, value_a)
+    } else {
         return None;
     };
-    if addr_a.base != addr_b.base {
-        return None;
-    }
-    if addr_b.offset != addr_a.offset + 8 {
-        return None;
-    }
-    let off_a = addr_a.offset as i64;
-    if off_a < 0 || (off_a % 8) != 0 {
-        return None;
-    }
-    let imm7 = (off_a / 8) as i32;
-    if !(-64..=63).contains(&imm7) {
-        return None;
-    }
-    Some((addr_a.base, imm7))
+    let is_encodable = offset % bytes == 0 && (-64..64).contains(&(offset / bytes));
+    is_encodable.then_some(GpPair {
+        is_load,
+        width,
+        base: addr_a.base,
+        offset,
+        first,
+        second,
+    })
+}
+
+fn pairable_access(
+    inst: &MachineInst,
+) -> Option<(bool, MachineMemWidth, MachineAddr, MachineValue)> {
+    let (is_load, width, addr, value) = match inst.kind {
+        MachineInstKind::Store {
+            addr,
+            width,
+            src: src @ (MachineValue::Reg(_) | MachineValue::Imm64(0)),
+            ..
+        } => (false, width, addr, src),
+        MachineInstKind::Load {
+            dst,
+            addr,
+            width,
+            extension: MachineLoadExtension::None,
+            ..
+        } => (true, width, addr, MachineValue::Reg(dst)),
+        _ => return None,
+    };
+    matches!(width, MachineMemWidth::U32 | MachineMemWidth::U64)
+        .then_some((is_load, width, addr, value))
 }
 
 // â”€â”€ LZ4-style 18-byte copy fusion â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -662,6 +685,117 @@ pub(super) fn map_float_cond(kind: MachineCompareKind) -> Cond {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::machine_ir::MachineRegOwner;
+
+    fn access(
+        is_load: bool,
+        width: MachineMemWidth,
+        offset: i32,
+        value: MachineValue,
+    ) -> MachineInst {
+        let addr = MachineAddr {
+            base: MachineReg(4),
+            offset,
+        };
+        let ty = MachineStorageType::GpI64;
+        let kind = match value {
+            MachineValue::Reg(dst) if is_load => MachineInstKind::Load {
+                owner: MachineRegOwner::LinearValue,
+                ty,
+                dst,
+                addr,
+                width,
+                extension: MachineLoadExtension::None,
+            },
+            src => MachineInstKind::Store {
+                ty,
+                addr,
+                width,
+                src,
+            },
+        };
+        MachineInst { kind }
+    }
+
+    #[test]
+    fn neighbouring_words_form_a_pair_in_either_order() {
+        use MachineMemWidth::{U16, U32, U64};
+        let (x, y, zero) = (
+            MachineValue::Reg(MachineReg(5)),
+            MachineValue::Reg(MachineReg(6)),
+            MachineValue::Imm64(0),
+        );
+        let pair = |is_load, width, (offset_a, a), (offset_b, b)| {
+            gp_pair_fusion(
+                &access(is_load, width, offset_a, a),
+                &access(is_load, width, offset_b, b),
+            )
+            .map(|pair| (pair.offset, pair.first, pair.second))
+        };
+        assert_eq!(pair(true, U64, (8, x), (16, y)), Some((8, x, y)));
+        assert_eq!(pair(true, U64, (16, x), (8, y)), Some((8, y, x)));
+        assert_eq!(pair(false, U32, (-4, x), (0, zero)), Some((-4, x, zero)));
+        assert_eq!(pair(false, U64, (504, x), (512, y)), Some((504, x, y)));
+        assert_eq!(pair(false, U64, (0, x), (8, x)), Some((0, x, x)));
+        assert_eq!(pair(true, U64, (0, x), (8, x)), None);
+        assert_eq!(pair(false, U64, (512, x), (520, y)), None);
+        assert_eq!(pair(false, U64, (4, x), (12, y)), None);
+        assert_eq!(pair(false, U64, (0, x), (16, y)), None);
+        assert_eq!(pair(false, U16, (0, x), (2, y)), None);
+        assert_eq!(pair(false, U64, (0, x), (8, MachineValue::Imm64(1))), None);
+    }
+
+    #[test]
+    fn a_load_over_its_own_base_is_not_paired_with_the_next() {
+        let (base, other) = (
+            MachineValue::Reg(MachineReg(4)),
+            MachineValue::Reg(MachineReg(5)),
+        );
+        let load = |offset, value| access(true, MachineMemWidth::U64, offset, value);
+        assert_eq!(gp_pair_fusion(&load(0, base), &load(8, other)), None);
+        assert!(gp_pair_fusion(&load(0, other), &load(8, base)).is_some());
+        let store = access(false, MachineMemWidth::U64, 8, other);
+        assert_eq!(gp_pair_fusion(&load(0, other), &store), None);
+    }
+
+    #[test]
+    fn one_bit_and_sign_conditions_name_the_bit_they_test() {
+        let src = MachineValue::Reg(MachineReg(5));
+        let bits = |width, kind, mask| {
+            tested_bit(&MachineBranchCond::TestBits {
+                width,
+                kind,
+                src,
+                mask: MachineValue::Imm64(mask),
+            })
+        };
+        let compared = |width, kind, sign, rhs| {
+            tested_bit(&MachineBranchCond::IntCompare {
+                width,
+                kind,
+                sign,
+                lhs: src,
+                rhs: MachineValue::Imm64(rhs),
+            })
+        };
+        use MachineCompareKind::{Eq, Ge, Gt, Lt, Ne};
+        use MachineIntWidth::{I32, I64};
+        use MachineSign::{Signed, Unsigned};
+        let reg = MachineReg(5);
+        assert_eq!(bits(I64, Ne, 1 << 40), Some((reg, 40, true)));
+        assert_eq!(
+            bits(I32, Eq, i32::MIN as i64 as u64),
+            Some((reg, 31, false))
+        );
+        assert_eq!(bits(I64, Ne, i32::MIN as i64 as u64), None);
+        assert_eq!(bits(I64, Ne, 3), None);
+        assert_eq!(bits(I64, Ne, 0), None);
+        assert_eq!(compared(I64, Lt, Signed, 0), Some((reg, 63, true)));
+        assert_eq!(compared(I32, Ge, Signed, 0), Some((reg, 31, false)));
+        assert_eq!(compared(I32, Gt, Signed, 0), None);
+        assert_eq!(compared(I32, Lt, Unsigned, 0), None);
+        assert_eq!(compared(I32, Lt, Signed, 1), None);
+    }
 
     fn indexed_load(
         dst: MachineReg,

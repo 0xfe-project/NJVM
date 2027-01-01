@@ -175,3 +175,55 @@ static void check_{at}(long long x, int w) {{
         run_everywhere("bit-branches", &driver, &functions);
     }
 }
+
+#[test]
+fn neighbouring_words_keep_their_places() {
+    let (from, to, a, b) = (0, 1, 2, 3);
+    let (word, half) = (MemType::I64, MemType::I32);
+    let set = |idx, val| Op::LocalSet { idx, val };
+    let swapped = |ty, bytes, value: Type| Function {
+        params: list([Type::Ptr, Type::Ptr]),
+        locals: list([value, value]),
+        results: list([]),
+        body: list([
+            set(a, load(ty, from, bytes)),
+            set(b, load(ty, from, 0)),
+            store(ty, to, 0, get(a)),
+            store(ty, to, bytes, get(b)),
+            store(ty, to, 3 * bytes, constant(value, 0)),
+            store(ty, to, 2 * bytes, get(a)),
+            Op::Return { vals: list([]) },
+        ]),
+    };
+    let follows = Function {
+        params: list([Type::Ptr, Type::Ptr]),
+        locals: list([]),
+        results: list([]),
+        body: list([
+            set(from, load(MemType::Ptr, from, 0)),
+            store(word, to, 0, load(word, from, 8)),
+            store(word, to, 8, load(word, from, 16)),
+            Op::Return { vals: list([]) },
+        ]),
+    };
+    let driver = "
+void swap_words(long long *, long long *); void swap_halves(int *, int *);
+void follows(void *, long long *);
+int main(void) {
+  long long words[2] = {11, 22}, moved[5] = {9, 9, 9, 9, 9};
+  int halves[2] = {-3, 44}, placed[5] = {9, 9, 9, 9, 9};
+  struct { void *next; long long a, b; } last = {0, 5, 6}, first = {&last, 7, 8};
+  swap_words(words, moved);
+  swap_halves(halves, placed);
+  if (moved[0] != 22 || moved[1] != 11 || moved[2] != 22 || moved[3] != 0 || moved[4] != 9) return 1;
+  if (placed[0] != 44 || placed[1] != -3 || placed[2] != 44 || placed[3] != 0 || placed[4] != 9) return 2;
+  follows(&first, moved);
+  return moved[0] != 5 || moved[1] != 6 ? 3 : 0;
+}";
+    let functions = [
+        ("swap_words".into(), swapped(word, 8, Type::I64)),
+        ("swap_halves".into(), swapped(half, 4, Type::I32)),
+        ("follows".into(), follows),
+    ];
+    run_everywhere("pairs", driver, &functions);
+}

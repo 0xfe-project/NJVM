@@ -1067,12 +1067,10 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                     return Ok(());
                 }
             }
-            if let Some((base, imm7)) = super::fusion::zero_store_pair_fusion(prev, inst) {
-                let base_reg = self.map_gp_reg(base)?;
-                self.core.text.emit_u32(enc::stp_zero_64(base_reg, imm7));
-                self.gp_scratch.assert_all_free();
-                self.fp_scratch.assert_all_free();
-                return Ok(());
+            if let Some(pair) = super::fusion::gp_pair_fusion(prev, inst) {
+                if self.try_lower_gp_pair(&pair)? {
+                    return Ok(());
+                }
             }
             if let Some(fusion) = super::fusion::bit_clear_fusion(prev, inst) {
                 if fusion.not_result == fusion.dst || self.core.dead_after(index, fusion.not_result)
@@ -1168,6 +1166,8 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     fn patch_fixups(&mut self) -> Result<(), WasmError> {
         const IMM19_WORD_MIN: isize = -(1 << 18);
         const IMM19_WORD_MAX: isize = (1 << 18) - 1;
+        const IMM14_WORD_MIN: isize = -(1 << 13);
+        const IMM14_WORD_MAX: isize = (1 << 13) - 1;
         const IMM26_WORD_MIN: isize = -(1 << 25);
         const IMM26_WORD_MAX: isize = (1 << 25) - 1;
         for fixup in &self.fixups {
