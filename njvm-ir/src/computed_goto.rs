@@ -17,6 +17,7 @@
 //!    dispatch block at its head:
 //!
 //!    ```text
+//!        <frame binding>      ; a leading LocalSet of an ExternGlobalAddr stays first
 //!        Jmp entry            ; normal entry skips the dispatch machinery
 //!    D:  Label
 //!        BrTable (sel - base - 1) [L_1, ..., L_n] default T
@@ -189,7 +190,7 @@ fn lower_with_mode(
         tramp_ops: Vec::new(),
         fresh: &mut fresh,
     };
-    let body = rw.seq(func.body.clone());
+    let mut body = rw.seq(func.body.clone());
     let tramp_ops = core::mem::take(&mut rw.tramp_ops);
 
     // BrTable index: sel - (base + 1), so numbers base+1.. map to slots 0..
@@ -204,6 +205,9 @@ fn lower_with_mode(
     );
 
     let mut out = Vec::new();
+    if binds_frame(&body) {
+        out.push(body.remove(0));
+    }
     out.push(Op::Jmp { target: entry });
     out.push(Op::Label {
         id: d,
@@ -243,6 +247,16 @@ fn lower_with_mode(
             numbers: table,
         }),
     })
+}
+
+fn binds_frame(body: &[Op]) -> bool {
+    matches!(
+        body.first(),
+        Some(Op::LocalSet {
+            val: Expr::ExternGlobalAddr(_),
+            ..
+        })
+    )
 }
 
 /// Lower every function of a module, giving each a disjoint range of label
