@@ -1023,19 +1023,9 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
         if let Some((prev, prev_index)) = self.pending_op.take() {
             self.core.current_op_index = Some(prev_index);
             if let Some(fusion) = super::fusion::int_compare_select_fusion(prev, inst) {
-                let bool_is_dead = self
-                    .core
-                    .current_block
-                    .and_then(|id| self.core.mir_blocks().ok()?.get(id.as_usize()))
-                    .is_some_and(|block| {
-                        fusion.bool_reg == fusion.select_result
-                            || !crate::machine::peephole::helpers::reg_live_after(
-                                &block.ops[index + 1..],
-                                &block.terminator,
-                                fusion.bool_reg,
-                            )
-                    });
-                if bool_is_dead {
+                if fusion.bool_reg == fusion.select_result
+                    || self.core.dead_after(index, fusion.bool_reg)
+                {
                     self.select_flags = None;
                     self.lower_cmp_values(
                         fusion.width,
@@ -1077,19 +1067,8 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                 return Ok(());
             }
             if let Some(fusion) = super::fusion::bit_clear_fusion(prev, inst) {
-                let temporary_is_dead = fusion.not_result == fusion.dst
-                    || self
-                        .core
-                        .current_block
-                        .and_then(|id| self.core.mir_blocks().ok()?.get(id.as_usize()))
-                        .is_some_and(|block| {
-                            !crate::machine::peephole::helpers::reg_live_after(
-                                &block.ops[index + 1..],
-                                &block.terminator,
-                                fusion.not_result,
-                            )
-                        });
-                if temporary_is_dead {
+                if fusion.not_result == fusion.dst || self.core.dead_after(index, fusion.not_result)
+                {
                     use crate::machine::machine_ir::MachineIntWidth;
                     self.core.current_op_index = Some(index);
                     let publish = self.next_tests_nonzero(fusion.dst);

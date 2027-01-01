@@ -444,10 +444,9 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
         // Streaming entry: the lookahead never carries across blocks.
         self.pending_op = None;
         self.rmw_skip = 0;
-        self.narrow_equality =
-            super::narrow_equality::narrow_equality(block, self.core.mir_blocks()?);
+        self.narrow_equality = super::narrow_equality::narrow_equality(block, &self.core.liveness);
         self.float_branch = if self.narrow_equality.is_none() {
-            super::float_cond::float_compare_branch(block, self.core.mir_blocks()?)
+            super::float_cond::float_compare_branch(block, &self.core.liveness)
         } else {
             None
         };
@@ -497,18 +496,9 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
         // the previous op first, preserving program order and trap order.
         if let Some((prev, prev_index)) = self.pending_op.take() {
             if matches!(prev.kind, MachineInstKind::Move { .. }) {
-                let load = self
-                    .core
-                    .current_block
-                    .and_then(|id| self.core.mir_blocks().ok()?.get(id.as_usize()))
-                    .and_then(|block| {
-                        super::fusion::copied_narrow_load(
-                            prev,
-                            inst,
-                            &block.ops[index + 1..],
-                            &block.terminator,
-                        )
-                    });
+                let load = super::fusion::copied_narrow_load(prev, inst, |reg| {
+                    self.core.dead_after(index, reg)
+                });
                 if let Some(load) = load {
                     self.core.current_op_index = Some(index);
                     self.lower_inst(&load)?;
@@ -518,32 +508,7 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
                 }
             }
             if let Some(fusion) = super::fusion::load_alu_fusion(prev, inst) {
-                let is_whole_fn_regalloc = self
-                    .core
-                    .native_ctx
-                    .as_ref()
-                    .is_some_and(|c| c.meta.regalloc_handled_call_clobbers);
-                let loaded_dead = self
-                    .core
-                    .current_block
-                    .and_then(|id| self.core.mir_blocks().ok()?.get(id.as_usize()))
-                    .is_some_and(|block| {
-                        let tail = &block.ops[index + 1..];
-                        if is_whole_fn_regalloc {
-                            fusion.dst == fusion.loaded
-                                || crate::machine::peephole::helpers::reg_redefined_before_use_in_block(
-                                    tail,
-                                    fusion.loaded,
-                                )
-                        } else {
-                            !crate::machine::peephole::helpers::reg_live_after(
-                                tail,
-                                &block.terminator,
-                                fusion.loaded,
-                            )
-                        }
-                    });
-                if loaded_dead {
+                if fusion.dst == fusion.loaded || self.core.dead_after(index, fusion.loaded) {
                     self.core.current_op_index = Some(index);
                     self.lower_load_alu(&fusion)?;
                     self.gp_scratch.assert_all_free();
@@ -551,31 +516,14 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
                     return Ok(());
                 }
             }
-            let is_whole_fn_regalloc = self
-                .core
-                .native_ctx
-                .as_ref()
-                .is_some_and(|c| c.meta.regalloc_handled_call_clobbers);
-            let reg_dead_after = |block: &crate::machine::machine_ir::MachineBlock, reg| {
-                let tail = &block.ops[index + 1..];
-                if is_whole_fn_regalloc {
-                    crate::machine::peephole::helpers::reg_redefined_before_use_in_block(tail, reg)
-                } else {
-                    !crate::machine::peephole::helpers::reg_live_after(tail, &block.terminator, reg)
-                }
-            };
             if super::cpu::has_avx() {
                 if let Some(fusion) =
                     super::fusion::load_float_fusion(prev, inst, |reg| self.core.is_fp_reg(reg))
                 {
                     // The arithmetic either overwrites the loaded register or
                     // must be its last reader.
-                    let loaded_consumed = fusion.dst == fusion.loaded
-                        || self
-                            .core
-                            .current_block
-                            .and_then(|id| self.core.mir_blocks().ok()?.get(id.as_usize()))
-                            .is_some_and(|block| reg_dead_after(block, fusion.loaded));
+                    let loaded_consumed =
+                        fusion.dst == fusion.loaded || self.core.dead_after(index, fusion.loaded);
                     if loaded_consumed {
                         self.core.current_op_index = Some(index);
                         self.lower_load_float(&fusion)?;
@@ -586,12 +534,7 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
                 }
             }
             if let Some(fusion) = super::float_cond::float_compare_select_fusion(prev, inst) {
-                let bool_is_dead = self
-                    .core
-                    .current_block
-                    .and_then(|id| self.core.mir_blocks().ok()?.get(id.as_usize()))
-                    .is_some_and(|block| reg_dead_after(block, fusion.bool_reg));
-                if bool_is_dead {
+                if self.core.dead_after(index, fusion.bool_reg) {
                     let MachineInstKind::Select {
                         ty,
                         dst,
@@ -610,15 +553,9 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
                 }
             }
             if let Some(fusion) = super::fusion::int_compare_select_fusion(prev, inst) {
-                let bool_is_dead = self
-                    .core
-                    .current_block
-                    .and_then(|id| self.core.mir_blocks().ok()?.get(id.as_usize()))
-                    .is_some_and(|block| {
-                        fusion.bool_reg == fusion.select_result
-                            || reg_dead_after(block, fusion.bool_reg)
-                    });
-                if bool_is_dead {
+                if fusion.bool_reg == fusion.select_result
+                    || self.core.dead_after(index, fusion.bool_reg)
+                {
                     let MachineInstKind::Select {
                         ty,
                         dst,
@@ -637,14 +574,7 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
                 }
             }
             if let Some(fusion) = super::fusion::int_compare_carry_fusion(prev, inst) {
-                let bool_is_dead = self
-                    .core
-                    .current_block
-                    .and_then(|id| self.core.mir_blocks().ok()?.get(id.as_usize()))
-                    .is_some_and(|block| {
-                        fusion.bool_reg == fusion.dst || reg_dead_after(block, fusion.bool_reg)
-                    });
-                if bool_is_dead {
+                if fusion.bool_reg == fusion.dst || self.core.dead_after(index, fusion.bool_reg) {
                     self.core.current_op_index = Some(index);
                     self.lower_fused_compare_carry(&fusion)?;
                     self.gp_scratch.assert_all_free();
@@ -701,16 +631,16 @@ impl<'a> ArchBackend<'a> for X86_64Backend<'a> {
         fallthrough: Option<MachineBlockId>,
     ) -> Result<(), WasmError> {
         if let Some((prev, prev_index)) = self.pending_op.take() {
-            let is_whole_fn_regalloc = self
-                .core
-                .native_ctx
-                .as_ref()
-                .is_some_and(|c| c.meta.regalloc_handled_call_clobbers);
-            let plan = (!is_whole_fn_regalloc
-                && self.narrow_equality.is_none()
-                && self.float_branch.is_none())
-            .then(|| super::fusion::branch_load_compare(prev, term, |reg| self.core.is_fp_reg(reg)))
-            .flatten();
+            let plan = (self.narrow_equality.is_none() && self.float_branch.is_none())
+                .then(|| {
+                    super::fusion::branch_load_compare(
+                        prev,
+                        term,
+                        |reg| self.core.is_fp_reg(reg),
+                        |reg| !self.core.liveness.live_on_any_edge(term, reg),
+                    )
+                })
+                .flatten();
             if plan.is_some() {
                 // The branch compare reads the memory operand itself.
                 self.branch_load_compare = plan;
@@ -1118,20 +1048,8 @@ impl<'a> X86_64Backend<'a> {
             .get(self.core.current_block?.as_usize())?;
         let fusion =
             super::rmw::rmw_fusion(load, block.ops.get(index + 1)?, block.ops.get(index + 2)?)?;
-        let after = block.ops.get(index + 3..)?;
-        let is_whole_fn_regalloc = self
-            .core
-            .native_ctx
-            .as_ref()
-            .is_some_and(|c| c.meta.regalloc_handled_call_clobbers);
-        let live = |reg| {
-            if is_whole_fn_regalloc {
-                !crate::machine::peephole::helpers::reg_redefined_before_use_in_block(after, reg)
-            } else {
-                crate::machine::peephole::helpers::reg_live_after(after, &block.terminator, reg)
-            }
-        };
-        (!live(fusion.loaded) && !live(fusion.result)).then_some(fusion)
+        let dead = |reg| self.core.dead_after(index + 2, reg);
+        (dead(fusion.loaded) && dead(fusion.result)).then_some(fusion)
     }
 
     /// UCOMISS/UCOMISD `lhs, rhs`: CF=1 when `lhs < rhs` or unordered,

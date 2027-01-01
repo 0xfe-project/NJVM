@@ -3,10 +3,11 @@
 //! Only a closed block suffix is skipped; the narrow load stays at its original
 //! trap point, and every skipped result must be dead on both successor paths.
 use crate::machine::machine_ir::{
-    MachineBlock, MachineBranchCond, MachineCompareKind, MachineEdge, MachineInstKind,
-    MachineIntBinaryOp, MachineIntWidth, MachineLoadExtension, MachineMemWidth, MachineReg,
-    MachineTerminator, MachineValue, MACHINE_FIXED_REG_COUNT,
+    MachineBlock, MachineBranchCond, MachineCompareKind, MachineInstKind, MachineIntBinaryOp,
+    MachineIntWidth, MachineLoadExtension, MachineMemWidth, MachineReg, MachineTerminator,
+    MachineValue, MACHINE_FIXED_REG_COUNT,
 };
+use crate::machine::register_liveness::RegisterLiveness;
 
 #[derive(Clone, Copy)]
 pub(super) struct NarrowEquality {
@@ -25,27 +26,9 @@ fn unordered_pair(lhs: MachineValue, rhs: MachineValue, a: MachineReg, b: Machin
         || (lhs == MachineValue::Reg(b) && rhs == MachineValue::Reg(a))
 }
 
-pub(super) fn dead_on_edge(blocks: &[MachineBlock], edge: &MachineEdge, reg: MachineReg) -> bool {
-    if edge
-        .args
-        .iter()
-        .any(|arg| matches!(arg, MachineValue::Reg(r) | MachineValue::ReservedReg(r) if *r == reg))
-    {
-        return false;
-    }
-    blocks.get(edge.target.as_usize()).is_some_and(|target| {
-        target.params.iter().any(|param| param.reg == reg)
-            || !crate::machine::peephole::helpers::reg_live_after(
-                &target.ops,
-                &target.terminator,
-                reg,
-            )
-    })
-}
-
 pub(super) fn narrow_equality(
     block: &MachineBlock,
-    blocks: &[MachineBlock],
+    liveness: &RegisterLiveness,
 ) -> Option<NarrowEquality> {
     let last = block.ops.last()?;
     if !matches!(
@@ -67,13 +50,12 @@ pub(super) fn narrow_equality(
                 rhs,
                 ..
             },
-        then_edge,
-        else_edge,
+        ..
     } = &block.terminator
     else {
         return None;
     };
-    let dead = |reg| dead_on_edge(blocks, then_edge, reg) && dead_on_edge(blocks, else_edge, reg);
+    let dead = |reg| !liveness.live_on_any_edge(&block.terminator, reg);
     let (mask_index, compare_lhs, compare_rhs) = match last.kind {
         MachineInstKind::IntBinary {
             width: MachineIntWidth::I32,
@@ -147,7 +129,8 @@ mod tests {
     use super::*;
     use crate::collections;
     use crate::machine::machine_ir::{
-        MachineAddr, MachineBlockId, MachineInst, MachineRegOwner, MachineSign, MachineStorageType,
+        MachineAddr, MachineBlockId, MachineEdge, MachineInst, MachineRegOwner, MachineSign,
+        MachineStorageType,
     };
 
     fn blocks(width: MachineMemWidth, xor: bool) -> collections::Vec<MachineBlock> {
@@ -244,7 +227,7 @@ mod tests {
                             core::mem::swap(lhs, rhs);
                         }
                     }
-                    let plan = narrow_equality(&b[0], &b).unwrap();
+                    let plan = narrow_equality(&b[0], &RegisterLiveness::new(&b)).unwrap();
                     assert_eq!(plan.first_skipped, 1);
                     assert_eq!(
                         (plan.loaded, plan.source, plan.width),
@@ -339,14 +322,17 @@ mod tests {
                     }
                     _ => unreachable!(),
                 }
-                assert!(narrow_equality(&b[0], &b).is_none(), "xor={xor}, bad={bad}");
+                assert!(
+                    narrow_equality(&b[0], &RegisterLiveness::new(&b)).is_none(),
+                    "xor={xor}, bad={bad}"
+                );
             }
         }
         let mut b = blocks(MachineMemWidth::U8, true);
         if let MachineTerminator::Branch { else_edge, .. } = &mut b[0].terminator {
             else_edge.args.push(MachineValue::Reg(MachineReg(5)));
         }
-        assert!(narrow_equality(&b[0], &b).is_none());
+        assert!(narrow_equality(&b[0], &RegisterLiveness::new(&b)).is_none());
     }
 
     #[test]
