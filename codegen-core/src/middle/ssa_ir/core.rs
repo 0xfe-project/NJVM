@@ -154,7 +154,9 @@ impl Effect {
             | P::NativeAtomicLoad { .. }
             | P::NativeAtomicStore { .. }
             | P::NativeAtomicRmw { .. }
-            | P::NativeAtomicCmpxchg { .. } => Self::atomic(AtomicOrder::SeqCst),
+            | P::NativeAtomicCmpxchg { .. }
+            | P::NativeAtomicCopyPair
+            | P::NativeAtomicCmpxchgPair => Self::atomic(AtomicOrder::SeqCst),
             P::NativeVolatileLoadI8S { .. }
             | P::NativeVolatileLoadI8U { .. }
             | P::NativeVolatileLoadI16S { .. }

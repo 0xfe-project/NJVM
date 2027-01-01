@@ -20,7 +20,7 @@ use super::fusion::{
     add_sub_imm_pair, cmp_imm_inst, int_binary_imm_inst, map_float_cond, map_int_cond, ExactCopy18,
 };
 use super::native::TEMPORARY;
-use super::native_moves::ADDRESS_SCRATCH;
+use super::native_moves::{ADDRESS_SCRATCH, DATA_SCRATCH};
 use crate::arch::common::helpers::convert_result_float_width;
 use crate::arch::common::overflow::OverflowChecked;
 use crate::arch::common::scratch_pool::ScratchPool;
@@ -1096,6 +1096,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             | MachineInstKind::AtomicStore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicCmpxchgPair { .. }
             | MachineInstKind::AtomicFence
             | MachineInstKind::AtomicWait32 { .. }
             | MachineInstKind::AtomicWait64 { .. }
@@ -1123,7 +1124,14 @@ impl<'a> super::backend::Arm64Backend<'a> {
             MachineInstKind::NativeMemcpy {
                 dst_ptr,
                 src_ptr,
+                as_one_pair: true,
+                ..
+            } => self.copy_one_pair(*dst_ptr, *src_ptr),
+            MachineInstKind::NativeMemcpy {
+                dst_ptr,
+                src_ptr,
                 size,
+                as_one_pair: false,
             } => self.lower_native_memcpy_arm64(*dst_ptr, *src_ptr, *size),
             MachineInstKind::NativeCallC {
                 target,
@@ -1325,8 +1333,68 @@ impl<'a> super::backend::Arm64Backend<'a> {
                     .patch_u32(skip_fixup, enc::b_cond(enc::Cond::Ne, skip_imm19));
                 Ok(())
             }
+            MachineInstKind::AtomicCmpxchgPair {
+                dst,
+                addr,
+                expected,
+                replacement,
+            } => {
+                let dst = self.map_gp_reg(dst)?;
+                let object = self.atomic_address_reg(addr)?;
+                let expected = self.atomic_operand_reg(expected)?;
+                let replacement = self.atomic_operand_reg(replacement)?;
+                self.compare_exchange_pair(dst, object, expected, replacement);
+                Ok(())
+            }
             _ => Err(WasmError::internal("arm64 lower_atomic: non-atomic inst")),
         }
+    }
+
+    fn compare_exchange_pair(
+        &mut self,
+        dst: Arm64Reg,
+        object: Arm64Reg,
+        expected: Arm64Reg,
+        replacement: Arm64Reg,
+    ) {
+        let [x0, x1, x2, x3] = [0, 1, 2, 3].map(Arm64Reg::from_raw);
+        let sp = abi::stack_reg();
+        let object_copy = ADDRESS_SCRATCH;
+        let expected_copy = DATA_SCRATCH;
+        let succeeded = ADDRESS_SCRATCH;
+        for instruction in [
+            enc::stp_64_pre_index(x0, x1, sp, -32),
+            enc::stp_64(x2, x3, sp, 2),
+            enc::mov_reg_64(object_copy, object),
+            enc::mov_reg_64(expected_copy, expected),
+            enc::ldp_64(x2, x3, replacement, 0),
+            enc::ldp_64(x0, x1, expected_copy, 0),
+            enc::caspal(x0, x2, object_copy),
+            enc::ldp_64(x2, x3, expected_copy, 0),
+            enc::cmp_reg_64(x0, x2),
+            enc::ccmp_reg_64(x1, x3, 0, enc::Cond::Eq),
+            enc::cset_32(succeeded, enc::Cond::Eq),
+            enc::b_cond(enc::Cond::Eq, 2),
+            enc::stp_64(x0, x1, expected_copy, 0),
+            enc::ldp_64(x2, x3, sp, 2),
+            enc::ldp_64_post_index(x0, x1, sp, 32),
+            enc::mov_reg_64(dst, succeeded),
+        ] {
+            self.core.text.emit_u32(instruction);
+        }
+    }
+
+    fn copy_one_pair(
+        &mut self,
+        dst_ptr: MachineValue,
+        src_ptr: MachineValue,
+    ) -> Result<(), WasmError> {
+        let dst = self.atomic_operand_reg(dst_ptr)?;
+        let src = self.atomic_operand_reg(src_ptr)?;
+        let text = &mut self.core.text;
+        text.emit_u32(enc::ldp_64(ADDRESS_SCRATCH, DATA_SCRATCH, src, 0));
+        text.emit_u32(enc::stp_64(ADDRESS_SCRATCH, DATA_SCRATCH, dst, 0));
+        Ok(())
     }
 
     fn atomic_address_reg(&self, addr: MachineAddr) -> Result<Arm64Reg, WasmError> {

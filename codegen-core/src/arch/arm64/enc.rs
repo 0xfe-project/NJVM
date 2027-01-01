@@ -2491,6 +2491,14 @@ pub(crate) fn stlr(size: u32, rn: Arm64Reg, rt: Arm64Reg) -> u32 {
 
 /// LDAXR (load-acquire exclusive register).
 /// Encoding: size:2 0 0 1 0 0 0 0 1 0 1 1111 1 Rn:5 Rt:5
+pub(crate) fn caspal(first_expected: Arm64Reg, first_replacement: Arm64Reg, rn: Arm64Reg) -> u32 {
+    0x4860_fc00 | (first_expected.index() << 16) | (rn.index() << 5) | first_replacement.index()
+}
+
+pub(crate) fn ccmp_reg_64(rn: Arm64Reg, rm: Arm64Reg, flags_otherwise: u32, cond: Cond) -> u32 {
+    0xfa40_0000 | (rm.index() << 16) | ((cond as u32) << 12) | (rn.index() << 5) | flags_otherwise
+}
+
 pub(crate) fn ldaxr(size: u32, rn: Arm64Reg, rt: Arm64Reg) -> u32 {
     (size << 30)
         | (0b001000010 << 21)

@@ -538,19 +538,25 @@ fn validate_value_dominance(
                             P::NativeAtomicLoad { .. }
                             | P::NativeAtomicStore { .. }
                             | P::NativeAtomicRmw { .. }
-                            | P::NativeAtomicCmpxchg { .. } => {
-                                let ptr = args
-                                    .iter()
-                                    .next()
-                                    .and_then(|a| a.as_value())
-                                    .and_then(|v| program.value_types.get(v.0 as usize));
-                                if !matches!(
-                                    ptr,
-                                    Some(Type::Ptr {
-                                        address_space: super::core::AddressSpace::Native,
-                                        bits: 32 | 64
-                                    })
-                                ) {
+                            | P::NativeAtomicCmpxchg { .. }
+                            | P::NativeAtomicCopyPair
+                            | P::NativeAtomicCmpxchgPair => {
+                                let addresses = match op {
+                                    P::NativeAtomicCopyPair => 2,
+                                    P::NativeAtomicCmpxchgPair => 3,
+                                    _ => 1,
+                                };
+                                let all_native = args.iter().take(addresses).all(|arg| {
+                                    matches!(
+                                        arg.as_value()
+                                            .and_then(|v| program.value_types.get(v.0 as usize)),
+                                        Some(Type::Ptr {
+                                            address_space: super::core::AddressSpace::Native,
+                                            bits: 32 | 64
+                                        })
+                                    )
+                                });
+                                if !all_native {
                                     return Err(WasmError::invalid(
                                         "SSA block instruction native atomic requires native pointer",
                                     ));

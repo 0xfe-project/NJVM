@@ -148,6 +148,7 @@ pub(super) fn track_store_effects(
         | MachineInstKind::AtomicStore { .. }
         | MachineInstKind::AtomicRmw { .. }
         | MachineInstKind::AtomicCmpxchg { .. }
+        | MachineInstKind::AtomicCmpxchgPair { .. }
         | MachineInstKind::AtomicFence
         | MachineInstKind::RefFunc { .. }
         | MachineInstKind::RefAsNonNull { .. }
@@ -416,6 +417,7 @@ mod tests {
                             args: collections::Vec::new(),
                             result: collections::Vec::new(),
                             frame: 0,
+                            align: crate::native::STACK_ALIGN,
                             xmm: None,
                         },
                         sig_idx: 0,
@@ -472,6 +474,7 @@ mod tests {
                         dst_ptr: MachineValue::Reg(ptr),
                         src_ptr: MachineValue::Reg(src_ptr),
                         size: 4,
+                        as_one_pair: false,
                     },
                 },
                 MachineInst {

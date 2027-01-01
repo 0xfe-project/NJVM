@@ -476,9 +476,9 @@ impl RegallocFunction for MachineRegallocAdapter {
 
 fn result_operand(kind: &MachineInstKind, v: VReg) -> Operand {
     match kind {
-        MachineInstKind::AtomicRmw { .. } | MachineInstKind::AtomicCmpxchg { .. } => {
-            Operand::reg_def_at_start(v)
-        }
+        MachineInstKind::AtomicRmw { .. }
+        | MachineInstKind::AtomicCmpxchg { .. }
+        | MachineInstKind::AtomicCmpxchgPair { .. } => Operand::reg_def_at_start(v),
         _ => Operand::reg_def(v),
     }
 }
@@ -2186,6 +2186,7 @@ fn is_rewritable_inst(kind: &MachineInstKind) -> bool {
             | MachineInstKind::NativeStackRestore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicCmpxchgPair { .. }
             | MachineInstKind::AtomicFence
     )
 }
@@ -2335,6 +2336,12 @@ fn rewrite_dynamic_uses(
             expected,
             replacement,
             ..
+        }
+        | MachineInstKind::AtomicCmpxchgPair {
+            addr,
+            expected,
+            replacement,
+            ..
         } => {
             rewrite_reg_dyn(&mut addr.base, config, &mut f);
             rewrite_val_dyn(expected, config, &mut f);
@@ -2412,7 +2419,8 @@ fn rewrite_dynamic_defs(
         | MachineInstKind::VolatileLoad { dst, .. }
         | MachineInstKind::SimdVolatileLoad { dst, .. }
         | MachineInstKind::AtomicRmw { dst, .. }
-        | MachineInstKind::AtomicCmpxchg { dst, .. } => {
+        | MachineInstKind::AtomicCmpxchg { dst, .. }
+        | MachineInstKind::AtomicCmpxchgPair { dst, .. } => {
             rewrite_reg_dyn(dst, config, &mut f);
         }
         MachineInstKind::NativeCallC { result, .. } => {

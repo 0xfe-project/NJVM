@@ -1534,6 +1534,15 @@ impl FnCx<'_, '_> {
                 if *op == AtomicOp::Store && dest.is_some() {
                     return Err(VerifyErrorKind::AtomicShape { op: *op });
                 }
+                if *width == 16 && layout.target == TargetKind::DarwinArm64 {
+                    return self.atomic_pair(
+                        *op,
+                        ptr.as_ref(),
+                        val.as_ref(),
+                        replacement.as_ref(),
+                        *dest,
+                    );
+                }
                 let want_val = !matches!(op, AtomicOp::Load | AtomicOp::Fence);
                 let want_repl = matches!(op, AtomicOp::Cmpxchg | AtomicOp::Wait);
                 let has = [ptr.is_some(), val.is_some(), replacement.is_some()];
@@ -1580,6 +1589,38 @@ impl FnCx<'_, '_> {
             }
             Op::GpuBarrier { .. } => {}
         }
+        Ok(())
+    }
+
+    /// A 16-byte atomic moves its operands through memory: `val` is the address
+    /// a load writes to, a store reads from, and a compare-exchange compares
+    /// with and updates on failure. `dest` tells whether it exchanged.
+    fn atomic_pair(
+        &self,
+        op: AtomicOp,
+        ptr: Option<&Expr>,
+        val: Option<&Expr>,
+        replacement: Option<&Expr>,
+        dest: Option<u32>,
+    ) -> Result<(), VerifyErrorKind> {
+        let (Some(ptr), Some(val)) = (ptr, val) else {
+            return Err(VerifyErrorKind::AtomicShape { op });
+        };
+        match (op, replacement, dest) {
+            (AtomicOp::Load | AtomicOp::Store, None, None) => {}
+            (AtomicOp::Cmpxchg, Some(replacement), Some(dest)) => {
+                self.expect(replacement, self.env.mem_addr_types())?;
+                if self.local(dest)? != Type::I32 {
+                    return Err(VerifyErrorKind::AtomicShape { op });
+                }
+            }
+            (AtomicOp::Load | AtomicOp::Store | AtomicOp::Cmpxchg, ..) => {
+                return Err(VerifyErrorKind::AtomicShape { op });
+            }
+            _ => return Err(VerifyErrorKind::AtomicWidth { width: 16 }),
+        }
+        self.expect(ptr, self.env.mem_addr_types())?;
+        self.expect(val, self.env.mem_addr_types())?;
         Ok(())
     }
 

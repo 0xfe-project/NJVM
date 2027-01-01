@@ -375,6 +375,12 @@ pub fn visit_source_values(kind: &MachineInstKind, mut f: impl FnMut(&MachineVal
             expected,
             replacement,
             ..
+        }
+        | MachineInstKind::AtomicCmpxchgPair {
+            addr,
+            expected,
+            replacement,
+            ..
         } => {
             f(&MachineValue::Reg(addr.base));
             f(expected);

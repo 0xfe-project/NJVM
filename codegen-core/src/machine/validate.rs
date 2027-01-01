@@ -887,6 +887,13 @@ impl MachineProgram {
                 expected,
                 replacement,
                 ..
+            }
+            | MachineInstKind::AtomicCmpxchgPair {
+                dst,
+                addr,
+                expected,
+                replacement,
+                ..
             } => {
                 self.validate_reg(*dst, config)?;
                 self.validate_reg(addr.base, config)?;
