@@ -25,6 +25,16 @@ use njvm_ir::OverflowOp;
 
 use crate::machine::machine_ir::MachineAddr;
 
+fn stored_immediate(width: MachineMemWidth, src: MachineValue) -> Option<i32> {
+    let MachineValue::Imm64(imm) = src else {
+        return None;
+    };
+    match width {
+        MachineMemWidth::U64 => i32::try_from(imm as i64).ok(),
+        _ => Some(imm as i32),
+    }
+}
+
 impl<'a> X86_64Backend<'a> {
     pub(super) fn lower_inst_dispatch(&mut self, inst: &MachineInst) -> Result<(), WasmError> {
         match &inst.kind {
@@ -1224,9 +1234,18 @@ impl<'a> X86_64Backend<'a> {
             }
         }
 
-        // Imm64(0) store → store_imm32_64 for U64
-        if matches!(src, MachineValue::Imm64(0)) && width == MachineMemWidth::U64 {
-            enc::store_imm32_64(&mut self.core.text, base, disp, 0);
+        if let Some(imm) = stored_immediate(width, src) {
+            let flags = self.current_int_flags();
+            let text = &mut self.core.text;
+            match width {
+                MachineMemWidth::U8 => enc::store_imm_8(text, base, disp, imm as i8),
+                MachineMemWidth::U16 => enc::store_imm_16(text, base, disp, imm as i16),
+                MachineMemWidth::U32 => enc::store_imm_32(text, base, disp, imm),
+                MachineMemWidth::U64 => enc::store_imm32_64(text, base, disp, imm),
+            }
+            if let Some((produced_width, reg)) = flags {
+                self.note_int_flags(produced_width, reg);
+            }
             return Ok(());
         }
 

@@ -1069,6 +1069,30 @@ pub(crate) fn store_imm32_64(e: &mut TextEmitter, base: X86Reg, disp: i32, imm: 
     emit_i32(e, imm);
 }
 
+pub(crate) fn store_imm_32(e: &mut TextEmitter, base: X86Reg, disp: i32, imm: i32) {
+    emit_rex_b(e, false, base);
+    e.emit_u8(0xC7);
+    emit_modrm_mem(e, X86Reg::RAX, base, disp);
+    emit_i32(e, imm);
+}
+
+pub(crate) fn store_imm_16(e: &mut TextEmitter, base: X86Reg, disp: i32, imm: i16) {
+    e.emit_u8(0x66);
+    emit_rex_b(e, false, base);
+    e.emit_u8(0xC7);
+    emit_modrm_mem(e, X86Reg::RAX, base, disp);
+    for byte in imm.to_le_bytes() {
+        e.emit_u8(byte);
+    }
+}
+
+pub(crate) fn store_imm_8(e: &mut TextEmitter, base: X86Reg, disp: i32, imm: i8) {
+    emit_rex_b(e, false, base);
+    e.emit_u8(0xC6);
+    emit_modrm_mem(e, X86Reg::RAX, base, disp);
+    e.emit_u8(imm as u8);
+}
+
 // ─── [base + index + disp] forms ────────────────────────────────────────────
 //
 // One instruction per wasm memory access: the AGU folds the linear-memory
@@ -2767,4 +2791,30 @@ pub(crate) fn movzx_r32_r16(e: &mut TextEmitter, dst: X86Reg, src: X86Reg) {
     e.emit_u8(0x0F);
     e.emit_u8(0xB7);
     emit_modrm_rr(e, dst, src);
+}
+
+#[cfg(test)]
+mod immediate_store_tests {
+    use super::*;
+
+    #[test]
+    fn immediate_stores_of_every_width_match_the_assembler() {
+        let mut text = TextEmitter::new();
+        store_imm_32(&mut text, X86Reg::RAX, 8, 0);
+        store_imm_32(&mut text, X86Reg::R13, 300, 7);
+        store_imm_16(&mut text, X86Reg::R12, 4, -2);
+        store_imm_8(&mut text, X86Reg::RSI, 0, 1);
+        store_imm_8(&mut text, X86Reg::R9, 5, 1);
+        store_imm32_64(&mut text, X86Reg::RSP, 0, -3);
+        #[rustfmt::skip]
+        let assembled = [
+            0xc7, 0x40, 0x08, 0, 0, 0, 0,
+            0x41, 0xc7, 0x85, 0x2c, 0x01, 0, 0, 7, 0, 0, 0,
+            0x66, 0x41, 0xc7, 0x44, 0x24, 0x04, 0xfe, 0xff,
+            0xc6, 0x06, 0x01,
+            0x41, 0xc6, 0x41, 0x05, 0x01,
+            0x48, 0xc7, 0x04, 0x24, 0xfd, 0xff, 0xff, 0xff,
+        ];
+        assert_eq!(text.finish().as_slice(), &assembled);
+    }
 }
