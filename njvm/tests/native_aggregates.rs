@@ -205,6 +205,146 @@ fn a_function_of_this_module_is_called_directly_even_through_a_local() {
     }
 }
 
+const SWAPPED: u32 = 0;
+const OVERWRITES: u32 = 1;
+
+fn inlinable_module(layout: TargetLayout, fields: Vec<AbiField>) -> Module {
+    let mut module = Module::with_target_layout(layout);
+    module.abi_structs.push(AbiStructLayout {
+        size: 16,
+        align: 8,
+        fields,
+    });
+    let word = |ptr, offset| load(MemType::I64, ptr, offset);
+    let put = |ptr, offset, val| store(MemType::I64, ptr, offset, val);
+    let signature = |params, ret| CallCSig {
+        params,
+        ret,
+        fixed_args: None,
+    };
+
+    let (result, own, kept) = (0, 1, 2);
+    function(
+        &mut module,
+        "swapped",
+        signature(vec![PAIR], PAIR),
+        vec![I64],
+        vec![
+            set(kept, word(get(own), 0)),
+            put(get(own), 0, word(get(own), 8)),
+            put(get(own), 8, get(kept)),
+            put(get(result), 0, word(get(own), 0)),
+            put(get(result), 8, word(get(own), 8)),
+            Op::Return { vals: vec![] },
+        ],
+    );
+    let (own, original) = (0, 1);
+    function(
+        &mut module,
+        "overwrites",
+        signature(vec![PAIR, AbiType::Ptr], AbiType::I64),
+        vec![],
+        vec![
+            put(get(original), 0, constant(99)),
+            put(get(own), 8, constant(1)),
+            Op::Return {
+                vals: vec![Expr::binary(
+                    BinaryOp::Add,
+                    word(get(own), 0),
+                    word(get(own), 8),
+                    I64,
+                )],
+            },
+        ],
+    );
+
+    let (object, pointer, answer) = (0, 1, 2);
+    let mut body = vec![];
+    body.extend(call_through_a_named_pointer(
+        SWAPPED,
+        pointer,
+        vec![get(object)],
+        Some(get(object)),
+        None,
+    ));
+    body.extend(call_through_a_named_pointer(
+        OVERWRITES,
+        pointer,
+        vec![get(object), get(object)],
+        None,
+        Some(answer),
+    ));
+    body.push(Op::Return {
+        vals: vec![get(answer)],
+    });
+    function(
+        &mut module,
+        "caller",
+        signature(vec![AbiType::Ptr], AbiType::I64),
+        vec![Ptr, I64],
+        body,
+    );
+    verify_module(&module).expect("a valid module");
+    module
+}
+
+fn layouts_of_sixteen_bytes() -> [Vec<AbiField>; 3] {
+    [
+        vec![field(0, AbiType::I64), field(8, AbiType::I64)],
+        vec![
+            field(0, AbiType::I64),
+            field(0, AbiType::F64),
+            field(8, AbiType::I64),
+        ],
+        vec![
+            field(0, AbiType::I32),
+            field(4, AbiType::I32),
+            field(8, AbiType::I64),
+        ],
+    ]
+}
+
+#[test]
+fn a_small_function_with_struct_parameters_is_inlined() {
+    for (layout, target) in [
+        (
+            TargetLayout::linux_x86_64(),
+            TargetSpec::linux_x86_64_native(),
+        ),
+        (
+            TargetLayout::linux_arm64(),
+            TargetSpec::linux_arm64_native(),
+        ),
+    ] {
+        for fields in layouts_of_sixteen_bytes() {
+            let module = inlinable_module(layout, fields);
+            let level = OptimizationLevel::O2;
+            let object = njvm::compile_with_optimization(target, &module, level).unwrap();
+            assert!(object.relocations.is_empty(), "{:?}", object.relocations);
+        }
+    }
+}
+
+#[test]
+fn an_inlined_function_owns_its_struct_parameters() {
+    let driver = "
+struct pair { long long left, right; };
+long long caller(struct pair *);
+int main(void) {
+  struct pair object = {5, 70};
+  return caller(&object) != 71 || object.left != 99 || object.right != 5;
+}
+";
+    for runner in Runner::available() {
+        for fields in layouts_of_sixteen_bytes() {
+            let module = inlinable_module(runner.layout(), fields);
+            for level in LEVELS {
+                runner.run("inlined-aggregate", &module, level, driver);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_recursive_function_passes_and_returns_a_struct() {
     let driver = "
