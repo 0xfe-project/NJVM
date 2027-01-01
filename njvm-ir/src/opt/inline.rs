@@ -8,7 +8,8 @@
 //! also be inlined: the callee's frame slice follows the caller's
 //! `__wcc_frame_<M>` at a 16-byte-aligned offset and the callee's frame local
 //! is initialized to `caller_frame + offset`. The calls expanded in a function
-//! are never active together, so they all take the same slice.
+//! are never active together, so they all take the same slice. A callee with
+//! aggregates has one of its own, as slots shared by two types stay in memory.
 //!
 //! The callee itself stays defined: it may be exported, or its address may be
 //! taken somewhere this pass does not look.
@@ -49,6 +50,7 @@ const MAX_CALLER_BODY: usize = 4096;
 const MAX_MERGED_FRAME: u32 = 1 << 16;
 const MAX_COPIED_FIELDS: usize = 8;
 const MAX_COPIED_BYTES: u32 = 64;
+const MAX_SEPARATE_SLICES: u32 = 1024;
 
 fn round16(n: u32) -> u32 {
     (n.saturating_add(15)) & !15
@@ -611,6 +613,34 @@ fn expand_aggregate_call(
     }
 }
 
+struct Slices {
+    start: u32,
+    end: u32,
+    of_callee: Vec<(usize, u32)>,
+}
+
+impl Slices {
+    fn from(start: u32) -> Self {
+        Slices {
+            start,
+            end: start,
+            of_callee: Vec::new(),
+        }
+    }
+
+    fn offset_for(&mut self, callee: usize, bytes: u32) -> u32 {
+        if let Some((_, offset)) = self.of_callee.iter().find(|(known, _)| *known == callee) {
+            return *offset;
+        }
+        let end = self.end.saturating_add(bytes);
+        if end - self.start > MAX_SEPARATE_SLICES {
+            return self.start;
+        }
+        self.of_callee.push((callee, self.end));
+        core::mem::replace(&mut self.end, end)
+    }
+}
+
 fn count_uses(m: &Module) -> (Vec<u32>, Vec<bool>) {
     let n = m.functions.len();
     let mut direct_calls = vec![0u32; n];
@@ -778,6 +808,7 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
     let bound_frame = detect_frame_binding(&m.functions[caller], m);
     let mut frame = bound_frame;
     let slice_off = bound_frame.map_or(0, |(_, size)| round16(size));
+    let mut slices = Slices::from(slice_off);
     let f = &mut m.functions[caller];
     let params = f.params.len();
     let mut locals: Vec<Type> = f.params.iter().chain(f.locals.iter()).copied().collect();
@@ -791,13 +822,14 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
             if let (Some(callee), Some(passing)) = (callee, passing) {
                 let own_frame = callee.frame.map_or(0, |(_, size)| round16(size));
                 let added = own_frame.saturating_add(passing.staged_bytes());
-                if slice_off.saturating_add(added) <= MAX_MERGED_FRAME {
+                let own_slice = slices.offset_for(call.callee, added);
+                if own_slice.saturating_add(added) <= MAX_MERGED_FRAME {
                     expand_aggregate_call(
                         callee,
                         passing,
                         call,
                         &mut frame,
-                        slice_off,
+                        own_slice,
                         &mut locals,
                         &mut next_label,
                         m.target_layout.ptr_bytes,
