@@ -1,10 +1,14 @@
-//! Native NJVM v2 frontend. No Wasm representation or runtime is involved.
+//! Unified NJVM compiler facade: Native (x86_64/arm64), GPU (SPIR-V/Metal), and Wasm32 targets.
 #![cfg_attr(not(feature = "gpu"), no_std)]
+
+extern crate alloc;
 
 #[cfg(feature = "gpu")]
 pub mod gpu_embed;
 #[cfg(feature = "gpu")]
 pub mod spirv;
+#[cfg(feature = "wasm")]
+pub mod wasm;
 pub use codegen_core::native::{NativeSsaFunction, NativeSsaModule};
 use codegen_core::{native, CodegenError, CompiledObject, TargetSpec};
 pub use codegen_core::{

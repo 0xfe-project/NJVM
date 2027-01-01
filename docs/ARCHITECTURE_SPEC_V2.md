@@ -34,7 +34,7 @@
 | `aot-rt` | `aot_rt` | L2 (RT) | 静态链接极简运行库 `libaot_rt.a`（trap/bounds-check 桩） | 无 | `codegen-core`, `jit-core`, `aot-core`, `wnjr-core`, `njvm-ir` |
 | `wnjr-core` | `wnjr_core` | L3 (Wasm) | Wasm 解析/校验、`wasm -> SIR -> codegen_core` 前端、Wasm Store/Instance/Memory/GC | `codegen-core`, `jit-core`（可选 feature: `aot-core`） | **`njvm-ir`, `njvm-link`, `njvm`（严禁污染）** |
 | `njvm` | `njvm` | L3 (Native) | `njvm-ir v2 -> codegen_core` 直通前端、宿主 libc JIT 运行器（feature `jit`）、原生 AOT 驱动（feature `aot`） | `njvm-ir`, `njvm-io`, `codegen-core`, 可选 `jit-core` / `aot-core` | **`wnjr-core`, `wnjr-wasi`（严禁污染）** |
-| `njvm-link` | `njvm_link` | L3 (Wasm32 Emit) | NJVM v2 -> Wasm32 降级与编码（`erase`、`stackify`、`encode`） | `njvm-ir`, `wasm-encoder` | `codegen-core`, `jit-core`, `aot-core`, `wnjr-core`（仅 `dev-dependencies` 可用于差分测试） |
+| `njvm` (feature `wasm`) | `njvm::wasm` | L3 (Wasm32 Emit) | 第一方 Wasm32 target（原 `njvm-link` 已内化，提供 `erase`、`stackify`、`encode`、`call_c`） | `njvm-ir`, `wasm-encoder`（仅 `wasm` feature） | `codegen-core` 严禁引入 `wasm-encoder` |
 | `njvm-cli` | `njvm_cli` | L4 (CLI) | 命令行入口：`run`（原生 JIT 或 Wasm）、`emit-wasm`、`emit-obj` | `njvm`, `njvm-link`, `njvm-io`（按子命令 feature 门控） | — |
 
 > **说明**：`njvm-ir` 在 T3 可作为独立 crate 拆出并由 `njvm-link` 重新导出（`pub use njvm_ir::*;`），以保持现有下游引用平滑过渡，同时确保 `njvm` 与 `njvm-io` 不需要依赖 `wasm-encoder`。

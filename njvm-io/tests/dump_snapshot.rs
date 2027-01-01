@@ -71,7 +71,7 @@ fn njvm_dump_exit_codes() {
     assert!(st.stdout.is_empty());
 
     let mut m = common::add();
-    m.functions[0].body.push(njvm_link::Op::Jmp { target: 9 });
+    m.functions[0].body.push(njvm_ir::Op::Jmp { target: 9 });
     let invalid = dir.join("invalid.nir");
     std::fs::write(&invalid, write_module(&m)).unwrap();
     let st = Command::new(env!("CARGO_BIN_EXE_njvm-dump"))

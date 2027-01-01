@@ -3,7 +3,7 @@
 mod common;
 
 use njvm_io::{read_module, write_module, Error, FORMAT_VERSION};
-use njvm_link::{Function, ModuleBuilder, Op, VerifyErrorKind};
+use njvm_ir::{Function, ModuleBuilder, Op, VerifyErrorKind};
 
 #[test]
 fn truncated_and_unaligned_bytes_are_decode_errors() {

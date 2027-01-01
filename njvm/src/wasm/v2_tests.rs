@@ -1,15 +1,14 @@
 //! NJVM v2 Wasm32 backend tests: CallC lowering, SIMD128 encoding, and Wasm32 target guards.
 
-use crate::call_c::CallCLowerError;
-use crate::collections::vec;
-use crate::encode::{encode, EncodeError};
-use crate::erase::EraseErrorKind;
-use crate::{
+use super::call_c::CallCLowerError;
+use super::collections::vec;
+use super::encode::{encode, EncodeError};
+use super::{
     emit, verify_wasm32_module, AbiField, AbiStructId, AbiStructLayout, AbiType, CallCSig,
     ConstVal, ElementSegment, Expr, ExternFunc, FunctionBuilder, FunctionType, Global, GlobalType,
     InitExpr, MemType, MemoryType, Module, ModuleBuilder, Op, OverflowOp, SegmentMode,
     SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TableType,
-    TargetKind, TargetLayout, Type, VerifyErrorKind,
+    TargetLayout, Type, VerifyErrorKind,
 };
 use alloc::boxed::Box;
 use wasmparser::{Parser, Payload, Validator};
