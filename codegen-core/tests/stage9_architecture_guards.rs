@@ -36,6 +36,7 @@ fn shared_core_crates_do_not_reverse_depend_on_frontends() {
         "njvm-link",
         "njvm-e2e",
         "wcc-aot",
+        "wasm-encoder",
     ];
 
     for core_crate in shared_cores {
@@ -66,11 +67,26 @@ fn duplicate_backends_and_legacy_native_emitter_are_deleted() {
         );
     }
 
-    // NJVM repository must not contain any wnjr-* crates.
-    for forbidden_dir in ["wnjr-core", "wnjr-cli", "wnjr-wasi", "wnjr-tests"] {
+    // NJVM repository must not contain any wnjr-* crates or the removed njvm-link crate.
+    for forbidden_dir in [
+        "wnjr-core",
+        "wnjr-cli",
+        "wnjr-wasi",
+        "wnjr-tests",
+        "njvm-link",
+    ] {
         assert!(
             !root.join(forbidden_dir).exists(),
-            "NJVM workspace must not contain WNJR crate directory: {forbidden_dir}"
+            "NJVM workspace must not contain removed/foreign crate directory: {forbidden_dir}"
+        );
+    }
+
+    // njvm-io must remain a pure .nir codec/merge/dump crate with no backend dependencies.
+    let io_manifest = read_to_string(&root.join("njvm-io").join("Cargo.toml"));
+    for forbidden_backend in ["njvm-link", "njvm-metal", "njvm-spirv", "wasm-encoder"] {
+        assert!(
+            !io_manifest.contains(forbidden_backend),
+            "njvm-io must not depend on backend crate `{forbidden_backend}`"
         );
     }
 }

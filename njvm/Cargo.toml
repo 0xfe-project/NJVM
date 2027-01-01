@@ -11,11 +11,14 @@ njvm-ir = { path = "../njvm-ir" }
 [dev-dependencies]
 aot-core = { path = "../aot-core" }
 tracked_alloc = { package = "njvm-tracked-alloc", path = "../tools/tracked-alloc" }
+wasmparser = "0.246.2"
+wat = "1.246.2"
 
 [features]
-default = ["gpu", "cli"]
+default = ["gpu", "wasm", "cli"]
 gpu = ["dep:njvm-gpu-lower", "dep:njvm-metal"]
-cli = ["gpu", "dep:njvm-io", "dep:njvm-link"]
+wasm = ["dep:wasm-encoder"]
+cli = ["gpu", "wasm", "dep:njvm-io"]
 jit = ["dep:jit-core", "dep:njvm-io"]
 parallel = ["codegen-core/parallel", "njvm-ir/parallel"]
 
@@ -27,8 +30,9 @@ optional = true
 path = "../njvm-metal"
 optional = true
 
-[dependencies.njvm-link]
-path = "../njvm-link"
+[dependencies.wasm-encoder]
+version = "0.246.2"
+default-features = false
 optional = true
 
 [dependencies.jit-core]

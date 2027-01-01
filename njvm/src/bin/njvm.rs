@@ -89,7 +89,7 @@ fn run() -> Result<(), String> {
     let module = njvm_io::decode_module(&bytes).map_err(|e| format!("{input_path}: {e}"))?;
 
     let out_bytes: Vec<u8> = match target {
-        EmitTarget::Wasm => njvm_link::emit(&module)?,
+        EmitTarget::Wasm => njvm::wasm::emit(&module)?,
         EmitTarget::Spirv => njvm::spirv::compile_module_to_spirv(&module, kernel_name.as_deref())?,
         EmitTarget::Metal => {
             njvm_metal::compile_module_to_metal(&module, kernel_name.as_deref())?.into_bytes()

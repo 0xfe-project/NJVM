@@ -15,7 +15,7 @@ use wasm_encoder::{
     TableType as WasmTableType, TagKind, TagSection, TagType as WasmTagType, TypeSection, ValType,
 };
 
-use crate::collections::Vec;
+use super::collections::Vec;
 
 use super::call_c::{self, CallCLowerError};
 use super::erase::{lower_function, Env as EraseEnv, EraseError};
@@ -498,12 +498,12 @@ fn to_const_expr(init: &InitExpr) -> ConstExpr {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::collections::vec;
-    use crate::{
+    use super::super::collections::vec;
+    use super::super::{
         DataSegment, ElementSegment, Function, FunctionType, InitExpr, ModuleBuilder, SegmentMode,
         TableType, Tag,
     };
+    use super::*;
     use wasmparser::{Payload, ValidPayload, Validator};
 
     /// How many functions the encoded module defines. The total in the index
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn encode_synthesizes_memory_export() {
         let mut mb = ModuleBuilder::new();
-        mb.add_memory(crate::MemoryType {
+        mb.add_memory(njvm_ir::MemoryType {
             min: 1,
             max: None,
             shared: false,

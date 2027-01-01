@@ -39,7 +39,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 
-use crate::collections::{vec, Vec};
+use super::collections::{vec, Vec};
 
 use super::op::{LabelId, Op};
 

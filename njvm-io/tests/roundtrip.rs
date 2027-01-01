@@ -49,7 +49,7 @@ fn dump_round_trips_through_bytes() {
 
 #[test]
 fn extern_func_noreturn_roundtrip_and_dump() {
-    use njvm_link::{AbiType, CallCSig, ExternFunc, ModuleBuilder, TargetLayout};
+    use njvm_ir::{AbiType, CallCSig, ExternFunc, ModuleBuilder, TargetLayout};
 
     let mut mb = ModuleBuilder::with_target_layout(TargetLayout::linux_x86_64());
     let sig = mb.add_call_c_sig(CallCSig {
@@ -93,7 +93,7 @@ fn extern_func_noreturn_roundtrip_and_dump() {
 
 #[test]
 fn volatile_load_store_roundtrip_and_dump() {
-    use njvm_link::{ConstVal, Expr, Function, MemType, ModuleBuilder, Op, TargetLayout, Type};
+    use njvm_ir::{ConstVal, Expr, Function, MemType, ModuleBuilder, Op, TargetLayout, Type};
 
     let mut mb = ModuleBuilder::with_target_layout(TargetLayout::linux_x86_64());
     let mut f = Function::new(vec![Type::Ptr], vec![Type::I32], vec![Type::I32]);
@@ -131,7 +131,7 @@ fn volatile_load_store_roundtrip_and_dump() {
 
 #[test]
 fn roundtrip_and_dump_alloca_stack_ops() {
-    use njvm_link::{Expr, Function, ModuleBuilder, Op, TargetLayout, Type};
+    use njvm_ir::{Expr, Function, ModuleBuilder, Op, TargetLayout, Type};
     let mut mb = ModuleBuilder::with_target_layout(TargetLayout::linux_x86_64());
     let mut f = Function::new(vec![Type::I64], vec![Type::Ptr], vec![Type::Ptr, Type::Ptr]);
     f.body = vec![

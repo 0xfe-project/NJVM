@@ -1,15 +1,14 @@
 //! NJVM v2 Wasm32 backend tests: CallC lowering, SIMD128 encoding, and Wasm32 target guards.
 
-use crate::call_c::CallCLowerError;
-use crate::collections::vec;
-use crate::encode::{encode, EncodeError};
-use crate::erase::EraseErrorKind;
-use crate::{
+use super::call_c::CallCLowerError;
+use super::collections::vec;
+use super::encode::{encode, EncodeError};
+use super::{
     emit, verify_wasm32_module, AbiField, AbiStructId, AbiStructLayout, AbiType, CallCSig,
     ConstVal, ElementSegment, Expr, ExternFunc, FunctionBuilder, FunctionType, Global, GlobalType,
     InitExpr, MemType, MemoryType, Module, ModuleBuilder, Op, OverflowOp, SegmentMode,
     SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, TableType,
-    TargetKind, TargetLayout, Type, VerifyErrorKind,
+    TargetLayout, Type, VerifyErrorKind,
 };
 use alloc::boxed::Box;
 use wasmparser::{Parser, Payload, Validator};
@@ -966,4 +965,24 @@ fn a_narrow_volatile_load_lowers_to_a_wasm_local() {
             "{ops:?}"
         );
     }
+}
+
+#[test]
+fn wasm32_rejects_op_alloca() {
+    let mut fb = FunctionBuilder::new(vec![Type::I32], vec![Type::Ptr], vec![Type::Ptr]);
+    fb.push_op(Op::Alloca {
+        size: Expr::LocalGet(0),
+        align: 16,
+        dst: 1,
+    });
+    fb.push_op(Op::Return {
+        vals: vec![Expr::LocalGet(1)],
+    });
+    let mut mb = ModuleBuilder::new();
+    mb.add_function(fb.build());
+    let err = emit(&mb.build()).expect_err("wasm32 lowering must reject Op::Alloca");
+    assert!(
+        err.contains("alloca"),
+        "expected alloca rejection error, got: {err}"
+    );
 }

@@ -62,7 +62,7 @@ use wasm_encoder::{
     BlockType, Catch as WasmCatch, Ieee32, Ieee64, InstructionSink, MemArg, ValType,
 };
 
-use crate::collections::Vec;
+use super::collections::Vec;
 
 use super::expr::Expr;
 use super::module::{Function, ImportKind, Module};
