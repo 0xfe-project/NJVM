@@ -455,6 +455,46 @@ fn macho_linker_drops_unused_objects_of_a_shared_data_section() {
 }
 
 #[test]
+fn data_is_aligned_as_its_section_asks() {
+    let kinds = [SectionKind::Rodata, SectionKind::Data, SectionKind::Bss];
+    let aligned_sections = |align: u32| {
+        let mut sections = Vec::new();
+        for (id, (kind, align)) in (1..).zip(kinds.iter().flat_map(|k| [(*k, 1), (*k, align)])) {
+            let is_bss = kind == SectionKind::Bss;
+            sections.push(SectionData {
+                id: SectionId(id),
+                kind,
+                name: format!(".{kind:?}.{id}").to_lowercase().as_str().into(),
+                align,
+                bytes: if is_bss { vec![] } else { vec![1u8; 3] },
+                bss_size: if is_bss { 3 } else { 0 },
+            });
+        }
+        sections
+    };
+    for align in [16, 32, 64, 4096] {
+        let symbols: Vec<_> = (1..=6)
+            .map(|id| data_symbol(id, &format!("object_{id}"), id, 0, 3, SymbolLinkage::Global))
+            .collect();
+        let object =
+            |target| data_only_object(target, aligned_sections(align), symbols.clone(), &[]);
+        if let Some(target) = host_target() {
+            let driver = format!(
+                "extern char object_2[], object_4[], object_6[];
+                 int main(void) {{ return ((long)object_2 | (long)object_4 | (long)object_6) % {align} != 0; }}"
+            );
+            link_with_driver(&format!("align-{align}"), &object(target), &driver, &[]);
+        }
+        let coff = emit_coff(&object(TargetSpec::windows_x86_64_aot())).unwrap();
+        for aligned in [1, 3, 5] {
+            let at = 20 + 40 * aligned + 36;
+            let characteristics = u32::from_le_bytes(coff[at..at + 4].try_into().unwrap());
+            assert_eq!(1 << ((characteristics >> 20 & 0xf) - 1), align);
+        }
+    }
+}
+
+#[test]
 fn coff_x86_64_and_arm64_valid() {
     let x64 = make_sample_x64(TargetSpec::windows_x86_64_aot());
     assert_eq!(format_for_target(x64.target), Ok(ObjectFormat::Coff));
