@@ -547,6 +547,21 @@ pub(crate) fn cmp_imm_64(rn: Arm64Reg, imm12: u32) -> u32 {
     add_sub_imm(1, 1, 1, abi::zero_reg(), rn, imm12)
 }
 
+pub(crate) fn compare_imm(w64: bool, sub: bool, rn: Arm64Reg, imm12: u32) -> u32 {
+    add_sub_imm(
+        u32::from(w64),
+        u32::from(sub),
+        1,
+        abi::zero_reg(),
+        rn,
+        imm12,
+    )
+}
+
+pub(crate) fn compare_imm_lsl12(w64: bool, sub: bool, rn: Arm64Reg, imm12: u32) -> u32 {
+    compare_imm(w64, sub, rn, imm12) | (1 << 22)
+}
+
 pub(crate) fn cset_32(rd: Arm64Reg, cond: Cond) -> u32 {
     cond_select(0, 0b01, rd, abi::zero_reg(), abi::zero_reg(), cond.invert())
 }
@@ -776,6 +791,10 @@ pub(crate) fn ldrsh_reg_64_uxtw(rt: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32
 /// `ldrsw Xt, [Xn, Wm, UXTW]` — load signed word with zero-extending index.
 pub(crate) fn ldrsw_reg_uxtw(rt: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
     ldst_register_offset(0xb8a0_4800, rt, rn, rm, false)
+}
+
+pub(crate) fn ldrsw_reg_uxtw_scaled(rt: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
+    ldst_register_offset(0xb8a0_4800, rt, rn, rm, true)
 }
 
 /// `strb Wt, [Xn, Wm, UXTW]` — store byte with zero-extending index.
@@ -1024,6 +1043,12 @@ pub(crate) fn cbnz_64(rt: Arm64Reg, imm19: i32) -> u32 {
     (0b1_011010_1 << 24) | (imm19_bits << 5) | rt.index()
 }
 
+pub(crate) fn adr(rd: Arm64Reg, byte_distance: i32) -> u32 {
+    debug_assert!((-(1 << 20)..1 << 20).contains(&byte_distance));
+    let distance = byte_distance as u32;
+    (1 << 28) | ((distance & 3) << 29) | (((distance >> 2) & 0x7_ffff) << 5) | rd.index()
+}
+
 pub(crate) fn br(rn: Arm64Reg) -> u32 {
     (0b1101011_0000 << 21) | (0b11111 << 16) | (rn.index() << 5)
 }
@@ -1108,6 +1133,14 @@ fn data_proc_1src(sf: u32, opcode2: u32, opcode: u32, rd: Arm64Reg, rn: Arm64Reg
 
 pub(crate) fn rbit_32(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
     data_proc_1src(0, 0b00000, 0b000000, rd, rn)
+}
+
+pub(crate) fn rev_32(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
+    data_proc_1src(0, 0b00000, 0b000010, rd, rn)
+}
+
+pub(crate) fn rev_64(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
+    data_proc_1src(1, 0b00000, 0b000011, rd, rn)
 }
 
 pub(crate) fn rbit_64(rd: Arm64Reg, rn: Arm64Reg) -> u32 {

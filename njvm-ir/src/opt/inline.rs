@@ -8,7 +8,8 @@
 //! also be inlined: the callee's frame slice follows the caller's
 //! `__wcc_frame_<M>` at a 16-byte-aligned offset and the callee's frame local
 //! is initialized to `caller_frame + offset`. The calls expanded in a function
-//! are never active together, so they all take the same slice.
+//! are never active together, so they all take the same slice. A callee with
+//! aggregates has one of its own, as slots shared by two types stay in memory.
 //!
 //! The callee itself stays defined: it may be exported, or its address may be
 //! taken somewhere this pass does not look.
@@ -17,13 +18,13 @@ use alloc::boxed::Box;
 use alloc::format;
 
 use super::cfg;
-use super::frame::frame_binding;
+use super::frame::{frame_binding, width};
 use crate::collections::{vec, Vec};
 use crate::computed_goto::{for_each_expr, for_each_expr_mut, visit_expr, visit_expr_mut};
 use crate::expr::Expr;
-use crate::module::{ExternGlobal, Function, Module};
+use crate::module::{AbiStructLayout, CallCSig, ExternGlobal, Function, Module};
 use crate::op::{LabelId, Op};
-use crate::types::{BinaryOp, ConstVal, Type};
+use crate::types::{AbiStructId, AbiType, BinaryOp, ConstVal, MemType, Type};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
@@ -47,20 +48,23 @@ const MAX_PARAMS: usize = 6;
 const ALWAYS_IN_REGISTERS: usize = 4;
 const MAX_CALLER_BODY: usize = 4096;
 const MAX_MERGED_FRAME: u32 = 1 << 16;
+const MAX_CALLEE_FRAME: u32 = 1024;
+const STACK_ALIGN: u32 = 16;
+const MAX_COPIED_FIELDS: usize = 8;
+const MAX_COPIED_BYTES: u32 = 64;
+const MAX_SEPARATE_SLICES: u32 = 1024;
 
 fn round16(n: u32) -> u32 {
     (n.saturating_add(15)) & !15
 }
 
-fn detect_frame_binding(f: &Function, m: &Module) -> Option<(u32, u32)> {
-    frame_binding(f, &m.extern_globals).map(|frame| (frame.local, frame.size))
-}
-
 /// Finds or creates an `ExternGlobal` entry for `__wcc_frame_<size>`.
-fn intern_frame_global(m: &mut Module, size: u32) -> u32 {
+fn intern_frame_global(m: &mut Module, size: u32, align: u32) -> u32 {
     let aligned = round16(size.max(16));
     let name = format!("__wcc_frame_{aligned}");
-    if let Some(pos) = m.extern_globals.iter().position(|g| g.name == name) {
+    let is_same_frame =
+        |g: &ExternGlobal| g.name == name && g.align.max(STACK_ALIGN) == align.max(STACK_ALIGN);
+    if let Some(pos) = m.extern_globals.iter().position(is_same_frame) {
         return pos as u32;
     }
     let id = m.extern_globals.len() as u32;
@@ -69,13 +73,14 @@ fn intern_frame_global(m: &mut Module, size: u32) -> u32 {
         ty: Type::Ptr,
         mutable: true,
         size: aligned,
-        align: 16,
+        align: align.max(STACK_ALIGN),
     });
     id
 }
 
 #[derive(Clone)]
 struct InlinableCallee {
+    aggregates: Option<AggregatePassing>,
     func: Function,
     /// Optional leading `__wcc_frame_<size>` binding: `(frame_local_idx, size_bytes)`.
     frame: Option<(u32, u32)>,
@@ -96,7 +101,9 @@ fn inlinable(
     if f.body.len() > max_body || f.params.len() > MAX_PARAMS || f.results.len() > 1 {
         return None;
     }
-    let frame = detect_frame_binding(f, m);
+    let frame = frame_binding(f, &m.extern_globals)
+        .filter(|frame| frame.align <= STACK_ALIGN)
+        .map(|frame| (frame.local, frame.size));
     // Reject non-canonical `__wcc_frame_*` bindings (e.g. odd size or mid-body).
     if frame.is_none() {
         if let Some(Op::LocalSet {
@@ -150,6 +157,7 @@ fn inlinable(
         return None;
     }
     Some(InlinableCallee {
+        aggregates: None,
         func: f.clone(),
         frame,
         zeroed: locals_that_may_be_read_unwritten(f),
@@ -288,6 +296,25 @@ fn finish_in_caller(leaving: Op, dst: Option<u32>) -> Option<Op> {
     }
 }
 
+fn frame_address(frame: u32, offset: u32) -> Expr {
+    if offset == 0 {
+        return Expr::LocalGet(frame);
+    }
+    Expr::Binary {
+        op: BinaryOp::Add,
+        lhs: Box::new(Expr::LocalGet(frame)),
+        rhs: Box::new(Expr::Convert {
+            from: Type::U64,
+            to: Type::Ptr,
+            val: Box::new(Expr::Const {
+                ty: Type::U64,
+                val: ConstVal::I64(i64::from(offset)),
+            }),
+        }),
+        ty: Type::Ptr,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn expand(
     callee: &InlinableCallee,
@@ -330,26 +357,9 @@ fn expand(
         });
         let caller_frame_local = *caller_frame_local;
         *caller_size = (*caller_size).max(slice_off + round16(callee_size));
-        let frame_expr = if slice_off == 0 {
-            Expr::LocalGet(caller_frame_local)
-        } else {
-            Expr::Binary {
-                op: BinaryOp::Add,
-                lhs: Box::new(Expr::LocalGet(caller_frame_local)),
-                rhs: Box::new(Expr::Convert {
-                    from: Type::U64,
-                    to: Type::Ptr,
-                    val: Box::new(Expr::Const {
-                        ty: Type::U64,
-                        val: ConstVal::I64(i64::from(slice_off)),
-                    }),
-                }),
-                ty: Type::Ptr,
-            }
-        };
         out.push(Op::LocalSet {
             idx: base + callee_frame_local,
-            val: frame_expr,
+            val: frame_address(caller_frame_local, slice_off),
         });
         1usize
     } else {
@@ -382,6 +392,257 @@ fn expand(
     });
 }
 
+struct AggregateCall<'a> {
+    sig_idx: u32,
+    callee: usize,
+    args: &'a [Expr],
+    sret_dst: Option<&'a Expr>,
+    ret_local: Option<u32>,
+}
+
+impl<'a> AggregateCall<'a> {
+    fn of(o: &'a Op) -> Option<Self> {
+        match o {
+            Op::CallCIndirect {
+                sig_idx,
+                callee: Expr::FuncAddr(callee),
+                args,
+                sret_dst,
+                ret_local,
+            } => Some(AggregateCall {
+                sig_idx: *sig_idx,
+                callee: *callee as usize,
+                args,
+                sret_dst: sret_dst.as_ref(),
+                ret_local: *ret_local,
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AggregateCopy {
+    size: u32,
+    fields: Option<Vec<(u32, MemType)>>,
+}
+
+impl AggregateCopy {
+    fn of(m: &Module, id: AbiStructId) -> Option<Self> {
+        let layout = m.abi_structs.get(id.0 as usize)?;
+        let copy = AggregateCopy {
+            size: layout.size,
+            fields: fields_without_holes(layout),
+        };
+        let is_short = copy.fields.is_some() || (1..=MAX_COPIED_BYTES).contains(&copy.size);
+        is_short.then_some(copy)
+    }
+
+    fn emit(&self, dest: &Expr, src: &Expr, out: &mut Vec<Op>) {
+        let Some(fields) = &self.fields else {
+            out.push(Op::MemoryCopy {
+                dest: dest.clone(),
+                src: src.clone(),
+                len: Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(self.size as i32),
+                },
+            });
+            return;
+        };
+        out.extend(fields.iter().map(|&(offset, ty)| Op::Store {
+            ty,
+            ptr: dest.clone(),
+            val: Expr::Load {
+                ty,
+                ptr: Box::new(src.clone()),
+                offset,
+                align: 1,
+            },
+            offset,
+            align: 1,
+        }));
+    }
+}
+
+fn fields_without_holes(layout: &AbiStructLayout) -> Option<Vec<(u32, MemType)>> {
+    let mut fields = Vec::new();
+    let mut end = 0u32;
+    for field in layout.fields.iter() {
+        let ty = memory_type(field.ty)?;
+        let size = width(ty) as u32;
+        if field.offset != end.next_multiple_of(size) {
+            return None;
+        }
+        fields.push((field.offset, ty));
+        end = field.offset + size;
+    }
+    let is_whole = end > 0 && end.next_multiple_of(layout.align.max(1)) == layout.size;
+    (is_whole && fields.len() <= MAX_COPIED_FIELDS).then_some(fields)
+}
+
+fn memory_type(ty: AbiType) -> Option<MemType> {
+    Some(match ty {
+        AbiType::I8 => MemType::I8,
+        AbiType::U8 => MemType::U8,
+        AbiType::I16 => MemType::I16,
+        AbiType::U16 => MemType::U16,
+        AbiType::I32 | AbiType::U32 => MemType::I32,
+        AbiType::I64 | AbiType::U64 => MemType::I64,
+        AbiType::F32 => MemType::F32,
+        AbiType::F64 => MemType::F64,
+        AbiType::Ptr => MemType::Ptr,
+        AbiType::V128 => MemType::V128,
+        AbiType::Void | AbiType::Struct(_) => return None,
+    })
+}
+
+#[derive(Clone)]
+struct AggregatePassing {
+    sig: CallCSig,
+    result: Option<AggregateCopy>,
+    params: Vec<Option<AggregateCopy>>,
+}
+
+impl AggregatePassing {
+    fn of(m: &Module, f: &Function, sig: u32) -> Option<Self> {
+        let sig = m.call_c_sigs.get(sig as usize)?;
+        let copy = |ty: &AbiType| match ty {
+            AbiType::Struct(id) => AggregateCopy::of(m, *id).map(Some),
+            _ => Some(None),
+        };
+        let result = copy(&sig.ret)?;
+        let params = sig.params.iter().map(copy).collect::<Option<Vec<_>>>()?;
+        let hidden = result.is_some().then_some(Type::Ptr);
+        let declared = sig
+            .params
+            .iter()
+            .map(|ty| ty.to_ir_type().unwrap_or(Type::Ptr));
+        let is_expected = hidden
+            .into_iter()
+            .chain(declared)
+            .eq(f.params.iter().copied())
+            && sig
+                .ret
+                .to_ir_type()
+                .into_iter()
+                .eq(f.results.iter().copied())
+            && !f.body.iter().any(Op::is_return_call);
+        is_expected.then(|| AggregatePassing {
+            sig: sig.clone(),
+            result,
+            params,
+        })
+    }
+
+    fn staged_bytes(&self) -> u32 {
+        let copies = self.result.iter().chain(self.params.iter().flatten());
+        copies.map(|copy| round16(copy.size)).sum()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_aggregate_call(
+    callee: &InlinableCallee,
+    passing: &AggregatePassing,
+    call: AggregateCall,
+    caller_frame: &mut Option<(u32, u32)>,
+    slice_off: u32,
+    locals: &mut Vec<Type>,
+    next_label: &mut LabelId,
+    pointer_bytes: u8,
+    out: &mut Vec<Op>,
+) {
+    let mut name = |ty: Type, val: &Expr| {
+        locals.push(ty);
+        let idx = locals.len() as u32 - 1;
+        out.push(Op::LocalSet {
+            idx,
+            val: val.clone(),
+        });
+        Expr::LocalGet(idx)
+    };
+    let destination = call.sret_dst.map(|dst| name(Type::Ptr, dst));
+    let hidden = usize::from(destination.is_some());
+    let given: Vec<Expr> = callee.func.params[hidden..]
+        .iter()
+        .zip(call.args)
+        .map(|(ty, arg)| name(*ty, arg))
+        .collect();
+
+    let callee_frame = callee.frame.map_or(0, |(_, size)| round16(size));
+    let mut next_staged = slice_off + callee_frame;
+    let (frame_local, frame_size) = caller_frame.get_or_insert_with(|| {
+        locals.push(Type::Ptr);
+        (locals.len() as u32 - 1, 0)
+    });
+    *frame_size = (*frame_size).max(next_staged + passing.staged_bytes());
+    let frame_local = *frame_local;
+    let mut stage = |copy: &AggregateCopy| {
+        let address = frame_address(frame_local, next_staged);
+        next_staged += round16(copy.size);
+        address
+    };
+    let staged_result = passing.result.as_ref().map(&mut stage);
+    let mut passed: Vec<Expr> = staged_result.iter().cloned().collect();
+    for (given, copy) in given.into_iter().zip(&passing.params) {
+        passed.push(match copy {
+            Some(copy) => {
+                let own = stage(copy);
+                copy.emit(&own, &given, out);
+                own
+            }
+            None => given,
+        });
+    }
+
+    expand(
+        callee,
+        &passed,
+        call.ret_local
+            .map_or(Destination::Nowhere, Destination::Local),
+        caller_frame,
+        slice_off,
+        locals,
+        next_label,
+        pointer_bytes,
+        out,
+    );
+    if let (Some(copy), Some(destination), Some(staged)) =
+        (&passing.result, destination, staged_result)
+    {
+        copy.emit(&destination, &staged, out);
+    }
+}
+
+struct Slices {
+    start: u32,
+    end: u32,
+    of_callee: Vec<(usize, u32)>,
+}
+
+impl Slices {
+    fn from(start: u32) -> Self {
+        Slices {
+            start,
+            end: start,
+            of_callee: Vec::new(),
+        }
+    }
+
+    fn offset_for(&mut self, callee: usize, bytes: u32) -> u32 {
+        if let Some((_, offset)) = self.of_callee.iter().find(|(known, _)| *known == callee) {
+            return *offset;
+        }
+        let end = self.end.saturating_add(bytes);
+        if end - self.start > MAX_SEPARATE_SLICES {
+            return self.start;
+        }
+        self.of_callee.push((callee, self.end));
+        core::mem::replace(&mut self.end, end)
+    }
+}
+
 fn count_uses(m: &Module) -> (Vec<u32>, Vec<bool>) {
     let n = m.functions.len();
     let mut direct_calls = vec![0u32; n];
@@ -411,8 +672,15 @@ fn count_uses(m: &Module) -> (Vec<u32>, Vec<bool>) {
                         direct_calls[*func_idx as usize].saturating_add(1);
                 }
             }
+            let mut called = AggregateCall::of(o).map(|call| call.callee);
+            if let Some(calls) = called.and_then(|callee| direct_calls.get_mut(callee)) {
+                *calls = calls.saturating_add(1);
+            }
             for_each_expr(o, &mut |e| {
                 visit_expr(e, &mut |x| match x {
+                    Expr::FuncAddr(func_idx) if called == Some(*func_idx as usize) => {
+                        called = None;
+                    }
                     Expr::Call { func_idx, .. } => {
                         if (*func_idx as usize) < n {
                             direct_calls[*func_idx as usize] =
@@ -442,6 +710,7 @@ fn callees_first(m: &Module) -> Vec<usize> {
                 if let Op::Call { func_idx, .. } | Op::ReturnCall { func_idx, .. } = o {
                     called.push(*func_idx as usize);
                 }
+                called.extend(AggregateCall::of(o).map(|call| call.callee));
                 for_each_expr(o, &mut |e| {
                     visit_expr(e, &mut |x| {
                         if let Expr::Call { func_idx, .. } = x {
@@ -511,13 +780,24 @@ fn tail_calls_fit(callee: &Function, caller: &Function) -> bool {
 
 fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCallee>]) -> bool {
     let is_expanded = |o: &Op| {
+        if let Some(call) = AggregateCall::of(o) {
+            let passing = candidates
+                .get(call.callee)
+                .and_then(Option::as_ref)
+                .and_then(|candidate| candidate.aggregates.as_ref());
+            return call.callee != caller
+                && passing.is_some_and(|passing| {
+                    m.call_c_sigs.get(call.sig_idx as usize) == Some(&passing.sig)
+                });
+        }
         call_site(o).is_some_and(|(callee, args, destination)| {
             callee != caller
                 && candidates
                     .get(callee)
                     .and_then(Option::as_ref)
                     .is_some_and(|candidate| {
-                        candidate.func.params.len() == args.len()
+                        candidate.aggregates.is_none()
+                            && candidate.func.params.len() == args.len()
                             && (!matches!(destination, Destination::CallerResult)
                                 || tail_calls_fit(&candidate.func, &m.functions[caller]))
                     })
@@ -527,20 +807,49 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
         return false;
     }
     let expanded_at: Vec<bool> = m.functions[caller].body.iter().map(is_expanded).collect();
-    let bound_frame = detect_frame_binding(&m.functions[caller], m);
+    let binding = frame_binding(&m.functions[caller], &m.extern_globals);
+    let frame_align = binding.as_ref().map_or(STACK_ALIGN, |frame| frame.align);
+    let bound_frame = binding.map(|frame| (frame.local, frame.size));
     let mut frame = bound_frame;
     let slice_off = bound_frame.map_or(0, |(_, size)| round16(size));
+    let mut slices = Slices::from(slice_off);
     let f = &mut m.functions[caller];
     let params = f.params.len();
     let mut locals: Vec<Type> = f.params.iter().chain(f.locals.iter()).copied().collect();
     let mut next_label = highest_label(&f.body) + 1;
     let mut out: Vec<Op> = Vec::with_capacity(f.body.len());
     for (op, expanded) in core::mem::take(&mut f.body).into_iter().zip(expanded_at) {
-        let site = call_site(&op).filter(|_| expanded && out.len() < MAX_CALLER_BODY);
+        let expanded = expanded && out.len() < MAX_CALLER_BODY;
+        if let Some(call) = AggregateCall::of(&op).filter(|_| expanded) {
+            let callee = candidates[call.callee].as_ref();
+            let passing = callee.and_then(|callee| callee.aggregates.as_ref());
+            if let (Some(callee), Some(passing)) = (callee, passing) {
+                let own_frame = callee.frame.map_or(0, |(_, size)| round16(size));
+                let added = own_frame.saturating_add(passing.staged_bytes());
+                let own_slice = slices.offset_for(call.callee, added);
+                if added <= MAX_CALLEE_FRAME && own_slice.saturating_add(added) <= MAX_MERGED_FRAME
+                {
+                    expand_aggregate_call(
+                        callee,
+                        passing,
+                        call,
+                        &mut frame,
+                        own_slice,
+                        &mut locals,
+                        &mut next_label,
+                        m.target_layout.ptr_bytes,
+                        &mut out,
+                    );
+                    continue;
+                }
+            }
+        }
+        let site = call_site(&op).filter(|_| expanded);
         let callee = site.and_then(|(callee, ..)| candidates[callee].as_ref());
         let frame_fits = callee.is_some_and(|callee| {
             callee.frame.map_or(true, |(_, size)| {
-                slice_off.saturating_add(round16(size)) <= MAX_MERGED_FRAME
+                size <= MAX_CALLEE_FRAME
+                    && slice_off.saturating_add(round16(size)) <= MAX_MERGED_FRAME
             })
         });
         match (site, callee) {
@@ -563,7 +872,7 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
     if let Some((local, size)) = frame.filter(|_| frame != bound_frame) {
         let binding = Op::LocalSet {
             idx: local,
-            val: Expr::ExternGlobalAddr(intern_frame_global(m, size)),
+            val: Expr::ExternGlobalAddr(intern_frame_global(m, size, frame_align)),
         };
         let body = &mut m.functions[caller].body;
         if bound_frame.is_some() {
@@ -577,18 +886,28 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
 
 pub(crate) fn module(m: &mut Module, limits: Limits) -> bool {
     let (direct_calls, externally_ref) = count_uses(m);
-    let mut passes_aggregates = vec![false; m.functions.len()];
-    for &(f, _) in m.func_c_abi_sigs.iter() {
-        if let Some(passes) = passes_aggregates.get_mut(f as usize) {
-            *passes = true;
+    let mut declared_sigs = vec![None; m.functions.len()];
+    for &(f, sig) in m.func_c_abi_sigs.iter() {
+        if let Some(declared) = declared_sigs.get_mut(f as usize) {
+            *declared = Some(sig);
         }
     }
+    let replaceable = m.functions_the_linker_may_replace();
     let candidate = |m: &Module, i: usize| {
-        if passes_aggregates[i] || direct_calls[i] == 0 {
+        if direct_calls[i] == 0 || replaceable[i] {
             return None;
         }
+        let f = &m.functions[i];
+        let aggregates = match declared_sigs[i] {
+            Some(sig) => Some(AggregatePassing::of(m, f, sig)?),
+            None => None,
+        };
         let called_little = direct_calls[i] <= 2 && !externally_ref[i] && m.functions.len() > 2;
-        inlinable(&m.functions[i], m, limits, called_little)
+        let callee = inlinable(f, m, limits, called_little)?;
+        Some(InlinableCallee {
+            aggregates,
+            ..callee
+        })
     };
     let mut candidates: Vec<Option<InlinableCallee>> =
         (0..m.functions.len()).map(|i| candidate(m, i)).collect();

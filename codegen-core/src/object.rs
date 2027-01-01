@@ -473,13 +473,23 @@ impl CompiledArtifact {
             let is_tls_sec = matches!(input.kind, SectionKind::TlsData | SectionKind::TlsBss);
             let use_local_sym = is_tls_sec || is_darwin;
 
-            let mut all_bindings: collections::Vec<(String, u64)> = collections::Vec::new();
-            if let Some(sym) = input.bind_extern_symbol {
-                all_bindings.push((sym, 0));
-            }
-            all_bindings.extend(input.symbol_bindings);
+            let mut object_starts: collections::Vec<u64> = collections::Vec::new();
+            object_starts.extend(input.symbol_bindings.iter().map(|&(_, offset)| offset));
+            object_starts.sort_unstable();
+            let object_end = |offset: u64| {
+                let next = object_starts.partition_point(|&start| start <= offset);
+                object_starts.get(next).copied().unwrap_or(section_len)
+            };
 
-            for (ext_name, offset) in all_bindings {
+            let mut all_bindings: collections::Vec<(String, u64, u64)> = collections::Vec::new();
+            if let Some(sym) = input.bind_extern_symbol {
+                all_bindings.push((sym, 0, section_len));
+            }
+            for (sym, offset) in input.symbol_bindings {
+                all_bindings.push((sym, offset, object_end(offset)));
+            }
+
+            for (ext_name, offset, end) in all_bindings {
                 let Some(ext_id) = ext_by_name.remove(&ext_name) else {
                     continue;
                 };
@@ -491,7 +501,7 @@ impl CompiledArtifact {
                         name: ext_name,
                         section,
                         offset,
-                        size: section_len.saturating_sub(offset),
+                        size: end.saturating_sub(offset),
                         linkage: SymbolLinkage::Local,
                         kind: if is_tls_sec {
                             SymbolKind::TlsData

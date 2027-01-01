@@ -58,6 +58,7 @@ mod reuse_loop_context_loads;
 mod reuse_loop_frame_values;
 mod rotate_loops;
 mod simplify_demanded_bits;
+mod sink_address_parts;
 
 use crate::backend::BackendConfig;
 use crate::machine::machine_ir::{

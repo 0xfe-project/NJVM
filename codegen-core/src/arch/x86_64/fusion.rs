@@ -16,8 +16,7 @@ use crate::machine::machine_ir::{
 pub(super) fn copied_narrow_load(
     copy: &MachineInst,
     load: &MachineInst,
-    after: &[MachineInst],
-    term: &MachineTerminator,
+    dead_after_load: impl Fn(MachineReg) -> bool,
 ) -> Option<MachineInst> {
     let MachineInstKind::Move {
         owner: MachineRegOwner::LinearValue,
@@ -48,7 +47,7 @@ pub(super) fn copied_narrow_load(
     };
     if !dynamic_gp(dst)
         || (base != copied && index != copied)
-        || (dst != copied && crate::machine::peephole::helpers::reg_live_after(after, term, copied))
+        || (dst != copied && !dead_after_load(copied))
     {
         return None;
     }
@@ -295,7 +294,7 @@ pub(super) struct BranchLoadCompare {
 }
 
 /// Probe `load` against the block's terminator. The compare must read the
-/// loaded register exactly once, and no edge may carry it, so the register
+/// loaded register exactly once, and no successor may read it, so the register
 /// is dead once the flags are set. A Wasm memory access (`IndexedLoad`)
 /// must keep its exact width so its bounds behaviour is unchanged; a
 /// base-relative frame or context load may also feed a 32-bit compare from
@@ -306,6 +305,7 @@ pub(super) fn branch_load_compare(
     load: &MachineInst,
     terminator: &MachineTerminator,
     is_fp: impl Fn(MachineReg) -> bool,
+    dead_after_branch: impl Fn(MachineReg) -> bool,
 ) -> Option<BranchLoadCompare> {
     let MachineTerminator::Branch {
         cond:
@@ -316,8 +316,7 @@ pub(super) fn branch_load_compare(
                 rhs,
                 ..
             },
-        then_edge,
-        else_edge,
+        ..
     } = terminator
     else {
         return None;
@@ -358,13 +357,10 @@ pub(super) fn branch_load_compare(
         ),
         _ => return None,
     };
-    if !readable || is_fp(loaded) {
+    if !readable || is_fp(loaded) || !dead_after_branch(loaded) {
         return None;
     }
     let loaded_value = MachineValue::Reg(loaded);
-    if then_edge.args.contains(&loaded_value) || else_edge.args.contains(&loaded_value) {
-        return None;
-    }
     let other_operand_ok = |value: &MachineValue, immediate_ok: bool| match value {
         MachineValue::Reg(reg) => *reg != loaded && !is_fp(*reg),
         MachineValue::Imm64(imm) => immediate_ok && compare_immediate(*width, *imm).is_some(),
@@ -744,13 +740,8 @@ mod tests {
                                             extension,
                                         },
                                     };
-                                    let rewritten = copied_narrow_load(
-                                        &copy(),
-                                        &original,
-                                        &[],
-                                        &MachineTerminator::Return,
-                                    )
-                                    .unwrap();
+                                    let rewritten =
+                                        copied_narrow_load(&copy(), &original, |_| true).unwrap();
                                     let mut regs = [0x1234_5678_8000_0042u64; 12];
                                     regs[7] = 0xdead_beef;
                                     let actual = address(&rewritten, &regs);
@@ -782,27 +773,12 @@ mod tests {
     fn copied_address_requires_a_dead_linear_gp_snapshot() {
         let copy = copy();
         let load = load();
-        let edge = MachineTerminator::Jump(MachineEdge {
-            target: MachineBlockId(1),
-            args: crate::collections::vec![MachineValue::Reg(MachineReg(7))],
-        });
-        assert!(copied_narrow_load(&copy, &load, &[], &edge).is_none());
-        let use_copy = MachineInst {
-            kind: MachineInstKind::Move {
-                owner: MachineRegOwner::LinearValue,
-                ty: MachineStorageType::GpWord,
-                dst: MachineReg(5),
-                src: MachineValue::Reg(MachineReg(7)),
-            },
-        };
-        assert!(
-            copied_narrow_load(&copy, &load, &[use_copy], &MachineTerminator::Return).is_none()
-        );
+        assert!(copied_narrow_load(&copy, &load, |_| false).is_none());
         let mut overwrite = load.clone();
         if let MachineInstKind::IndexedLoad { dst, .. } = &mut overwrite.kind {
             *dst = MachineReg(7);
         }
-        assert!(copied_narrow_load(&copy, &overwrite, &[], &edge).is_some());
+        assert!(copied_narrow_load(&copy, &overwrite, |_| false).is_some());
         // Fixed registers, the first register past the dynamic GP lanes,
         // and an FP-bank register.
         let past_gp = super::super::abi::max_gp_mapped_regs() as u16;
@@ -811,19 +787,19 @@ mod tests {
             if let MachineInstKind::Move { src, .. } = &mut invalid.kind {
                 *src = MachineValue::Reg(MachineReg(reg));
             }
-            assert!(copied_narrow_load(&invalid, &load, &[], &MachineTerminator::Return).is_none());
+            assert!(copied_narrow_load(&invalid, &load, |_| true).is_none());
         }
         let mut cached = copy.clone();
         if let MachineInstKind::Move { owner, .. } = &mut cached.kind {
             *owner = MachineRegOwner::CachedCell;
         }
-        assert!(copied_narrow_load(&cached, &load, &[], &MachineTerminator::Return).is_none());
+        assert!(copied_narrow_load(&cached, &load, |_| true).is_none());
         for width in [MachineMemWidth::U32, MachineMemWidth::U64] {
             let mut wide = load.clone();
             if let MachineInstKind::IndexedLoad { width: w, .. } = &mut wide.kind {
                 *w = width;
             }
-            assert!(copied_narrow_load(&copy, &wide, &[], &MachineTerminator::Return).is_none());
+            assert!(copied_narrow_load(&copy, &wide, |_| true).is_none());
         }
     }
 }

@@ -286,51 +286,212 @@ fn macho_x86_64_and_arm64_valid() {
     );
 }
 
-#[test]
-fn macho_data_section_is_not_split_at_its_symbols() {
-    const N_ALT_ENTRY: u16 = 0x0200;
-    let mut object = make_sample_arm64(TargetSpec::darwin_arm64_aot(), true);
-    let linkages = [
-        SymbolLinkage::Local,
-        SymbolLinkage::Global,
-        SymbolLinkage::Weak,
-    ];
-    for (i, linkage) in linkages.into_iter().enumerate() {
-        for offset in [0, 8] {
-            object.symbols.push(SymbolDef {
-                id: SymbolId(10 + 2 * i as u32 + u32::from(offset == 8)),
-                name: format!("data_{i}_{offset}"),
-                section: SectionId(2),
-                offset,
-                size: 8,
-                linkage,
-                kind: SymbolKind::Data,
-            });
-        }
+fn data_symbol(
+    id: u32,
+    name: &str,
+    section: u32,
+    offset: u64,
+    size: u64,
+    linkage: SymbolLinkage,
+) -> SymbolDef {
+    SymbolDef {
+        id: SymbolId(id),
+        name: name.into(),
+        section: SectionId(section),
+        offset,
+        size,
+        linkage,
+        kind: SymbolKind::Data,
     }
-    let bytes = emit_macho(&object).unwrap();
-    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+}
+
+fn names_of_alternate_entries(macho: &[u8]) -> Vec<String> {
+    const N_ALT_ENTRY: u16 = 0x0200;
+    let word = |at: usize| u32::from_le_bytes(macho[at..at + 4].try_into().unwrap()) as usize;
     let segment_size = word(32 + 4);
     let symtab = 32 + segment_size + word(32 + segment_size + 4);
     let (symbols, count, strings) = (word(symtab + 8), word(symtab + 12), word(symtab + 16));
-    let mut seen = 0;
-    for symbol in (0..count).map(|i| symbols + 16 * i) {
-        let name = bytes[strings + word(symbol)..]
-            .split(|b| *b == 0)
-            .next()
-            .unwrap();
-        let name = std::str::from_utf8(name).unwrap();
-        if name.starts_with("_data_") {
-            let description = u16::from_le_bytes(bytes[symbol + 6..symbol + 8].try_into().unwrap());
-            assert_eq!(
-                description & N_ALT_ENTRY != 0,
-                name.ends_with("_8"),
-                "{name}"
+    let is_alternate = |at: &usize| {
+        u16::from_le_bytes(macho[at + 6..at + 8].try_into().unwrap()) & N_ALT_ENTRY != 0
+    };
+    let name = |at: usize| {
+        let bytes = macho[strings + word(at)..].split(|b| *b == 0).next();
+        String::from_utf8(bytes.unwrap().to_vec()).unwrap()
+    };
+    let mut names: Vec<_> = (0..count)
+        .map(|i| symbols + 16 * i)
+        .filter(is_alternate)
+        .map(name)
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn macho_data_is_split_between_objects_and_not_within_one() {
+    for linkage in [
+        SymbolLinkage::Local,
+        SymbolLinkage::Global,
+        SymbolLinkage::Weak,
+    ] {
+        let mut object = make_sample_arm64(TargetSpec::darwin_arm64_aot(), true);
+        object.symbols.extend([
+            data_symbol(10, "first", 2, 0, 8, linkage),
+            data_symbol(11, "second", 2, 8, 8, linkage),
+            data_symbol(12, "second_alias", 2, 8, 8, linkage),
+            data_symbol(13, "within_second", 2, 12, 4, linkage),
+        ]);
+        let alternates = |object: &_| names_of_alternate_entries(&emit_macho(object).unwrap());
+        assert_eq!(alternates(&object), ["_within_second"]);
+
+        let whole = data_symbol(14, "whole", 2, 0, 16, SymbolLinkage::Local);
+        object.symbols.push(whole);
+        assert_eq!(
+            alternates(&object),
+            ["_second", "_second_alias", "_within_second"]
+        );
+    }
+}
+
+fn data_only_object(
+    target: TargetSpec,
+    sections: Vec<SectionData>,
+    symbols: Vec<SymbolDef>,
+    pointers: &[(u64, u64, i64)],
+) -> CompiledObject {
+    let relocations = pointers.iter().map(|&(at, object, addend)| Relocation {
+        section: SectionId(1),
+        offset: at,
+        kind: RelocKind::Abs64,
+        target: RelocTarget::SectionOffset {
+            section: SectionId(1),
+            offset: object,
+        },
+        addend,
+    });
+    CompiledObject {
+        target,
+        sections: sections.into_iter().collect(),
+        symbols: symbols.into_iter().collect(),
+        extern_symbols: Default::default(),
+        relocations: relocations.collect(),
+        trap_sites: Default::default(),
+    }
+}
+
+fn host_target() -> Option<TargetSpec> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Some(TargetSpec::darwin_arm64_aot()),
+        ("linux", "x86_64") => Some(TargetSpec::linux_x86_64_native()),
+        ("linux", "aarch64") => Some(TargetSpec::linux_arm64_native()),
+        _ => None,
+    }
+}
+
+fn link_with_driver(name: &str, object: &CompiledObject, driver: &str, flags: &[&str]) -> Vec<u8> {
+    let directory = std::env::temp_dir().join(format!("aot-{name}-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let path = |file: &str| directory.join(file);
+    std::fs::write(path("data.o"), emit_object(object).unwrap()).unwrap();
+    std::fs::write(path("driver.c"), driver).unwrap();
+    let linked = Command::new("cc")
+        .args([path("driver.c"), path("data.o")])
+        .arg("-o")
+        .arg(path("check"))
+        .args(flags)
+        .status()
+        .unwrap();
+    assert!(linked.success());
+    let status = Command::new(path("check")).status().unwrap();
+    assert_eq!(status.code(), Some(0), "{name}");
+    let executable = std::fs::read(path("check")).unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+    executable
+}
+
+#[test]
+fn macho_linker_drops_unused_objects_of_a_shared_data_section() {
+    let Some(target) = host_target().filter(|t| t.os == TargetOs::Darwin) else {
+        return;
+    };
+    const UNUSED: &[u8] = b"an object that nothing refers to";
+    let mut bytes = vec![0u8; 24];
+    bytes.extend(UNUSED);
+    bytes.resize(64, 0);
+    bytes.extend([1u32, 2, 3, 4].map(u32::to_le_bytes).concat());
+    bytes.extend(7u32.to_le_bytes());
+    let section = SectionData {
+        id: SectionId(1),
+        kind: SectionKind::Data,
+        name: ".data".into(),
+        align: 64,
+        bytes: bytes.into_iter().collect(),
+        bss_size: 0,
+    };
+    let global = SymbolLinkage::Global;
+    let symbols = vec![
+        data_symbol(1, "pointers", 1, 0, 24, global),
+        data_symbol(2, "unused", 1, 24, UNUSED.len() as u64, global),
+        data_symbol(3, "numbers", 1, 64, 16, SymbolLinkage::Local),
+        data_symbol(4, "numbers_middle", 1, 72, 8, global),
+        data_symbol(5, "unused_neighbour", 1, 80, 4, global),
+    ];
+    let one_past_the_end = (16, 64, 16);
+    let object = data_only_object(
+        target,
+        vec![section],
+        symbols,
+        &[(0, 64, 0), (8, 64, 4), one_past_the_end],
+    );
+    let driver = "extern int *pointers[3], numbers_middle[2];
+        int main(void) {
+            int *numbers = pointers[0];
+            return (long)numbers % 64 || pointers[1] != numbers + 1 || *pointers[1] != 2
+                || pointers[2] != numbers + 4 || numbers_middle != numbers + 2
+                || numbers[3] != 4;
+        }";
+    let executable = link_with_driver("dead-data", &object, driver, &["-Wl,-dead_strip"]);
+    assert!(!executable.windows(UNUSED.len()).any(|w| w == UNUSED));
+}
+
+#[test]
+fn data_is_aligned_as_its_section_asks() {
+    let kinds = [SectionKind::Rodata, SectionKind::Data, SectionKind::Bss];
+    let aligned_sections = |align: u32| {
+        let mut sections = Vec::new();
+        for (id, (kind, align)) in (1..).zip(kinds.iter().flat_map(|k| [(*k, 1), (*k, align)])) {
+            let is_bss = kind == SectionKind::Bss;
+            sections.push(SectionData {
+                id: SectionId(id),
+                kind,
+                name: format!(".{kind:?}.{id}").to_lowercase().as_str().into(),
+                align,
+                bytes: if is_bss { vec![] } else { vec![1u8; 3] },
+                bss_size: if is_bss { 3 } else { 0 },
+            });
+        }
+        sections
+    };
+    for align in [16, 32, 64, 4096] {
+        let symbols: Vec<_> = (1..=6)
+            .map(|id| data_symbol(id, &format!("object_{id}"), id, 0, 3, SymbolLinkage::Global))
+            .collect();
+        let object =
+            |target| data_only_object(target, aligned_sections(align), symbols.clone(), &[]);
+        if let Some(target) = host_target() {
+            let driver = format!(
+                "extern char object_2[], object_4[], object_6[];
+                 int main(void) {{ return ((long)object_2 | (long)object_4 | (long)object_6) % {align} != 0; }}"
             );
-            seen += 1;
+            link_with_driver(&format!("align-{align}"), &object(target), &driver, &[]);
+        }
+        let coff = emit_coff(&object(TargetSpec::windows_x86_64_aot())).unwrap();
+        for aligned in [1, 3, 5] {
+            let at = 20 + 40 * aligned + 36;
+            let characteristics = u32::from_le_bytes(coff[at..at + 4].try_into().unwrap());
+            assert_eq!(1 << ((characteristics >> 20 & 0xf) - 1), align);
         }
     }
-    assert_eq!(seen, 6);
 }
 
 #[test]
@@ -389,4 +550,36 @@ fn rejects_mismatched_targets_and_guard_pages() {
     let mut win_gp = make_sample_x64(TargetSpec::windows_x86_64_aot());
     win_gp.target.use_guard_pages = true;
     assert!(emit_coff(&win_gp).is_err());
+}
+
+#[test]
+fn macho_bindings_of_one_section_are_objects_of_their_own() {
+    let bound = ["whole", "first", "second"];
+    let alternates = |referenced: &[&str]| {
+        let mut object = make_sample_arm64(TargetSpec::darwin_arm64_aot(), false);
+        for (id, name) in (10..).zip(bound).filter(|(_, n)| referenced.contains(n)) {
+            object.extern_symbols.push(ExternSymbol {
+                id: ExternSymbolId(id),
+                name: name.into(),
+                kind: ExternSymbolKind::Data,
+            });
+        }
+        let mut artifact = CompiledArtifact {
+            object,
+            metadata: ArtifactMetadata {
+                frontend: ArtifactFrontend::NjvmNative,
+                optimization_level: OptimizationLevel::O2,
+                functions: Default::default(),
+            },
+        };
+        let bytes = [0u8; 32].into_iter().collect();
+        let mut input = StaticDataInput::data(".data", 8, bytes, Some("whole".into()));
+        input
+            .symbol_bindings
+            .extend([("second".into(), 16), ("first".into(), 0)]);
+        artifact.attach_sections_batch([input].into_iter().collect());
+        names_of_alternate_entries(&emit_macho(&artifact.object).unwrap())
+    };
+    assert!(alternates(&["first", "second"]).is_empty());
+    assert_eq!(alternates(&bound), ["_second"]);
 }

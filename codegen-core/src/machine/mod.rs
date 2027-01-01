@@ -8,6 +8,7 @@
 
 mod block_lists;
 mod call_abi;
+mod frame_addresses;
 mod gp32;
 mod layout;
 #[cfg(any())]
@@ -32,6 +33,7 @@ mod optimize;
 mod ownership;
 pub mod peephole;
 pub mod regalloc;
+pub(crate) mod register_liveness;
 pub mod validate;
 
 #[cfg(test)]

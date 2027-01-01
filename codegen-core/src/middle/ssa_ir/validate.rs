@@ -955,10 +955,13 @@ fn validate_block_id(block: &SsaBlock, index: usize) -> Result<(), WasmError> {
 }
 
 fn validate_params(params: &[SsaValue]) -> Result<(), WasmError> {
-    for (index, value) in params.iter().enumerate() {
-        if params[..index].contains(value) {
-            return Err(WasmError::internal("SSA-IR block contains duplicate param"));
-        }
+    if params.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        return Ok(());
+    }
+    let mut sorted: collections::Vec<u32> = params.iter().map(|param| param.0).collect();
+    sorted.sort_unstable();
+    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(WasmError::internal("SSA-IR block contains duplicate param"));
     }
     Ok(())
 }
@@ -969,6 +972,14 @@ fn validate_edge(program: &Program, edge: &SsaEdge) -> Result<(), WasmError> {
             "SSA-IR block has edge to out-of-range target",
         ));
     };
+
+    let bound = edge.bindings.iter().map(|binding| &binding.param);
+    if bound.eq(&target.params) {
+        return edge
+            .bindings
+            .iter()
+            .try_for_each(|binding| validate_binding_type(program, binding));
+    }
 
     let mut seen_params = collections::Vec::with_capacity(edge.bindings.len());
     for binding in &edge.bindings {
@@ -1008,6 +1019,10 @@ fn validate_binding(
             "SSA-IR edge binds unknown target param",
         ));
     }
+    validate_binding_type(program, binding)
+}
+
+fn validate_binding_type(program: &Program, binding: &SsaBinding) -> Result<(), WasmError> {
     if !program.value_types.is_empty() {
         let param_ty = program.value_types.get(binding.param.0 as usize).copied();
         let value_ty = program.value_types.get(binding.value.0 as usize).copied();
@@ -1020,4 +1035,22 @@ fn validate_binding(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_params, SsaValue};
+
+    #[test]
+    fn a_repeated_block_param_is_refused_wherever_it_stands() {
+        let check = |params: &[u32]| {
+            let params: crate::collections::Vec<_> = params.iter().copied().map(SsaValue).collect();
+            validate_params(&params).is_ok()
+        };
+        assert!(check(&[]));
+        assert!(check(&[1, 2, 9]));
+        assert!(check(&[9, 1, 2]));
+        assert!(!check(&[3, 3]));
+        assert!(!check(&[9, 1, 2, 9]));
+    }
 }

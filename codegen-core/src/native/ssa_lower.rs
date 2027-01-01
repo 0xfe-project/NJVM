@@ -10,7 +10,9 @@
 //!   then `sret_dst` (if present), then arguments left-to-right before the call
 //!   instruction.
 //! - Native pointers preserve `Type::Ptr { address_space: AddressSpace::Native, bits: 64 }`.
-//! - Leading `__wcc_frame_<size>` local bindings are lowered to `NativeFrameAddr`.
+//! - Leading `__wcc_frame_<size>` local bindings are lowered to `NativeFrameAddr`,
+//!   rounded up within a larger reservation when the binding asks for more than
+//!   the stack's own alignment.
 
 use super::*;
 use crate::collections::{vec, Vec};
@@ -24,7 +26,7 @@ use crate::middle::ssa_ir::target::SsaTarget;
 use crate::middle::ssa_ir::{validate_program, SsaBuilder};
 use crate::simd_op::OpcodeFD;
 use crate::sir::primitive_op::PrimitiveOpKind as P;
-use alloc::{collections::BTreeMap, format};
+use alloc::{boxed::Box, collections::BTreeMap, format};
 use njvm_ir::{
     AbiType, BinaryOp, CallCSig, ConstVal, Expr, Function, MemType, Module, Op, OverflowOp,
     SimdBinaryOp, SimdLaneShape, SimdShiftOp, SimdTernaryOp, SimdUnaryOp, Type, UnaryOp,
@@ -99,6 +101,23 @@ fn native_ptr_type() -> SsaType {
         address_space: AddressSpace::Native,
         bits: 64,
     }
+}
+
+fn round_up_local(local: u32, align: u32) -> Expr {
+    let constant = |value| Expr::Const {
+        ty: Type::I64,
+        val: ConstVal::I64(value),
+    };
+    let convert = |from, to, val| Expr::Convert {
+        from,
+        to,
+        val: Box::new(val),
+    };
+    let align = i64::from(align);
+    let address = convert(Type::Ptr, Type::I64, Expr::LocalGet(local));
+    let past = Expr::binary(BinaryOp::Add, address, constant(align - 1), Type::I64);
+    let rounded = Expr::binary(BinaryOp::And, past, constant(-align), Type::I64);
+    convert(Type::I64, Type::Ptr, rounded)
 }
 
 fn is_signed_int(ty: Type) -> bool {
@@ -302,7 +321,7 @@ pub fn lower_function_to_ssa(
     // Detect leading wcc per-call frame reservation:
     //   LocalSet { idx, val: ExternGlobalAddr(id) } where name == "__wcc_frame_<size>"
     let mut body = func.body.as_slice();
-    let mut frame_storage: Option<(u32, u32)> = None;
+    let mut frame_storage: Option<FrameStorage> = None;
     if let Some(Op::LocalSet {
         idx,
         val: Expr::ExternGlobalAddr(id),
@@ -310,10 +329,18 @@ pub fn lower_function_to_ssa(
     {
         if let Some(g) = module.extern_globals.get(*id as usize) {
             if g.name == format!("__wcc_frame_{}", g.size) {
-                if g.size > 1 << 20 || g.size % 16 != 0 {
+                let storage = FrameStorage {
+                    local: *idx,
+                    size: g.size,
+                    align: g.align.max(STACK_ALIGN),
+                };
+                if g.size % STACK_ALIGN != 0
+                    || !g.align.is_power_of_two()
+                    || storage.reserved_bytes() > MAX_FRAME_BYTES
+                {
                     return Err(bad("invalid native frame"));
                 }
-                frame_storage = Some((*idx, g.size));
+                frame_storage = Some(storage);
                 body = &body[1..];
             }
         }
@@ -337,7 +364,7 @@ pub fn lower_function_to_ssa(
             ));
         }
     }
-    let frame_bytes = frame_storage.map_or(0, |(_, size)| size);
+    let frame_bytes = frame_storage.map_or(0, |frame| frame.reserved_bytes() as u32);
 
     let program = FunctionLowerer::new(
         target,
@@ -390,13 +417,29 @@ struct BasicBlockRange {
     label: Option<u32>,
 }
 
+const STACK_ALIGN: u32 = 16;
+const MAX_FRAME_BYTES: u64 = 1 << 20;
+
+#[derive(Clone, Copy, Debug)]
+struct FrameStorage {
+    local: u32,
+    size: u32,
+    align: u32,
+}
+
+impl FrameStorage {
+    fn reserved_bytes(self) -> u64 {
+        u64::from(self.size) + u64::from(self.align - STACK_ALIGN)
+    }
+}
+
 struct FunctionLowerer<'a> {
     target: TargetSpec,
     module: &'a Module,
     func_index: Option<u32>,
     func: &'a Function,
     body: &'a [Op],
-    frame_storage: Option<(u32, u32)>,
+    frame_storage: Option<FrameStorage>,
     level: crate::OptimizationLevel,
     /// NJVM-IR types for all locals (params ++ locals).
     local_njvm_types: Vec<Type>,
@@ -420,7 +463,7 @@ impl<'a> FunctionLowerer<'a> {
         func_index: Option<u32>,
         func: &'a Function,
         body: &'a [Op],
-        frame_storage: Option<(u32, u32)>,
+        frame_storage: Option<FrameStorage>,
         level: crate::OptimizationLevel,
     ) -> Self {
         let mut local_njvm_types = Vec::with_capacity(func.params.len() + func.locals.len());
@@ -513,13 +556,14 @@ impl<'a> FunctionLowerer<'a> {
             let zero = self.emit_zero(self.local_ssa_types[local_idx])?;
             self.env.push(zero);
         }
-        if let Some((frame_local, _)) = self.frame_storage {
-            let ptr = self.emit_prim(P::NativeFrameAddr { offset: 0 }, &[], native_ptr_type())?;
-            let slot = self
-                .env
-                .get_mut(frame_local as usize)
-                .ok_or(bad("frame local out of range"))?;
-            *slot = ptr;
+        if let Some(frame) = self.frame_storage {
+            let lowest =
+                self.emit_prim(P::NativeFrameAddr { offset: 0 }, &[], native_ptr_type())?;
+            self.bind_frame_local(frame, lowest)?;
+            if frame.align > STACK_ALIGN {
+                let (aligned, _) = self.lower_expr(&round_up_local(frame.local, frame.align))?;
+                self.bind_frame_local(frame, aligned)?;
+            }
         }
 
         let block0_has_separate_header = !ranges.is_empty() && ranges[0].label.is_some();
@@ -1084,6 +1128,14 @@ impl<'a> FunctionLowerer<'a> {
             0
         };
         Ok(([a0, a1], extra_idx))
+    }
+
+    fn bind_frame_local(&mut self, frame: FrameStorage, address: SsaValue) -> Result<()> {
+        *self
+            .env
+            .get_mut(frame.local as usize)
+            .ok_or(bad("frame local out of range"))? = address;
+        Ok(())
     }
 
     fn emit_i32_const(&mut self, value: i32) -> Result<SsaValue> {

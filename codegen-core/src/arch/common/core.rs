@@ -1,10 +1,11 @@
 use crate::collections;
+use alloc::collections::BTreeMap;
 
 use crate::{
     backend::BackendConfig,
     error::WasmError,
     machine::machine_ir::{
-        fp_reg_index, is_fp_reg, MachineBlock, MachineBlockId, MachineBlockParam,
+        fp_reg_index, is_fp_reg, MachineBlock, MachineBlockId, MachineBlockParam, MachineEdge,
         MachineFloatWidth, MachineFuncId, MachineFunction, MachineFunctionAbi, MachineParamLoc,
         MachineReg, MachineRegOwner, MachineStorageType, MachineTerminator, MachineTrapKind,
         MachineValue, MACHINE_FIXED_REG_COUNT,
@@ -13,6 +14,7 @@ use crate::{
 
 #[cfg(any())]
 use crate::machine::low32_liveness::Low32DeadHiDefs;
+use crate::machine::register_liveness::RegisterLiveness;
 use crate::runtime_abi::CodegenModuleView;
 
 use super::helpers::{trap_kind_index, MACHINE_TRAP_KIND_COUNT};
@@ -21,7 +23,7 @@ use super::text_emitter::TextEmitter;
 use super::types::DebugRegion;
 use super::types::{
     ConstPoolPatch, DirectCallPatch, EdgeStub, FunctionArtifact, HostSymbolPatch, LocalPtrPatch,
-    NativeFunctionEmitContext, NativeRelocPatch, PendingLocalPtrPatch,
+    NativeFunctionEmitContext, NativeRelocPatch, PendingLocalPtrPatch, TableEntry,
 };
 
 /// Function body source for a backend emission pass.
@@ -68,6 +70,7 @@ pub struct CompilerCore<'a> {
     pub edge_stubs: collections::Vec<EdgeStub>,
     pub resolved_ptr_patches: collections::Vec<LocalPtrPatch>,
     pub local_ptr_patches: collections::Vec<PendingLocalPtrPatch>,
+    pub table_entries: collections::Vec<TableEntry>,
     pub direct_call_patches: collections::Vec<DirectCallPatch>,
     pub const_pool_patches: collections::Vec<ConstPoolPatch>,
     pub host_symbol_patches: collections::Vec<HostSymbolPatch>,
@@ -77,6 +80,7 @@ pub struct CompilerCore<'a> {
     pub fp_reg_widths: collections::Vec<Option<MachineFloatWidth>>,
     #[cfg(any())]
     pub low32_dead_hi_defs: Low32DeadHiDefs,
+    pub(crate) liveness: RegisterLiveness<'a>,
     pub current_block: Option<MachineBlockId>,
     pub current_op_index: Option<usize>,
     pub current_edge_target: Option<MachineBlockId>,
@@ -161,6 +165,7 @@ impl<'a> CompilerCore<'a> {
             edge_stubs: collections::Vec::new(),
             resolved_ptr_patches: collections::Vec::new(),
             local_ptr_patches: collections::Vec::new(),
+            table_entries: collections::Vec::new(),
             direct_call_patches: collections::Vec::new(),
             const_pool_patches: collections::Vec::new(),
             host_symbol_patches: collections::Vec::new(),
@@ -170,6 +175,10 @@ impl<'a> CompilerCore<'a> {
             fp_reg_widths,
             #[cfg(any())]
             low32_dead_hi_defs,
+            liveness: RegisterLiveness::new(
+                body.mir_function()
+                    .map_or(&[], |function| &function.program.blocks),
+            ),
             current_block: None,
             current_op_index: None,
             current_edge_target: None,
@@ -223,6 +232,11 @@ impl<'a> CompilerCore<'a> {
 
     pub(crate) fn mir_blocks(&self) -> Result<&'a [MachineBlock], WasmError> {
         Ok(&self.mir_function()?.program.blocks)
+    }
+
+    pub(crate) fn dead_after(&self, op_index: usize, reg: MachineReg) -> bool {
+        self.current_block
+            .is_some_and(|block| !self.liveness.live_after(block, op_index, reg))
     }
 
     #[cfg(any())]
@@ -541,6 +555,28 @@ impl<'a> CompilerCore<'a> {
         self.add_edge_stub(target, args)
     }
 
+    pub(crate) fn emit_table_edges(
+        &mut self,
+        entries: &[MachineEdge],
+    ) -> Result<collections::Vec<usize>, WasmError> {
+        let mut emitted = BTreeMap::<u32, collections::Vec<(&MachineEdge, usize)>>::new();
+        let mut labels = collections::Vec::with_capacity(entries.len());
+        for entry in entries {
+            let same_target = emitted.entry(entry.target.0).or_default();
+            let known = same_target.iter().find(|(edge, _)| *edge == entry);
+            let label = match known {
+                Some(&(_, label)) => label,
+                None => {
+                    let label = self.emit_edge(entry.target, &entry.args)?;
+                    same_target.push((entry, label));
+                    label
+                }
+            };
+            labels.push(label);
+        }
+        Ok(labels)
+    }
+
     fn add_edge_stub(
         &mut self,
         target: MachineBlockId,
@@ -690,15 +726,43 @@ impl<'a> CompilerCore<'a> {
         Ok(())
     }
 
+    pub(crate) fn emit_table_of_offsets(&mut self, labels: &[usize]) -> usize {
+        let table_offset = self.text.len();
+        for &target_label in labels {
+            let entry_offset = self.text.emit_u32(0);
+            self.table_entries.push(TableEntry {
+                entry_offset,
+                table_offset,
+                target_label,
+            });
+        }
+        table_offset
+    }
+
+    fn resolve_table_entries(&mut self) -> Result<(), WasmError> {
+        for entry in &self.table_entries {
+            let target = self
+                .labels
+                .get(entry.target_label)
+                .and_then(|offset| *offset)
+                .ok_or_else(|| WasmError::internal("jump table target label is unresolved"))?;
+            let distance = i32::try_from(target as i64 - entry.table_offset as i64)
+                .map_err(|_| WasmError::internal("jump table target is out of range"))?;
+            self.text.patch_i32(entry.entry_offset, distance);
+        }
+        Ok(())
+    }
+
     // ── Artifact extraction ──────────────────────────────────────────────
 
     /// Resolve pending local-ptr patches and build the final artifact.
     pub(crate) fn finish_artifact(
-        self,
+        mut self,
         internal_entry_offset: usize,
         body_local_error_offset: usize,
         #[cfg(debug_assertions)] debug_regions: collections::Vec<DebugRegion>,
     ) -> Result<FunctionArtifact, WasmError> {
+        self.resolve_table_entries()?;
         let mut local_ptr_patches = self.resolved_ptr_patches;
         local_ptr_patches.reserve(self.local_ptr_patches.len());
         for patch in &self.local_ptr_patches {

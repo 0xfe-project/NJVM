@@ -13,7 +13,7 @@ use crate::{
 
 use super::{
     abi::{c_arg0, c_arg1, c_arg2, map_fixed_reg, W2W_FP_RET0, W2W_GP_RET0},
-    backend::{PendingJumpTable, X86_64Backend},
+    backend::{PendingJumpTable, PendingOffsetTable, X86_64Backend},
     callconv,
     enc::{self, Cc},
     fusion::map_int_cond,
@@ -30,6 +30,8 @@ use crate::arch::common::template::{
 use crate::arch::common::types::DirectCallPatch;
 use crate::collections;
 use crate::runtime_abi::NativeCallStatus;
+
+const MAX_COMPARED_TABLE_CASES: usize = 4;
 
 fn scalar_fp_width(ty: MachineStorageType) -> Result<MachineFloatWidth, WasmError> {
     ty.float_width()
@@ -962,6 +964,45 @@ impl<'a> X86_64Backend<'a> {
         Ok(())
     }
 
+    fn lower_position_independent_jump_table(
+        &mut self,
+        index: MachineValue,
+        entries: &[MachineEdge],
+        in_range: bool,
+    ) -> Result<(), WasmError> {
+        let index_scratch = self.gp_scratch.scoped_alloc().detach();
+        let index = self.materialize_value(*index_scratch, index)?;
+        let entry_labels = self.core.emit_table_edges(entries)?;
+        let (&default, cases) = entry_labels
+            .split_last()
+            .ok_or_else(|| WasmError::internal("x86_64 jump table has no default entry"))?;
+
+        if cases.len() <= MAX_COMPARED_TABLE_CASES {
+            for (case, &label) in cases.iter().enumerate() {
+                enc::cmp_ri_32(&mut self.core.text, index, case as i32);
+                self.emit_jcc(Cc::E, label);
+            }
+            self.emit_jmp(default);
+            return Ok(());
+        }
+
+        if !in_range {
+            enc::cmp_ri_32(&mut self.core.text, index, cases.len() as i32);
+            self.emit_jcc(Cc::AE, default);
+        }
+        let table = self.gp_scratch.scoped_alloc().detach();
+        enc::mov_rr_32(&mut self.core.text, *index_scratch, index);
+        let displacement_offset = enc::lea_rip(&mut self.core.text, *table);
+        enc::movsxd_load_scaled(&mut self.core.text, *index_scratch, *table, *index_scratch);
+        enc::add_rr_64(&mut self.core.text, *index_scratch, *table);
+        enc::jmp_reg(&mut self.core.text, *index_scratch);
+        self.pending_offset_tables.push(PendingOffsetTable {
+            displacement_offset,
+            entry_labels,
+        });
+        Ok(())
+    }
+
     // ── Jump table ───────────────────────────────────────────────────────────
 
     fn lower_jump_table(
@@ -981,21 +1022,7 @@ impl<'a> X86_64Backend<'a> {
             return Ok(());
         }
         if self.core.native_ctx.is_some() {
-            // Native PIC mode: emit PC-relative compare-and-branch chain with zero
-            // Abs64 text relocations (so PIE/shared objects never need textrel).
-            let index_scratch = self.gp_scratch.scoped_alloc().detach();
-            let index_reg = self.materialize_value(*index_scratch, index)?;
-            let default_idx = entries.len() - 1;
-            for (case_idx, entry) in entries[..default_idx].iter().enumerate() {
-                let label = self.core.emit_edge(entry.target, &entry.args)?;
-                enc::cmp_ri_32(&mut self.core.text, index_reg, case_idx as i32);
-                self.emit_jcc(Cc::E, label);
-            }
-            let default_label = self
-                .core
-                .emit_edge(entries[default_idx].target, &entries[default_idx].args)?;
-            self.emit_jmp(default_label);
-            return Ok(());
+            return self.lower_position_independent_jump_table(index, entries, in_range);
         }
         if let Some(plan) = plan_direct_table(entries) {
             if !plan.cases.is_empty() {

@@ -14,7 +14,7 @@ use crate::machine::machine_ir::{
 // --- Instruction analysis ---
 
 /// Check if `kind` defines (writes to) `reg`.
-pub(super) fn inst_defines(kind: &MachineInstKind, reg: MachineReg) -> bool {
+pub(crate) fn inst_defines(kind: &MachineInstKind, reg: MachineReg) -> bool {
     let mut defines = false;
     kind.for_each_defined_reg(|def| {
         if def == reg {
@@ -25,7 +25,7 @@ pub(super) fn inst_defines(kind: &MachineInstKind, reg: MachineReg) -> bool {
 }
 
 /// Check if an instruction uses `reg` as a source operand.
-pub(super) fn inst_uses_value(kind: &MachineInstKind, reg: MachineReg) -> bool {
+pub(crate) fn inst_uses_value(kind: &MachineInstKind, reg: MachineReg) -> bool {
     let mut found = false;
     visit_source_values(kind, |v| {
         if matches!(v, MachineValue::Reg(r) if *r == reg) {
@@ -496,21 +496,6 @@ pub fn reg_live_after(ops: &[MachineInst], term: &MachineTerminator, reg: Machin
     terminator_uses_reg(term, reg)
 }
 
-/// Conservative version of `reg_live_after` for post-regalloc2 blocks whose outgoing
-/// edges have had their `edge.args` cleared: assumes any register reaching the
-/// terminator without being overwritten in this block may still be live-out.
-pub fn reg_redefined_before_use_in_block(ops: &[MachineInst], reg: MachineReg) -> bool {
-    for inst in ops {
-        if inst_uses_value(&inst.kind, reg) {
-            return false;
-        }
-        if inst_defines(&inst.kind, reg) {
-            return true;
-        }
-    }
-    false
-}
-
 /// Check if a terminator reads from `reg`.
 pub(crate) fn terminator_uses_reg(term: &MachineTerminator, reg: MachineReg) -> bool {
     let mut found = false;
@@ -534,7 +519,10 @@ pub(crate) fn terminator_non_edge_uses_reg(term: &MachineTerminator, reg: Machin
 }
 
 /// Visit every register a terminator reads outside its CFG edge arguments.
-fn visit_terminator_non_edge_source_regs(term: &MachineTerminator, mut f: impl FnMut(MachineReg)) {
+pub(crate) fn visit_terminator_non_edge_source_regs(
+    term: &MachineTerminator,
+    mut f: impl FnMut(MachineReg),
+) {
     match term {
         MachineTerminator::Jump(_) => {}
         MachineTerminator::Branch { cond, .. } => {

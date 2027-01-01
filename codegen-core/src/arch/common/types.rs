@@ -40,6 +40,13 @@ pub struct PendingLocalPtrPatch {
     pub target_label: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableEntry {
+    pub entry_offset: usize,
+    pub table_offset: usize,
+    pub target_label: usize,
+}
+
 /// Process-independent identity of a runtime helper symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HostSymbol {

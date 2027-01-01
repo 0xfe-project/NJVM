@@ -1,5 +1,6 @@
 mod support;
 
+use codegen_core::TargetSpec;
 use njvm_ir::*;
 use std::fmt::Write;
 use support::{Runner, LEVELS};
@@ -884,6 +885,384 @@ int main(void) {
     });
 }
 
+const HELD_AT_ONCE: u32 = 40;
+const ROUNDS: u32 = 20;
+
+fn recurses_after_many_short_lived_values() -> Function {
+    let (times, total, held) = (0, 1, 2);
+    let sum = |lhs, rhs| Expr::binary(BinaryOp::Add, lhs, rhs, Type::I64);
+    let is_last = Expr::binary(
+        BinaryOp::Eq,
+        Expr::LocalGet(times),
+        constant(Type::I32, 0),
+        Type::I32,
+    );
+    let mut body = list([Op::JmpIf {
+        cond: is_last,
+        target: 1,
+    }]);
+    for _ in 0..ROUNDS {
+        body.extend((0..HELD_AT_ONCE).map(|i| Op::LocalSet {
+            idx: held + i,
+            val: sum(
+                load(MemType::I64, Expr::LocalGet(total)),
+                constant(Type::I64, i64::from(i)),
+            ),
+        }));
+        body.push(Op::Store {
+            ty: MemType::I64,
+            ptr: Expr::LocalGet(total),
+            val: (held..held + HELD_AT_ONCE)
+                .map(Expr::LocalGet)
+                .reduce(sum)
+                .unwrap(),
+            offset: 0,
+            align: 8,
+        });
+    }
+    let one_less = Expr::binary(
+        BinaryOp::Sub,
+        Expr::LocalGet(times),
+        constant(Type::I32, 1),
+        Type::I32,
+    );
+    let deeper = Expr::Call {
+        func_idx: 0,
+        args: list([one_less, Expr::LocalGet(total)]),
+    };
+    body.extend([
+        Op::Return {
+            vals: list([Expr::binary(
+                BinaryOp::Add,
+                deeper,
+                constant(Type::I32, 1),
+                Type::I32,
+            )]),
+        },
+        Op::Label {
+            id: 1,
+            params: list([]),
+        },
+        Op::Return {
+            vals: list([Expr::LocalGet(times)]),
+        },
+    ]);
+    Function {
+        params: list([Type::I32, Type::Ptr]),
+        locals: list((0..HELD_AT_ONCE).map(|_| Type::I64)),
+        results: list([Type::I32]),
+        body,
+    }
+}
+
+#[test]
+fn a_deep_recursion_keeps_stack_only_for_values_in_use() {
+    let driver = format!(
+        "int recurse(int, unsigned long long *);
+int main(void) {{
+  unsigned long long total = 3, expected = 3;
+  for (int i = 0; i < 2000 * {ROUNDS}; i++)
+    expected = expected * {HELD_AT_ONCE} + {HELD_AT_ONCE} * ({HELD_AT_ONCE} - 1) / 2;
+  if (recurse(2000, &total) != 2000) return 1;
+  return total != expected;
+}}
+"
+    );
+    run_everywhere("deep", &driver, |module| {
+        export(module, "recurse", recurses_after_many_short_lived_values());
+    });
+}
+
+fn repeats_a_step_on_values_all_in_use(count: u32) -> Function {
+    let (times, out, held) = (0, 1, 2);
+    let binary = |op, lhs, rhs| Expr::binary(op, lhs, rhs, Type::I64);
+    let value = |i: u32| Expr::LocalGet(held + i % count);
+    let label = |id| Op::Label {
+        id,
+        params: list([]),
+    };
+    let mut body = list((0..count).map(|i| Op::LocalSet {
+        idx: held + i,
+        val: Expr::Load {
+            ty: MemType::I64,
+            ptr: Box::new(Expr::LocalGet(out)),
+            offset: i * 8,
+            align: 8,
+        },
+    }));
+    body.push(label(0));
+    for i in 0..count {
+        body.extend([
+            Op::JmpIf {
+                cond: Expr::binary(
+                    BinaryOp::Eq,
+                    binary(BinaryOp::And, value(i), constant(Type::I64, 1)),
+                    constant(Type::I64, 0),
+                    Type::I64,
+                ),
+                target: i + 1,
+            },
+            Op::LocalSet {
+                idx: held + i,
+                val: binary(
+                    BinaryOp::Add,
+                    binary(BinaryOp::Mul, value(i), constant(Type::I64, 3)),
+                    value(i + 1),
+                ),
+            },
+            label(i + 1),
+        ]);
+    }
+    body.extend([
+        Op::LocalSet {
+            idx: times,
+            val: Expr::binary(
+                BinaryOp::Sub,
+                Expr::LocalGet(times),
+                constant(Type::I32, 1),
+                Type::I32,
+            ),
+        },
+        Op::JmpIf {
+            cond: Expr::binary(
+                BinaryOp::Ne,
+                Expr::LocalGet(times),
+                constant(Type::I32, 0),
+                Type::I32,
+            ),
+            target: 0,
+        },
+    ]);
+    body.extend((0..count).map(|i| Op::Store {
+        ty: MemType::I64,
+        ptr: Expr::LocalGet(out),
+        val: value(i),
+        offset: i * 8,
+        align: 8,
+    }));
+    body.push(Op::Return { vals: list([]) });
+    Function {
+        params: list([Type::I32, Type::Ptr]),
+        locals: list((0..count).map(|_| Type::I64)),
+        results: list([]),
+        body,
+    }
+}
+
+const VALUES_IN_USE: [u32; 5] = [20, 120, 130, 200, 400];
+
+#[test]
+fn many_values_in_use_keep_their_contents_across_blocks() {
+    for count in VALUES_IN_USE {
+        let driver = format!(
+            "void repeat(int, unsigned long long *);
+int main(void) {{
+  unsigned long long values[{count}], expected[{count}];
+  for (int i = 0; i < {count}; i++) values[i] = expected[i] = i * 7919ull;
+  for (int k = 0; k < 5; k++) for (int i = 0; i < {count}; i++)
+    if (expected[i] & 1) expected[i] = expected[i] * 3 + expected[(i + 1) % {count}];
+  repeat(5, values);
+  for (int i = 0; i < {count}; i++) if (values[i] != expected[i]) return 1;
+  return 0;
+}}"
+        );
+        run_everywhere("in-use", &driver, |module| {
+            export(module, "repeat", repeats_a_step_on_values_all_in_use(count));
+        });
+    }
+}
+
+#[test]
+fn code_grows_in_proportion_to_the_values_in_use() {
+    const MOST_BYTES_PER_VALUE: usize = 200;
+    for (target, layout) in [
+        (
+            TargetSpec::linux_x86_64_native(),
+            TargetLayout::linux_x86_64(),
+        ),
+        (
+            TargetSpec::linux_arm64_native(),
+            TargetLayout::linux_arm64(),
+        ),
+    ] {
+        for level in LEVELS {
+            for count in VALUES_IN_USE {
+                let mut module = Module::with_target_layout(layout);
+                export(
+                    &mut module,
+                    "repeat",
+                    repeats_a_step_on_values_all_in_use(count),
+                );
+                let object = njvm::compile_with_optimization(target, &module, level).unwrap();
+                let bytes = object.sections[0].bytes.len();
+                assert!(
+                    bytes < MOST_BYTES_PER_VALUE * count as usize,
+                    "{target:?} {level:?}: {count} values take {bytes} bytes"
+                );
+            }
+        }
+    }
+}
+
+fn returns_a_value_after_two_branches_meet(
+    computed: [Expr; 3],
+    condition: Expr,
+    stored: Expr,
+) -> Function {
+    let (out, first, second, returned) = (5, 6, 7, 8);
+    let store = |offset, val| Op::Store {
+        ty: MemType::I32,
+        ptr: Expr::LocalGet(out),
+        val,
+        offset,
+        align: 4,
+    };
+    let label = |id| Op::Label {
+        id,
+        params: list([]),
+    };
+    let set = |idx, val| Op::LocalSet { idx, val };
+    let [first_value, second_value, returned_value] = computed;
+    Function {
+        params: list([
+            Type::F64,
+            Type::Ptr,
+            Type::I32,
+            Type::I32,
+            Type::I32,
+            Type::Ptr,
+        ]),
+        locals: list([Type::I32, Type::I32, Type::I32]),
+        results: list([Type::I32]),
+        body: list([
+            set(first, first_value),
+            set(second, second_value),
+            set(returned, returned_value),
+            Op::JmpIf {
+                cond: condition,
+                target: 1,
+            },
+            store(4, stored.clone()),
+            Op::Jmp { target: 2 },
+            label(1),
+            store(0, stored),
+            label(2),
+            store(12, constant(Type::I32, 4)),
+            Op::Return {
+                vals: list([Expr::LocalGet(returned)]),
+            },
+        ]),
+    }
+}
+
+#[test]
+fn a_value_read_by_a_fused_instruction_survives_past_the_next_block() {
+    let driver = "typedef int function(double, const unsigned char *, int, int, int, int *);
+function below_one, same_byte, same_half, differing_bits, cleared_bits, chosen;
+static int expect(function *f, double x, int word, int other, int choose,
+                  int result, int first, int second) {
+  static const unsigned char bytes[] = {7, 9};
+  int out[4] = {0};
+  return f(x, bytes, word, other, choose, out) != result || out[0] != first ||
+         out[1] != second || out[3] != 4;
+}
+int main(void) {
+  if (expect(below_one, 0.5, 0, 9, 0, 1, 9, 0)) return 1;
+  if (expect(below_one, 2, 0, 9, 0, 0, 0, 9)) return 2;
+  if (expect(same_byte, 0, 0x107, 9, 0, 7, 9, 0)) return 3;
+  if (expect(same_byte, 0, 0x308, 9, 0, 8, 0, 9)) return 4;
+  if (expect(same_half, 0, 0x50907, 9, 0, 0x907, 9, 0)) return 5;
+  if (expect(same_half, 0, 0x50908, 9, 0, 0x908, 0, 9)) return 6;
+  if (expect(differing_bits, 0, 0x107, 9, 0, 0, 9, 0)) return 7;
+  if (expect(differing_bits, 0, 0x108, 9, 0, 15, 0, 9)) return 8;
+  if (expect(cleared_bits, 0, 12345, 99, 1, ~12345, 99 & ~12345, 0)) return 9;
+  if (expect(cleared_bits, 0, 12345, 99, 0, ~12345, 0, 99 & ~12345)) return 10;
+  if (expect(chosen, 0, 3, 4, 1, 1, 3, 0)) return 11;
+  if (expect(chosen, 0, 4, 3, 0, 0, 0, 3)) return 12;
+  return 0;
+}
+";
+    let (x, bytes, word, other, choose, first, second) = (0, 1, 2, 3, 4, 6, 7);
+    let get = Expr::LocalGet;
+    let int = |value| constant(Type::I32, value);
+    let binary = |op, lhs, rhs| Expr::binary(op, lhs, rhs, Type::I32);
+    let equal = |lhs, rhs| binary(BinaryOp::Eq, lhs, rhs);
+    let first_item = |from, width| Expr::Convert {
+        from,
+        to: Type::I32,
+        val: Box::new(load(width, get(bytes))),
+    };
+    run_everywhere("survives", driver, |module| {
+        let below_one = Expr::binary(BinaryOp::Lt, get(x), constant(Type::F64, 1), Type::F64);
+        let mut add = |name, computed, condition, stored| {
+            export(
+                module,
+                name,
+                returns_a_value_after_two_branches_meet(computed, condition, stored),
+            );
+        };
+        add(
+            "below_one",
+            [below_one, int(0), get(first)],
+            get(first),
+            get(other),
+        );
+        for (name, ty, width, mask) in [
+            ("same_byte", Type::U8, MemType::U8, 0xff),
+            ("same_half", Type::U16, MemType::U16, 0xffff),
+        ] {
+            add(
+                name,
+                [
+                    first_item(ty, width),
+                    binary(BinaryOp::And, get(word), int(mask)),
+                    get(second),
+                ],
+                equal(get(first), get(second)),
+                get(other),
+            );
+        }
+        add(
+            "differing_bits",
+            [
+                first_item(Type::U8, MemType::U8),
+                binary(
+                    BinaryOp::Xor,
+                    get(first),
+                    binary(BinaryOp::And, get(word), int(0xff)),
+                ),
+                get(second),
+            ],
+            equal(get(second), int(0)),
+            get(other),
+        );
+        add(
+            "cleared_bits",
+            [
+                binary(BinaryOp::Xor, get(word), int(-1)),
+                binary(BinaryOp::And, get(first), get(other)),
+                get(first),
+            ],
+            get(choose),
+            get(second),
+        );
+        add(
+            "chosen",
+            [
+                binary(BinaryOp::Lt, get(word), get(other)),
+                Expr::Select {
+                    cond: Box::new(get(first)),
+                    then_val: Box::new(get(word)),
+                    else_val: Box::new(get(other)),
+                },
+                get(first),
+            ],
+            get(choose),
+            get(second),
+        );
+    });
+}
+
 #[test]
 fn volatile_load_and_store_roundtrip_all_opt_levels() {
     let driver = r#"
@@ -1323,4 +1702,137 @@ fn cross_target_alloca_arm64_and_win64_chkstk() {
         win_obj.windows(b"__chkstk".len()).any(|w| w == b"__chkstk"),
         "Win64 alloca object must emit __chkstk symbol reference"
     );
+}
+
+const WIDE_ALIGNS: [u32; 4] = [16, 32, 64, 4096];
+
+fn misalignment(local: u32, align: u32) -> Expr {
+    let address = Expr::Convert {
+        from: Type::Ptr,
+        to: Type::I64,
+        val: Box::new(Expr::LocalGet(local)),
+    };
+    let low_bits = constant(Type::I64, i64::from(align) - 1);
+    Expr::binary(BinaryOp::And, address, low_bits, Type::I64)
+}
+
+fn word_at(local: u32, offset: u32) -> Expr {
+    Expr::Load {
+        ty: MemType::I64,
+        ptr: Box::new(Expr::LocalGet(local)),
+        offset,
+        align: 8,
+    }
+}
+
+fn aligned_storage(reserve: impl Fn(u32) -> Op, align: u32) -> Function {
+    let store = |offset| Op::Store {
+        ty: MemType::I64,
+        ptr: Expr::LocalGet(1),
+        val: Expr::LocalGet(0),
+        offset,
+        align: 8,
+    };
+    let differs = Expr::binary(
+        BinaryOp::Sub,
+        Expr::binary(BinaryOp::Add, word_at(1, 0), word_at(1, 24), Type::I64),
+        Expr::binary(
+            BinaryOp::Add,
+            Expr::LocalGet(0),
+            Expr::LocalGet(0),
+            Type::I64,
+        ),
+        Type::I64,
+    );
+    Function {
+        params: list([Type::I64]),
+        locals: list([Type::Ptr]),
+        results: list([Type::I64]),
+        body: list([
+            reserve(1),
+            store(0),
+            store(24),
+            Op::Return {
+                vals: list([Expr::binary(
+                    BinaryOp::Or,
+                    misalignment(1, align),
+                    differs,
+                    Type::I64,
+                )]),
+            },
+        ]),
+    }
+}
+
+fn bytes_moving_the_stack_by_every_multiple_of_16(calls: &str) -> String {
+    format!(
+        "#include <stdint.h>\n#include <string.h>\n\
+         #define EACH(X) X(16) X(32) X(64) X(4096)\n\
+         #define DECLARE(align) extern int64_t in_frame_##align(int64_t), \
+         in_alloca_##align(int64_t), calls_in_frame_##align(int64_t);\n\
+         EACH(DECLARE)\n\
+         static int check(int64_t shift) {{\n\
+           volatile char moved[shift * 16 + 1]; memset((void *)moved, 1, sizeof moved);\n\
+           {calls}\n\
+           return 0; }}\n\
+         int main(void) {{ for (int64_t shift = 0; shift < 16; shift++) \
+         if (check(shift)) return 1; return 0; }}\n"
+    )
+}
+
+#[test]
+fn stack_storage_is_aligned_as_it_asks() {
+    let driver = bytes_moving_the_stack_by_every_multiple_of_16(
+        "#define CHECK(align) if (in_frame_##align(shift) || in_alloca_##align(shift) || \
+         calls_in_frame_##align(shift)) return 1;\n EACH(CHECK)",
+    );
+    run_everywhere("stack_alignment", &driver, |module| {
+        for align in WIDE_ALIGNS {
+            let frame = module.extern_globals.len() as u32;
+            module.extern_globals.push(ExternGlobal {
+                name: "__wcc_frame_32".into(),
+                ty: Type::Ptr,
+                mutable: true,
+                size: 32,
+                align,
+            });
+            let in_frame = module.functions.len() as u32;
+            let bind = |idx| Op::LocalSet {
+                idx,
+                val: Expr::ExternGlobalAddr(frame),
+            };
+            export(
+                module,
+                &format!("in_frame_{align}"),
+                aligned_storage(bind, align),
+            );
+            let allocate = |dst| Op::Alloca {
+                size: constant(Type::I64, 32),
+                align,
+                dst,
+            };
+            export(
+                module,
+                &format!("in_alloca_{align}"),
+                aligned_storage(allocate, align),
+            );
+            let mut caller = aligned_storage(bind, align);
+            let call = |func_idx| Expr::Call {
+                func_idx,
+                args: list([Expr::LocalGet(0)]),
+            };
+            let in_narrower_frame = 0;
+            let calls = Expr::binary(
+                BinaryOp::Or,
+                call(in_narrower_frame),
+                call(in_frame),
+                Type::I64,
+            );
+            let Some(Op::Return { vals }) = caller.body.last_mut() else {
+                unreachable!()
+            };
+            vals[0] = Expr::binary(BinaryOp::Or, calls, vals[0].clone(), Type::I64);
+            export(module, &format!("calls_in_frame_{align}"), caller);
+        }
+    });
 }

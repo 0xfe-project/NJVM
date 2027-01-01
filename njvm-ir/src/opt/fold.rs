@@ -537,6 +537,16 @@ pub(crate) fn expr(e: &mut Expr) -> bool {
         }
         Expr::Bitcast { from, to, val } => {
             changed |= expr(val);
+            let original = match &mut **val {
+                Expr::Bitcast { from, val, .. } if from == to => {
+                    Some(core::mem::replace(&mut **val, Expr::MemorySize))
+                }
+                _ => None,
+            };
+            if let Some(original) = original {
+                *e = original;
+                return true;
+            }
             if let Some((_, v)) = as_const(val) {
                 let folded = match (*from, *to, v) {
                     (Type::F64, Type::I64 | Type::U64, ConstVal::F64(bits)) => {

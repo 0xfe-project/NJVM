@@ -13,7 +13,7 @@
 //! materialization (register-to-register moves, cycle-broken parallel moves,
 //! and spill/reload against dedicated 16-byte aligned spill slots).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 use regalloc2::{
@@ -22,6 +22,7 @@ use regalloc2::{
 };
 
 use crate::backend::BackendConfig;
+use crate::machine::frame_addresses::{recompute_instead_of_reloading, Step};
 use crate::machine::machine_ir::{
     is_fp_reg, MachineAddr, MachineArgSrc, MachineBlock, MachineBlockId, MachineBlockParam,
     MachineBranchCond, MachineCallArgs, MachineCallLaneArg, MachineCallResults, MachineCallTarget,
@@ -250,17 +251,24 @@ fn build_machine_env(
         .unwrap_or(gp_total);
     let gp_vol = usize::from(config.gp_volatile_dynamic).min(gp_cap);
 
+    let link = run_cfg
+        .native_abi
+        .link_register
+        .and_then(|link| machine_reg_to_preg(link, RegClass::Int, config));
     let mut call_clobbers = PRegSet::empty();
     for i in 0..gp_cap {
         let p = PReg::new(i, RegClass::Int);
-        if i < gp_vol {
-            env.preferred_regs_by_class[RegClass::Int as usize] =
-                env.preferred_regs_by_class[RegClass::Int as usize].with(p);
+        let survives_calls = i >= gp_vol;
+        if !survives_calls {
             call_clobbers = call_clobbers.with(p);
-        } else {
-            env.non_preferred_regs_by_class[RegClass::Int as usize] =
-                env.non_preferred_regs_by_class[RegClass::Int as usize].with(p);
         }
+        let has_a_cost_to_save = survives_calls || link == Some(p);
+        let by_class = if has_a_cost_to_save {
+            &mut env.non_preferred_regs_by_class
+        } else {
+            &mut env.preferred_regs_by_class
+        };
+        by_class[RegClass::Int as usize] = by_class[RegClass::Int as usize].with(p);
     }
 
     let fp_total = usize::from(config.allocatable_fp_dynamic_budget());
@@ -698,16 +706,29 @@ fn split_critical_edges_in_place(program: &mut MachineProgram) {
                 }
             }
             MachineTerminator::JumpTable { entries, .. } => {
-                // Always split every JumpTable entry into its own trampoline block so that
-                // duplicate targets and critical edges are impossible for regalloc2.
+                let mut split: BTreeMap<u32, Vec<(MachineEdge, MachineEdge)>> = BTreeMap::new();
                 for e in entries.iter_mut() {
+                    let same_target = split.entry(e.target.0).or_default();
+                    if let Some((_, shared)) = same_target.iter().find(|(edge, _)| edge == e) {
+                        *e = shared.clone();
+                        continue;
+                    }
+                    let edge = e.clone();
                     make_trampoline(e, &mut next_id, &mut new_trampolines);
+                    same_target.push((edge, e.clone()));
                 }
             }
             _ => {}
         }
     }
     program.blocks.extend(new_trampolines);
+}
+
+fn edges_to_distinct_blocks(entries: &[MachineEdge]) -> impl Iterator<Item = &MachineEdge> {
+    let mut seen = BTreeSet::new();
+    entries
+        .iter()
+        .filter(move |edge| seen.insert(edge.target.0))
 }
 
 fn try_allocate_whole_function(
@@ -774,9 +795,9 @@ fn try_allocate_whole_function(
                 else_edge,
                 ..
             } => vec![then_edge.target.as_usize(), else_edge.target.as_usize()],
-            MachineTerminator::JumpTable { entries, .. } => {
-                entries.iter().map(|e| e.target.as_usize()).collect()
-            }
+            MachineTerminator::JumpTable { entries, .. } => edges_to_distinct_blocks(entries)
+                .map(|e| e.target.as_usize())
+                .collect(),
             _ => Vec::new(),
         };
         for t in targets {
@@ -1262,7 +1283,7 @@ fn try_allocate_whole_function(
                 inst_origins.push(InstOrigin::Term);
             }
             MachineTerminator::JumpTable { index, entries, .. } => {
-                for (edge_idx, edge) in entries.iter().enumerate() {
+                for (edge_idx, edge) in edges_to_distinct_blocks(entries).enumerate() {
                     let mut edge_vregs = Vec::with_capacity(edge.args.len());
                     for (ai, arg) in edge.args.iter().enumerate() {
                         match *arg {
@@ -1412,6 +1433,19 @@ fn try_allocate_whole_function(
     let mut num_spills = 0usize;
     let mut num_reloads = 0usize;
 
+    let mut rpo_of_inst = vec![0usize; adapter.num_insts()];
+    for (rpo, range) in adapter.block_ranges.iter().enumerate() {
+        rpo_of_inst[range.first().index()..range.last().index() + 1].fill(rpo);
+    }
+    let kind_of = |inst: Inst| match inst_origins[inst.index()] {
+        InstOrigin::RealOp(op_idx) => {
+            let block = &program.blocks[rpo_to_orig[rpo_of_inst[inst.index()]]];
+            Some(&block.ops[op_idx].kind)
+        }
+        _ => None,
+    };
+    let steps = recompute_instead_of_reloading(&adapter, &out, kind_of);
+
     let mut new_blocks: Vec<Option<MachineBlock>> = vec![None; nblocks];
     let mut new_entry_params: Vec<MachineBlockParam> = Vec::new();
     let mut entry_param_spills: Vec<Option<u32>> = vec![None; entry_param_vregs.len()];
@@ -1421,8 +1455,13 @@ fn try_allocate_whole_function(
         let mut new_ops: Vec<MachineInst> = Vec::new();
         let mut new_term = orig_block.terminator.clone();
 
-        for item in out.block_insts_and_edits(&adapter, Block::new(bi)) {
+        for (at, item) in out
+            .block_insts_and_edits(&adapter, Block::new(bi))
+            .enumerate()
+        {
+            let step = steps.as_ref().map_or(Step::Keep, |steps| steps[bi][at]);
             match item {
+                _ if step == Step::Drop => {}
                 InstOrEdit::Edit(Edit::Move { from, to }) => {
                     if from == to {
                         continue;
@@ -1458,6 +1497,12 @@ fn try_allocate_whole_function(
                             num_reloads += 1;
                             let slot = from.as_stack().ok_or("reload_from_not_stack")?;
                             let dst_m = preg_to_machine_reg(dst_p, config);
+                            if let Step::Recompute(offset) = step {
+                                new_ops.push(MachineInst {
+                                    kind: MachineInstKind::NativeFrameAddr { dst: dst_m, offset },
+                                });
+                                continue;
+                            }
                             let offset = (spill_base + (slot.index() as u32) * 16) as i32;
                             emit_reload_inst(&mut new_ops, dst_p.class(), dst_m, offset);
                         }

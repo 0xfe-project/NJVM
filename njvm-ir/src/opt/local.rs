@@ -55,7 +55,7 @@ struct Facts<'a> {
     types: &'a [Type],
     known: Vec<Option<Fact>>,
     mentioned_by: Vec<Vec<u32>>,
-    holders: BTreeMap<u64, Vec<u32>>,
+    holders: Option<BTreeMap<u64, Vec<u32>>>,
     recorded: Vec<u32>,
     memory: Vec<MemoryFact>,
 }
@@ -118,12 +118,19 @@ impl MemoryFact {
 }
 
 impl<'a> Facts<'a> {
-    fn new(types: &'a [Type]) -> Self {
+    fn for_rewriting(types: &'a [Type]) -> Self {
+        Facts {
+            holders: Some(BTreeMap::new()),
+            ..Self::for_tracing(types)
+        }
+    }
+
+    fn for_tracing(types: &'a [Type]) -> Self {
         Facts {
             types,
             known: vec![None; types.len()],
             mentioned_by: vec![Vec::new(); types.len()],
-            holders: BTreeMap::new(),
+            holders: None,
             recorded: Vec::new(),
             memory: Vec::new(),
         }
@@ -141,7 +148,9 @@ impl<'a> Facts<'a> {
                 Some(Fact::Const(_)) | None => {}
             }
         }
-        self.holders.clear();
+        if let Some(holders) = &mut self.holders {
+            holders.clear();
+        }
         self.memory.clear();
     }
 
@@ -165,6 +174,7 @@ impl<'a> Facts<'a> {
                     Fact::Computed(e) => {
                         is_free_view(e)
                             || is_address_of_field(e)
+                            || names_a_function(e)
                             || size(e) >= WORTH_KEEPING_ACROSS_BLOCKS
                     }
                 };
@@ -210,7 +220,9 @@ impl<'a> Facts<'a> {
                         self.mentioned_by[*i as usize].push(local);
                     }
                 });
-                self.holders.entry(hash_of(e)).or_default().push(local);
+                if let Some(holders) = &mut self.holders {
+                    holders.entry(hash_of(e)).or_default().push(local);
+                }
             }
         }
         self.known[local as usize] = Some(fact);
@@ -220,7 +232,8 @@ impl<'a> Facts<'a> {
     fn holder_of(&self, e: &Expr) -> Option<u32> {
         let holds =
             |local: &&u32| matches!(self.get(**local), Some(Fact::Computed(held)) if **held == *e);
-        self.holders.get(&hash_of(e))?.iter().find(holds).copied()
+        let holders = self.holders.as_ref()?;
+        holders.get(&hash_of(e))?.iter().find(holds).copied()
     }
 
     fn value_in_memory(&self, ty: MemType, ptr: &Expr, offset: u32) -> Option<&Expr> {
@@ -255,7 +268,10 @@ impl<'a> Facts<'a> {
                 Some(fact @ (Fact::Const(_) | Fact::Alias(_))) => fact.clone(),
                 _ => Fact::Alias(*from),
             }),
-            _ if is_free_view(val) || (reuse && is_pure(val) && is_memory_free(val)) => {
+            _ if is_free_view(val)
+                || names_a_function(val)
+                || (reuse && is_pure(val) && is_memory_free(val)) =>
+            {
                 Some(Fact::Computed(Rc::new(val.clone())))
             }
             _ => None,
@@ -374,6 +390,10 @@ fn is_free_view(e: &Expr) -> bool {
     matches!(e, Expr::Convert { .. }) && is_plain_value(e)
 }
 
+fn names_a_function(e: &Expr) -> bool {
+    matches!(e, Expr::FuncAddr(_))
+}
+
 fn is_address_of_field(e: &Expr) -> bool {
     match e {
         Expr::Binary {
@@ -472,10 +492,16 @@ impl Rewriter<'_> {
             return true;
         }
         let mut changed = false;
-        if let Expr::Load { ptr, .. } = e {
-            changed |= self.address(ptr);
+        match e {
+            Expr::Load { ptr, .. } => changed |= self.held_as(ptr, is_address_of_field),
+            Expr::CallCIndirect { callee, .. } => changed |= self.held_as(callee, names_a_function),
+            _ => {}
         }
         e.visit_operands_mut(&mut |operand| changed |= self.expr(operand));
+        if let Some(original) = self.before_round_trip(e) {
+            *e = original;
+            return true;
+        }
         if let Expr::Load {
             ty, ptr, offset, ..
         } = e
@@ -490,11 +516,29 @@ impl Rewriter<'_> {
         changed
     }
 
-    fn address(&self, ptr: &mut Expr) -> bool {
-        if let Expr::LocalGet(i) = ptr {
+    fn before_round_trip(&self, e: &Expr) -> Option<Expr> {
+        let Expr::Bitcast { to, val, .. } = e else {
+            return None;
+        };
+        let Expr::LocalGet(bits) = **val else {
+            return None;
+        };
+        match self.facts.get(bits) {
+            Some(Fact::Computed(held)) => match &**held {
+                Expr::Bitcast { from, val, .. } if from == to && is_plain_value(val) => {
+                    Some((**val).clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn held_as(&self, operand: &mut Expr, wanted: fn(&Expr) -> bool) -> bool {
+        if let Expr::LocalGet(i) = operand {
             if let Some(Fact::Computed(held)) = self.facts.get(*i) {
-                if is_address_of_field(held) {
-                    *ptr = (**held).clone();
+                if wanted(held) {
+                    *operand = (**held).clone();
                     return true;
                 }
             }
@@ -504,8 +548,12 @@ impl Rewriter<'_> {
 
     fn op(&self, o: &mut Op) -> bool {
         let mut changed = false;
-        if let Op::Store { ptr, .. } = o {
-            changed |= self.address(ptr);
+        match o {
+            Op::Store { ptr, .. } => changed |= self.held_as(ptr, is_address_of_field),
+            Op::CallCIndirect { callee, .. } | Op::ReturnCallCIndirect { callee, .. } => {
+                changed |= self.held_as(callee, names_a_function);
+            }
+            _ => {}
         }
         for_each_expr_mut(o, &mut |e| changed |= self.expr(e));
         changed
@@ -559,7 +607,7 @@ fn rewrite_op(o: &mut Op, facts: &mut Facts, reuse: bool) -> bool {
 }
 
 fn run_nested(ops: &mut Vec<Op>, types: &[Type], reuse: bool) -> bool {
-    let mut facts = Facts::new(types);
+    let mut facts = Facts::for_rewriting(types);
     let mut changed = false;
     for o in ops.iter_mut() {
         if matches!(o, Op::Label { .. }) {
@@ -619,7 +667,7 @@ fn run_flat(f: &mut Function, types: &[Type], reuse: bool) -> bool {
         locals: Vec::new(),
         memory: Vec::new(),
     });
-    let mut facts = Facts::new(types);
+    let mut facts = Facts::for_tracing(types);
     let mut stale = vec![false; blocks.len()];
     stale[0] = true;
     while stale.contains(&true) {
@@ -641,6 +689,7 @@ fn run_flat(f: &mut Function, types: &[Type], reuse: bool) -> bool {
             }
         }
     }
+    let mut facts = Facts::for_rewriting(types);
     let mut changed = false;
     for (block, known) in blocks.iter().zip(entry.iter()) {
         let Some(known) = known else { continue };

@@ -909,3 +909,61 @@ fn a_c_tail_call_is_refused() {
     );
     assert!(emit(&module).unwrap_err().contains("tail call"));
 }
+
+#[test]
+fn a_narrow_volatile_load_lowers_to_a_wasm_local() {
+    for (mem, ty) in [
+        (MemType::I8, Type::I8),
+        (MemType::U8, Type::U8),
+        (MemType::I16, Type::I16),
+        (MemType::U16, Type::U16),
+    ] {
+        let mut fb = FunctionBuilder::new(vec![Type::Ptr], vec![Type::I32], vec![ty]);
+        fb.push_op(Op::VolatileLoad {
+            ptr: Expr::LocalGet(0),
+            ty: mem,
+            dst: 1,
+        });
+        fb.push_op(Op::Return {
+            vals: vec![Expr::Convert {
+                from: ty,
+                to: Type::I32,
+                val: Box::new(Expr::LocalGet(1)),
+            }],
+        });
+        let mut mb = ModuleBuilder::new();
+        mb.add_memory(MemoryType {
+            min: 1,
+            max: None,
+            shared: false,
+        });
+        mb.add_function(fb.build());
+        let bytes = emit(&mb.build()).expect("emit");
+        validate_wasm(&bytes);
+
+        let body = Parser::new(0)
+            .parse_all(&bytes)
+            .find_map(|payload| match payload.unwrap() {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            })
+            .unwrap();
+        let ops: alloc::vec::Vec<_> = body
+            .get_operators_reader()
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        use wasmparser::Operator::*;
+        assert!(
+            matches!(
+                (&ops[1], mem),
+                (I32Load8S { .. }, MemType::I8)
+                    | (I32Load8U { .. }, MemType::U8)
+                    | (I32Load16S { .. }, MemType::I16)
+                    | (I32Load16U { .. }, MemType::U16)
+            ),
+            "{ops:?}"
+        );
+    }
+}

@@ -1276,6 +1276,18 @@ impl<'a> X86_64Backend<'a> {
             (MachineIntWidth::I64, MachineIntUnaryOp::Ctz) => {
                 enc::tzcnt_rr_64(&mut self.core.text, dst, src);
             }
+            (MachineIntWidth::I32, MachineIntUnaryOp::ByteSwap) => {
+                if dst != src {
+                    enc::mov_rr_32(&mut self.core.text, dst, src);
+                }
+                enc::bswap_r32(&mut self.core.text, dst);
+            }
+            (MachineIntWidth::I64, MachineIntUnaryOp::ByteSwap) => {
+                if dst != src {
+                    enc::mov_rr_64(&mut self.core.text, dst, src);
+                }
+                enc::bswap_r64(&mut self.core.text, dst);
+            }
             (MachineIntWidth::I32, MachineIntUnaryOp::Popcnt) => {
                 enc::popcnt_rr_32(&mut self.core.text, dst, src);
             }

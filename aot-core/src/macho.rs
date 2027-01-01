@@ -1,7 +1,13 @@
 //! Apple Mach-O 64-bit relocatable object (MH_OBJECT) writer.
 //! Supports x86_64 and AArch64 for macOS (Darwin) and iOS targets.
 
-use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
+    vec,
+    vec::Vec,
+};
 use codegen_core::*;
 
 use crate::Result;
@@ -163,13 +169,50 @@ impl<'o> ThreadLocalDescriptors<'o> {
     }
 }
 
-/// Code reaches a data section's symbols from the section's start, so the
-/// linker must keep the section whole.
-fn entry_within_data(s: &SymbolDef) -> u16 {
-    if s.kind == SymbolKind::Data && s.offset != 0 {
-        N_ALT_ENTRY
-    } else {
-        0
+/// The linker moves and drops data one object at a time, from each symbol that
+/// is not an alternate entry up to the next one.
+struct DataObjects {
+    starts: BTreeMap<(u32, u64), SymbolId>,
+    entries_within: BTreeSet<u32>,
+}
+
+impl DataObjects {
+    fn of(obj: &CompiledObject) -> Self {
+        let is_data = |s: &&SymbolDef| s.kind == SymbolKind::Data;
+        let mut symbols: Vec<_> = obj.symbols.iter().filter(is_data).collect();
+        symbols.sort_by_key(|s| (s.section.0, s.offset));
+        let mut starts = BTreeMap::new();
+        let mut entries_within = BTreeSet::new();
+        let mut reached = (0, 0);
+        for same_place in symbols.chunk_by(|a, b| (a.section, a.offset) == (b.section, b.offset)) {
+            let place = (same_place[0].section.0, same_place[0].offset);
+            if place < reached {
+                entries_within.extend(same_place.iter().map(|s| s.id.0));
+            } else {
+                starts.insert(place, same_place[0].id);
+            }
+            let ends = same_place
+                .iter()
+                .map(|s| (place.0, s.offset.saturating_add(s.size)));
+            reached = ends.fold(reached, Ord::max);
+        }
+        Self {
+            starts,
+            entries_within,
+        }
+    }
+
+    fn description(&self, s: &SymbolDef) -> u16 {
+        if self.entries_within.contains(&s.id.0) {
+            N_ALT_ENTRY
+        } else {
+            0
+        }
+    }
+
+    fn holding(&self, section: SectionId, offset: u64) -> Option<(SymbolId, u64)> {
+        let (&(holder, start), &symbol) = self.starts.range(..=(section.0, offset)).next_back()?;
+        (holder == section.0).then_some((symbol, offset - start))
     }
 }
 
@@ -270,6 +313,7 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
             .ok_or("Mach-O VM address overflow")?;
     }
 
+    let data_objects = DataObjects::of(obj);
     let mut descriptors = ThreadLocalDescriptors::of(obj);
     if !descriptors.symbols.is_empty() {
         if sections.len() >= 255 {
@@ -325,7 +369,7 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
             strx,
             n_type: N_SECT,
             n_sect,
-            n_desc: entry_within_data(s),
+            n_desc: data_objects.description(s),
             n_value,
         });
         if local_sym_idx.insert(s.id.0, sym_i).is_some() {
@@ -373,7 +417,7 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
         } else {
             0
         };
-        let n_desc = weak | entry_within_data(s);
+        let n_desc = weak | data_objects.description(s);
         syms.push(MachoSym {
             strx,
             n_type: N_SECT | N_EXT,
@@ -455,11 +499,14 @@ pub fn emit_macho(obj: &CompiledObject) -> Result<Vec<u8>> {
             RelocTarget::SectionOffset {
                 section: id,
                 offset,
-            } => {
-                let &tsec_i = sec_map.get(&id.0).ok_or("unknown section")?;
-                // Non-extern Mach-O reloc stores 1-based target section ordinal.
-                (false, (tsec_i + 1) as u32, sections[tsec_i].addr, offset)
-            }
+            } => match data_objects.holding(id, offset) {
+                Some((symbol, offset_within)) => (true, local_sym_idx[&symbol.0], 0, offset_within),
+                None => {
+                    let &tsec_i = sec_map.get(&id.0).ok_or("unknown section")?;
+                    // Non-extern Mach-O reloc stores 1-based target section ordinal.
+                    (false, (tsec_i + 1) as u32, sections[tsec_i].addr, offset)
+                }
+            },
         };
 
         let total_addend = i128::from(extra_offset) + i128::from(r.addend);

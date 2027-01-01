@@ -33,6 +33,7 @@
 use alloc::collections::BTreeMap;
 
 use crate::collections::{vec, Vec};
+use crate::middle::optimize::{cross_block_uses, rewrite_uses_in_block, Meaning};
 use crate::middle::ssa_ir::core::{AliasClass, Effect};
 use crate::middle::ssa_ir::ir::{
     DecodedOperand, SsaBinding, SsaBlock, SsaCallArgs, SsaCallOp, SsaCallOperandLoc, SsaEdge,
@@ -403,6 +404,7 @@ pub(crate) fn is_strictly_pure_scalar(kind: &PrimitiveOpKind) -> bool {
             | P::I32Clz
             | P::I32Ctz
             | P::I32Popcnt
+            | P::I32ByteSwap
             | P::I32Eqz
             | P::I32Eq
             | P::I32Ne
@@ -431,6 +433,7 @@ pub(crate) fn is_strictly_pure_scalar(kind: &PrimitiveOpKind) -> bool {
             | P::I64Clz
             | P::I64Ctz
             | P::I64Popcnt
+            | P::I64ByteSwap
             | P::I64Eqz
             | P::I64Eq
             | P::I64Ne
@@ -1005,6 +1008,105 @@ pub(crate) fn eliminate_dead_block_params(program: &mut SsaProgram) -> bool {
     changed
 }
 
+fn reverse_postorder(program: &SsaProgram) -> Vec<usize> {
+    let successors: Vec<Vec<usize>> = program
+        .blocks
+        .iter()
+        .map(|block| {
+            let mut targets = Vec::new();
+            visit_term_edges(&block.terminator, &mut |edge| {
+                targets.push(edge.target.as_usize());
+            });
+            targets
+        })
+        .collect();
+    let entry = program.entry.as_usize();
+    let mut is_visited = vec![false; program.blocks.len()];
+    is_visited[entry] = true;
+    let mut order = Vec::new();
+    let mut path = vec![(entry, 0)];
+    while let Some((block, next)) = path.last_mut() {
+        let Some(&successor) = successors[*block].get(*next) else {
+            order.push(*block);
+            path.pop();
+            continue;
+        };
+        *next += 1;
+        if !is_visited[successor] {
+            is_visited[successor] = true;
+            path.push((successor, 0));
+        }
+    }
+    order.reverse();
+    order
+}
+
+fn meet_origins(known: SsaValue, incoming: SsaValue, param: SsaValue) -> SsaValue {
+    if known.is_none() || known == incoming {
+        incoming
+    } else if incoming.is_none() {
+        known
+    } else {
+        param
+    }
+}
+
+fn origins_of_renamed_params(program: &SsaProgram) -> Vec<Option<SsaValue>> {
+    let entry = program.entry.as_usize();
+    let order = reverse_postorder(program);
+    let mut incoming: Vec<Vec<SsaBinding>> = vec![Vec::new(); program.blocks.len()];
+    for &block in &order {
+        visit_term_edges(&program.blocks[block].terminator, &mut |edge| {
+            incoming[edge.target.as_usize()].extend_from_slice(&edge.bindings);
+        });
+    }
+    let mut origins: Vec<SsaValue> = (0..program.value_types.len() as u32)
+        .map(SsaValue)
+        .collect();
+    for &block in order.iter().filter(|&&block| block != entry) {
+        for param in &program.blocks[block].params {
+            origins[param.0 as usize] = SsaValue::NONE;
+        }
+    }
+    let mut met = vec![SsaValue::NONE; origins.len()];
+    let mut is_settled = false;
+    while !is_settled {
+        is_settled = true;
+        for &block in order.iter().filter(|&&block| block != entry) {
+            for binding in &incoming[block] {
+                let met = &mut met[binding.param.0 as usize];
+                *met = meet_origins(*met, origins[binding.value.0 as usize], binding.param);
+            }
+            for param in &program.blocks[block].params {
+                let met = core::mem::replace(&mut met[param.0 as usize], SsaValue::NONE);
+                let origin = &mut origins[param.0 as usize];
+                is_settled &= *origin == met;
+                *origin = met;
+            }
+        }
+    }
+    origins
+        .into_iter()
+        .enumerate()
+        .map(|(value, origin)| (origin.is_some() && origin.0 as usize != value).then_some(origin))
+        .collect()
+}
+
+pub(crate) fn use_values_across_blocks_without_params(program: &mut SsaProgram) {
+    if program.blocks.is_empty() || !program.try_scopes.is_empty() {
+        return;
+    }
+    let origins = origins_of_renamed_params(program);
+    let is_kept = |param: SsaValue| origins[param.0 as usize].is_none();
+    for block in &mut program.blocks {
+        block.params.retain(|&param| is_kept(param));
+        visit_term_edges_mut(&mut block.terminator, &mut |edge| {
+            edge.bindings.retain(|binding| is_kept(binding.param));
+        });
+    }
+    apply_value_aliases(program, &origins);
+}
+
 /// Pass 3: CFG simplification and jump threading (Relax `thread_jumps` + `merge_blocks` + unreachable drop).
 ///
 /// 1. Collapses `Branch { then_edge, else_edge }` into `Goto(then_edge)` when both
@@ -1196,6 +1298,24 @@ pub(crate) fn cfg_simplify_and_thread_jumps_with_remap(
     changed
 }
 
+fn rename_in_loop(
+    program: &mut SsaProgram,
+    loop_blocks: &[usize],
+    renamed: &[(SsaValue, Vec<SsaValue>)],
+    aliases: &mut Vec<Option<SsaValue>>,
+) {
+    aliases.resize(program.value_types.len(), None);
+    for (position, &block) in loop_blocks.iter().enumerate() {
+        for (original, name_in_block) in renamed {
+            aliases[original.0 as usize] = Some(name_in_block[position]);
+        }
+        rewrite_uses_in_block(program, block, aliases);
+    }
+    for (original, _) in renamed {
+        aliases[original.0 as usize] = None;
+    }
+}
+
 fn compute_dominators(program: &SsaProgram) -> (Vec<Vec<usize>>, Vec<Vec<u64>>) {
     let n = program.blocks.len();
     let mut preds = vec![Vec::new(); n];
@@ -1245,6 +1365,157 @@ fn compute_dominators(program: &SsaProgram) -> (Vec<Vec<usize>>, Vec<Vec<u64>>) 
 #[inline]
 fn dominates(dom: &[Vec<u64>], a: usize, b: usize) -> bool {
     (dom[b][a / 64] & (1u64 << (a % 64))) != 0
+}
+
+const MAX_HOISTED_PER_LOOP: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    OutsideLoop,
+    Unseen,
+    Always(SsaValue),
+    Varies,
+}
+
+impl Source {
+    fn meet(self, other: Self) -> Self {
+        match (self, other) {
+            (Source::Unseen, x) | (x, Source::Unseen) => x,
+            (x, y) if x == y => x,
+            _ => Source::Varies,
+        }
+    }
+}
+
+#[derive(Default)]
+struct LoopValues {
+    source: Vec<Source>,
+    header_param: Vec<Option<SsaValue>>,
+    incoming: Vec<Source>,
+    defined: Vec<SsaValue>,
+}
+
+impl LoopValues {
+    fn enter(&mut self, program: &SsaProgram, preds: &[Vec<usize>], loop_blocks: &[usize]) {
+        let value_count = program.value_types.len();
+        self.source.resize(value_count, Source::OutsideLoop);
+        self.header_param.resize(value_count, None);
+        self.incoming.resize(value_count, Source::Unseen);
+        for value in self.defined.drain(..) {
+            self.source[value.0 as usize] = Source::OutsideLoop;
+            self.header_param[value.0 as usize] = None;
+        }
+        for &block in loop_blocks {
+            for &param in &program.blocks[block].params {
+                self.source[param.0 as usize] = Source::Unseen;
+                self.defined.push(param);
+            }
+            for inst in &program.blocks[block].ops {
+                if inst.result.is_some() {
+                    self.source[inst.result.0 as usize] = Source::Varies;
+                    self.defined.push(inst.result);
+                }
+            }
+        }
+        let mut settled = false;
+        while !settled {
+            settled = true;
+            for &block in loop_blocks {
+                let source = &self.source;
+                meet_incoming(program, block, &preds[block], &mut self.incoming, |value| {
+                    match source[value.0 as usize] {
+                        Source::OutsideLoop => Source::Always(value),
+                        inside => inside,
+                    }
+                });
+                for &param in &program.blocks[block].params {
+                    let incoming = self.incoming[param.0 as usize];
+                    if self.source[param.0 as usize] != incoming {
+                        self.source[param.0 as usize] = incoming;
+                        settled = false;
+                    }
+                }
+            }
+        }
+    }
+
+    fn trace_header_params(
+        &mut self,
+        program: &SsaProgram,
+        preds: &[Vec<usize>],
+        loop_blocks: &[usize],
+        header: usize,
+    ) {
+        for &param in &program.blocks[header].params {
+            self.header_param[param.0 as usize] = Some(param);
+        }
+        let mut settled = false;
+        while !settled {
+            settled = true;
+            for &block in loop_blocks {
+                if block == header {
+                    continue;
+                }
+                let header_param = &self.header_param;
+                meet_incoming(program, block, &preds[block], &mut self.incoming, |value| {
+                    header_param[value.0 as usize].map_or(Source::Varies, Source::Always)
+                });
+                for &param in &program.blocks[block].params {
+                    if let Source::Always(carried) = self.incoming[param.0 as usize] {
+                        if self.header_param[param.0 as usize] != Some(carried) {
+                            self.header_param[param.0 as usize] = Some(carried);
+                            settled = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn available_before_loop(&self, value: SsaValue) -> Option<SsaValue> {
+        match self.source.get(value.0 as usize)? {
+            Source::OutsideLoop => Some(value),
+            Source::Always(outside) => Some(*outside),
+            Source::Unseen | Source::Varies => None,
+        }
+    }
+
+    fn header_param(&self, value: SsaValue) -> Option<SsaValue> {
+        self.header_param.get(value.0 as usize).copied().flatten()
+    }
+
+    fn computed_in_loop(&mut self, value: SsaValue) {
+        self.source.resize(value.0 as usize, Source::OutsideLoop);
+        self.source.push(Source::Varies);
+        self.defined.push(value);
+    }
+
+    fn hoisted(&mut self, value: SsaValue, name_before_loop: SsaValue) {
+        self.source[value.0 as usize] = Source::Always(name_before_loop);
+    }
+}
+
+fn meet_incoming(
+    program: &SsaProgram,
+    block: usize,
+    preds: &[usize],
+    incoming: &mut [Source],
+    source_of: impl Fn(SsaValue) -> Source,
+) {
+    for &param in &program.blocks[block].params {
+        incoming[param.0 as usize] = Source::Unseen;
+    }
+    for &pred in preds {
+        visit_term_edges(&program.blocks[pred].terminator, &mut |edge| {
+            if edge.target.as_usize() != block {
+                return;
+            }
+            for binding in &edge.bindings {
+                let met = &mut incoming[binding.param.0 as usize];
+                *met = met.meet(source_of(binding.value));
+            }
+        });
+    }
 }
 
 /// Pass 4: Loop-Invariant Code Motion (LICM), inspired by Relax `licm`.
@@ -1338,6 +1609,11 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
         return false;
     }
 
+    let mut loop_values = LoopValues::default();
+    let mut ptr_add_defs: Vec<Option<(usize, SsaOp, SsaOperand, SsaOperand)>> = Vec::new();
+    let mut used_beyond_block = cross_block_uses(program);
+    let mut aliases: Vec<Option<SsaValue>> = Vec::new();
+
     // Innermost loops first so hoisting into an inner preheader can cascade outward.
     loops.sort_by_key(|(_, body)| body.iter().filter(|&&b| b).count());
 
@@ -1376,103 +1652,16 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             continue;
         }
 
+        let loop_blocks: Vec<usize> = (0..n).filter(|&block| body[block]).collect();
         let nv = program.value_types.len();
-        let mut def_in_loop = vec![false; nv];
-        for (bi, &in_loop) in body.iter().enumerate() {
-            if !in_loop {
-                continue;
-            }
-            for &p in &program.blocks[bi].params {
-                if let Some(slot) = def_in_loop.get_mut(p.0 as usize) {
-                    *slot = true;
-                }
-            }
-            for inst in &program.blocks[bi].ops {
-                if inst.result.is_some() {
-                    if let Some(slot) = def_in_loop.get_mut(inst.result.0 as usize) {
-                        *slot = true;
-                    }
-                }
-            }
-        }
-
-        // Optimistic dataflow lattice to find loop-invariant block parameters
-        // across multi-block loop bodies (e.g. outer loop variable carried unchanged
-        // through header -> body -> if/else -> latch -> header).
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum InvState {
-            Top,
-            Val(SsaValue),
-            Bottom,
-        }
-        let meet = |a: InvState, b: InvState| -> InvState {
-            match (a, b) {
-                (InvState::Top, x) | (x, InvState::Top) => x,
-                (InvState::Val(x), InvState::Val(y)) if x == y => InvState::Val(x),
-                _ => InvState::Bottom,
-            }
-        };
-        let mut inv_state = vec![InvState::Bottom; nv];
-        for (bi, &in_loop) in body.iter().enumerate() {
-            if in_loop {
-                for &p in &program.blocks[bi].params {
-                    inv_state[p.0 as usize] = InvState::Top;
-                }
-            }
-        }
-        loop {
-            let mut updated = false;
-            for (bi, &in_loop) in body.iter().enumerate() {
-                if !in_loop {
-                    continue;
-                }
-                for &p in &program.blocks[bi].params {
-                    let mut acc = InvState::Top;
-                    for &pred in &preds[bi] {
-                        visit_term_edges(&program.blocks[pred].terminator, &mut |edge| {
-                            if edge.target.as_usize() != bi {
-                                return;
-                            }
-                            for b in &edge.bindings {
-                                if b.param != p {
-                                    continue;
-                                }
-                                let incoming = if !def_in_loop
-                                    .get(b.value.0 as usize)
-                                    .copied()
-                                    .unwrap_or(true)
-                                {
-                                    InvState::Val(b.value)
-                                } else {
-                                    inv_state
-                                        .get(b.value.0 as usize)
-                                        .copied()
-                                        .unwrap_or(InvState::Bottom)
-                                };
-                                acc = meet(acc, incoming);
-                            }
-                        });
-                    }
-                    if inv_state[p.0 as usize] != acc {
-                        inv_state[p.0 as usize] = acc;
-                        updated = true;
-                    }
-                }
-            }
-            if !updated {
-                break;
-            }
-        }
+        loop_values.enter(program, &preds, &loop_blocks);
 
         // Reassociate NativePtrAdd(NativePtrAdd(inv1, var), inv2) (or commuted)
         // inside the loop so NativePtrAdd(inv1, inv2) becomes loop-invariant
         // and can be hoisted by the loop below (e.g. b[k][j] in matmul).
         {
             let mut pure_const_in_loop = vec![false; nv];
-            for (bi, &in_loop) in body.iter().enumerate() {
-                if !in_loop {
-                    continue;
-                }
+            for &bi in &loop_blocks {
                 for inst in &program.blocks[bi].ops {
                     if inst.result.is_none() {
                         continue;
@@ -1492,18 +1681,15 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                     }
                 }
             }
-            let is_inv_val =
-                |def_in: &[bool], inv_s: &[InvState], pure_c: &[bool], v: SsaValue| -> bool {
-                    if !def_in.get(v.0 as usize).copied().unwrap_or(true) {
-                        true
-                    } else if pure_c.get(v.0 as usize).copied().unwrap_or(false) {
-                        true
-                    } else {
-                        matches!(
-                            inv_s.get(v.0 as usize).copied().unwrap_or(InvState::Bottom),
-                            InvState::Val(_)
-                        )
-                    }
+            let is_invariant =
+                |loop_values: &LoopValues, pure_const_in_loop: &[bool], operand: SsaOperand| {
+                    operand.as_value().is_none_or(|v| {
+                        loop_values.available_before_loop(v).is_some()
+                            || pure_const_in_loop
+                                .get(v.0 as usize)
+                                .copied()
+                                .unwrap_or(false)
+                    })
                 };
             let is_add64_op = |op: SsaOp, pool: &[PrimitiveOpKind]| -> bool {
                 op.as_primitive_idx()
@@ -1512,10 +1698,9 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         matches!(k, PrimitiveOpKind::NativePtrAdd | PrimitiveOpKind::I64Add)
                     })
             };
-            let mut ptr_add_defs: Vec<Option<(usize, SsaOp, SsaOperand, SsaOperand)>> =
-                vec![None; nv];
+            ptr_add_defs.resize(nv, None);
             let mut use_counts = vec![0u32; nv];
-            for bi in 0..n {
+            for &bi in &loop_blocks {
                 for inst in &program.blocks[bi].ops {
                     for arg in &inst.args {
                         if let Some(v) = arg.as_value() {
@@ -1524,10 +1709,7 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                             }
                         }
                     }
-                    if body[bi]
-                        && is_add64_op(inst.op, &program.primitive_pool)
-                        && inst.result.is_some()
-                    {
+                    if is_add64_op(inst.op, &program.primitive_pool) && inst.result.is_some() {
                         if let Some(slot) = ptr_add_defs.get_mut(inst.result.0 as usize) {
                             *slot = Some((bi, inst.op, inst.args[0], inst.args[1]));
                         }
@@ -1541,10 +1723,7 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                     }
                 });
             }
-            for bi in 0..n {
-                if !body[bi] {
-                    continue;
-                }
+            for &bi in &loop_blocks {
                 let mut new_ops = Vec::with_capacity(program.blocks[bi].ops.len());
                 let old_ops = core::mem::take(&mut program.blocks[bi].ops);
                 for mut inst in old_ops {
@@ -1552,9 +1731,8 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         let candidates =
                             [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
                         for (outer_var_op, outer_inv_op) in candidates {
-                            let outer_is_inv = outer_inv_op.as_value().map_or(true, |v| {
-                                is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v)
-                            });
+                            let outer_is_inv =
+                                is_invariant(&loop_values, &pure_const_in_loop, outer_inv_op);
                             if !outer_is_inv {
                                 continue;
                             }
@@ -1572,12 +1750,8 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                             if inner_bi != bi || inner_op != inst.op {
                                 continue;
                             }
-                            let a_inv = a.as_value().map_or(true, |v| {
-                                is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v)
-                            });
-                            let b_inv = b.as_value().map_or(true, |v| {
-                                is_inv_val(&def_in_loop, &inv_state, &pure_const_in_loop, v)
-                            });
+                            let a_inv = is_invariant(&loop_values, &pure_const_in_loop, a);
+                            let b_inv = is_invariant(&loop_values, &pure_const_in_loop, b);
                             let inner_pair = if a_inv && !b_inv {
                                 Some((a, b))
                             } else if b_inv && !a_inv {
@@ -1589,8 +1763,7 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                                 let res_ty = program.value_types[inst.result.0 as usize];
                                 let inv_sum = SsaValue(program.value_types.len() as u32);
                                 program.value_types.push(res_ty);
-                                def_in_loop.push(true);
-                                inv_state.push(InvState::Bottom);
+                                loop_values.computed_in_loop(inv_sum);
                                 pure_const_in_loop.push(false);
                                 new_ops.push(SsaInst::primitive(
                                     inst.op.as_primitive_idx().unwrap(),
@@ -1609,26 +1782,18 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                 program.blocks[bi].ops = new_ops;
             }
         }
-        let nv = program.value_types.len();
 
         let mut hoisted: Vec<(SsaInst, Vec<SsaValue>)> = Vec::new();
-        let mut orig_to_pre: Vec<Option<SsaValue>> = vec![None; nv];
-        let needs_param_threading = !program.blocks[header].params.is_empty();
-        let max_hoisted = if needs_param_threading {
-            8usize
-        } else {
-            32usize
-        };
 
         loop {
             let mut hoisted_round = false;
-            for bi in 0..n {
-                if !body[bi] || hoisted.len() >= max_hoisted {
+            for &bi in &loop_blocks {
+                if hoisted.len() >= MAX_HOISTED_PER_LOOP {
                     continue;
                 }
                 let mut remove = vec![false; program.blocks[bi].ops.len()];
                 for (ii, inst) in program.blocks[bi].ops.iter().enumerate() {
-                    if hoisted.len() >= max_hoisted {
+                    if hoisted.len() >= MAX_HOISTED_PER_LOOP {
                         break;
                     }
                     if inst.result.is_none() {
@@ -1666,18 +1831,8 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                     let mut invariant = true;
                     for arg in &mut new_args {
                         if let Some(v) = arg.as_value() {
-                            if !def_in_loop.get(v.0 as usize).copied().unwrap_or(true) {
-                                // Already defined outside loop.
-                            } else if let InvState::Val(pre_v) = inv_state
-                                .get(v.0 as usize)
-                                .copied()
-                                .unwrap_or(InvState::Bottom)
-                            {
-                                *arg = SsaOperand::value(pre_v);
-                            } else if let Some(pre_v) =
-                                orig_to_pre.get(v.0 as usize).copied().flatten()
-                            {
-                                *arg = SsaOperand::value(pre_v);
+                            if let Some(outside) = loop_values.available_before_loop(v) {
+                                *arg = SsaOperand::value(outside);
                             } else {
                                 invariant = false;
                                 break;
@@ -1688,34 +1843,27 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         continue;
                     }
                     let orig_res = inst.result;
+                    let meaning =
+                        |args: [SsaOperand; 2]| args.map(|a| Meaning::of(a, &program.const_pool));
                     if let Some((existing_inst, orig_list)) = hoisted
                         .iter_mut()
-                        .find(|(h, _)| h.op == inst.op && h.args == new_args)
+                        .find(|(h, _)| h.op == inst.op && meaning(h.args) == meaning(new_args))
                     {
                         let existing_pre = existing_inst.result;
                         orig_list.push(orig_res);
-                        if needs_param_threading {
-                            orig_to_pre[orig_res.0 as usize] = Some(existing_pre);
-                        } else {
-                            def_in_loop[orig_res.0 as usize] = false;
-                        }
+                        loop_values.hoisted(orig_res, existing_pre);
                         remove[ii] = true;
                         hoisted_round = true;
                         continue;
                     }
                     let mut hoisted_inst = *inst;
                     hoisted_inst.args = new_args;
-                    if needs_param_threading {
-                        let ty = program.value_types[orig_res.0 as usize];
-                        let pre_val = SsaValue(program.value_types.len() as u32);
-                        program.value_types.push(ty);
-                        hoisted_inst.result = pre_val;
-                        orig_to_pre[orig_res.0 as usize] = Some(pre_val);
-                        hoisted.push((hoisted_inst, vec![orig_res]));
-                    } else {
-                        def_in_loop[orig_res.0 as usize] = false;
-                        hoisted.push((hoisted_inst, vec![orig_res]));
-                    }
+                    let ty = program.value_types[orig_res.0 as usize];
+                    let pre_val = SsaValue(program.value_types.len() as u32);
+                    program.value_types.push(ty);
+                    hoisted_inst.result = pre_val;
+                    loop_values.hoisted(orig_res, pre_val);
+                    hoisted.push((hoisted_inst, vec![orig_res]));
                     remove[ii] = true;
                     hoisted_round = true;
                 }
@@ -1737,37 +1885,16 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
             continue;
         }
 
-        if !needs_param_threading {
-            let mut aliases = vec![None; program.value_types.len()];
-            for (inst, orig_list) in hoisted {
-                let canonical = inst.result;
-                program.blocks[preheader].ops.push(inst);
-                for orig_res in orig_list {
-                    if orig_res != canonical {
-                        aliases[orig_res.0 as usize] = Some(canonical);
-                    }
-                }
-            }
-            apply_value_aliases(program, &aliases);
-            changed = true;
-            continue;
-        }
-
         for (inst, _) in &hoisted {
             program.blocks[preheader].ops.push(*inst);
         }
 
-        let mut loop_blocks: Vec<usize> = Vec::new();
-        for (bi, &in_loop) in body.iter().enumerate() {
-            if in_loop {
-                loop_blocks.push(bi);
-            }
-        }
-
+        let mut blk_param: Vec<Option<SsaValue>> = vec![None; n];
+        let mut renamed_in_loop: Vec<(SsaValue, Vec<SsaValue>)> = Vec::new();
+        let mut renamed_outside: Vec<(SsaValue, SsaValue)> = Vec::new();
         for (pre_inst, orig_list) in hoisted {
             let pre_val = pre_inst.result;
             let ty = program.value_types[pre_val.0 as usize];
-            let mut blk_param: Vec<Option<SsaValue>> = vec![None; n];
             for &bi in &loop_blocks {
                 let pv = SsaValue(program.value_types.len() as u32);
                 program.value_types.push(ty);
@@ -1793,28 +1920,24 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                     }
                 });
             }
-            for bi in 0..n {
-                let replacement = blk_param[bi].unwrap_or(pre_val);
-                let mut block_alias = vec![None; program.value_types.len()];
-                for &orig_res in &orig_list {
-                    block_alias[orig_res.0 as usize] = Some(replacement);
+            let params: Vec<SsaValue> = loop_blocks.iter().filter_map(|&b| blk_param[b]).collect();
+            used_beyond_block.resize(program.value_types.len(), false);
+            for orig_res in orig_list {
+                if used_beyond_block[orig_res.0 as usize] {
+                    used_beyond_block[pre_val.0 as usize] = true;
+                    renamed_outside.push((orig_res, pre_val));
                 }
-                let block = &mut program.blocks[bi];
-                for inst in &mut block.ops {
-                    rewrite_operand(&mut inst.args[0], &block_alias);
-                    rewrite_operand(&mut inst.args[1], &block_alias);
-                }
-                for opnd in &mut block.extra_args {
-                    rewrite_operand(opnd, &block_alias);
-                }
-                rewrite_terminator(&mut block.terminator, &block_alias);
-                for inst in &block.ops {
-                    if inst.op == SsaOp::CALL {
-                        if let Some(call) = program.call_ops.get_mut(inst.meta as usize) {
-                            rewrite_call(call, &block_alias);
-                        }
-                    }
-                }
+                renamed_in_loop.push((orig_res, params.clone()));
+            }
+        }
+        rename_in_loop(program, &loop_blocks, &renamed_in_loop, &mut aliases);
+        if !renamed_outside.is_empty() {
+            for &(orig_res, pre_val) in &renamed_outside {
+                aliases[orig_res.0 as usize] = Some(pre_val);
+            }
+            apply_value_aliases(program, &aliases);
+            for &(orig_res, _) in &renamed_outside {
+                aliases[orig_res.0 as usize] = None;
             }
         }
         changed = true;
@@ -1899,6 +2022,8 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
     };
 
     let mut changed = false;
+    let mut aliases: Vec<Option<SsaValue>> = Vec::new();
+    let mut loop_values = LoopValues::default();
 
     for (header, latch, body) in loops {
         let reducible = body
@@ -1926,133 +2051,9 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
         }
 
         let nv = program.value_types.len();
-        let mut def_in_loop = vec![false; nv];
-        for (bi, &in_loop) in body.iter().enumerate() {
-            if !in_loop {
-                continue;
-            }
-            for &p in &program.blocks[bi].params {
-                if let Some(s) = def_in_loop.get_mut(p.0 as usize) {
-                    *s = true;
-                }
-            }
-            for inst in &program.blocks[bi].ops {
-                if inst.result.is_some() {
-                    if let Some(s) = def_in_loop.get_mut(inst.result.0 as usize) {
-                        *s = true;
-                    }
-                }
-            }
-        }
-
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum Inv {
-            Top,
-            Val(SsaValue),
-            Bot,
-        }
-        let meet = |a: Inv, b: Inv| match (a, b) {
-            (Inv::Top, x) | (x, Inv::Top) => x,
-            (Inv::Val(x), Inv::Val(y)) if x == y => Inv::Val(x),
-            _ => Inv::Bot,
-        };
-        let mut inv_state = vec![Inv::Bot; nv];
-        for (bi, &in_loop) in body.iter().enumerate() {
-            if in_loop {
-                for &p in &program.blocks[bi].params {
-                    inv_state[p.0 as usize] = Inv::Top;
-                }
-            }
-        }
-        loop {
-            let mut upd = false;
-            for (bi, &in_loop) in body.iter().enumerate() {
-                if !in_loop {
-                    continue;
-                }
-                for &p in &program.blocks[bi].params {
-                    let mut acc = Inv::Top;
-                    for &pred in &preds[bi] {
-                        visit_term_edges(&program.blocks[pred].terminator, &mut |edge| {
-                            if edge.target.as_usize() != bi {
-                                return;
-                            }
-                            for b in &edge.bindings {
-                                if b.param != p {
-                                    continue;
-                                }
-                                let inc = if !def_in_loop
-                                    .get(b.value.0 as usize)
-                                    .copied()
-                                    .unwrap_or(true)
-                                {
-                                    Inv::Val(b.value)
-                                } else {
-                                    inv_state
-                                        .get(b.value.0 as usize)
-                                        .copied()
-                                        .unwrap_or(Inv::Bot)
-                                };
-                                acc = meet(acc, inc);
-                            }
-                        });
-                    }
-                    if inv_state[p.0 as usize] != acc {
-                        inv_state[p.0 as usize] = acc;
-                        upd = true;
-                    }
-                }
-            }
-            if !upd {
-                break;
-            }
-        }
-
-        let mut carries_header_param: Vec<Option<SsaValue>> = vec![None; nv];
-        for &hp in &program.blocks[header].params {
-            carries_header_param[hp.0 as usize] = Some(hp);
-        }
-        loop {
-            let mut upd = false;
-            for (bi, &in_loop) in body.iter().enumerate() {
-                if !in_loop || bi == header {
-                    continue;
-                }
-                for &p in &program.blocks[bi].params {
-                    let mut src_hp: Option<Option<SsaValue>> = None;
-                    for &pred in &preds[bi] {
-                        visit_term_edges(&program.blocks[pred].terminator, &mut |edge| {
-                            if edge.target.as_usize() != bi {
-                                return;
-                            }
-                            for b in &edge.bindings {
-                                if b.param != p {
-                                    continue;
-                                }
-                                let c = carries_header_param
-                                    .get(b.value.0 as usize)
-                                    .copied()
-                                    .flatten();
-                                src_hp = match src_hp {
-                                    None => Some(c),
-                                    Some(prev) if prev == c => Some(prev),
-                                    Some(_) => Some(None),
-                                };
-                            }
-                        });
-                    }
-                    if let Some(Some(hp)) = src_hp {
-                        if carries_header_param[p.0 as usize] != Some(hp) {
-                            carries_header_param[p.0 as usize] = Some(hp);
-                            upd = true;
-                        }
-                    }
-                }
-            }
-            if !upd {
-                break;
-            }
-        }
+        let loop_blocks: Vec<usize> = (0..n).filter(|&block| body[block]).collect();
+        loop_values.enter(program, &preds, &loop_blocks);
+        loop_values.trace_header_params(program, &preds, &loop_blocks, header);
 
         let mut iv_candidates: Vec<(SsaValue, i32, i32, i32)> = Vec::new();
         for &hp in &program.blocks[header].params {
@@ -2104,7 +2105,7 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                 let pairs = [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
                 for (a, b) in pairs {
                     if let Some(av) = a.as_value() {
-                        if carries_header_param.get(av.0 as usize).copied().flatten() == Some(hp) {
+                        if loop_values.header_param(av) == Some(hp) {
                             if let Some(st) = decode_i32_const(b, &program.const_pool, &i32_consts)
                             {
                                 if st > 0 {
@@ -2146,9 +2147,10 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                         let Some(kind) = program.primitive_pool.get(pidx as usize) else {
                             continue;
                         };
-                        let lhs_is_iv = inst.args[0].as_value().and_then(|v| {
-                            carries_header_param.get(v.0 as usize).copied().flatten()
-                        }) == Some(hp);
+                        let lhs_is_iv = inst.args[0]
+                            .as_value()
+                            .and_then(|v| loop_values.header_param(v))
+                            == Some(hp);
                         if !lhs_is_iv {
                             continue;
                         }
@@ -2186,10 +2188,7 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
         // (orig_res, add_prim_idx, pre_base, init, step, scale)
         let mut derived: Vec<(SsaValue, u32, SsaValue, i32, i32, i64)> = Vec::new();
 
-        for bi in 0..n {
-            if !body[bi] {
-                continue;
-            }
+        for &bi in &loop_blocks {
             for inst in &program.blocks[bi].ops {
                 if inst.result.is_none() {
                     continue;
@@ -2203,9 +2202,7 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                 match kind {
                     PrimitiveOpKind::I32Shl => {
                         if let Some(av) = inst.args[0].as_value() {
-                            if let Some(hp) =
-                                carries_header_param.get(av.0 as usize).copied().flatten()
-                            {
+                            if let Some(hp) = loop_values.header_param(av) {
                                 if let Some(sh) =
                                     decode_i32_const(inst.args[1], &program.const_pool, &i32_consts)
                                 {
@@ -2221,9 +2218,7 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                         let pairs = [(inst.args[0], inst.args[1]), (inst.args[1], inst.args[0])];
                         for (a, b) in pairs {
                             if let Some(av) = a.as_value() {
-                                if let Some(hp) =
-                                    carries_header_param.get(av.0 as usize).copied().flatten()
-                                {
+                                if let Some(hp) = loop_values.header_param(av) {
                                     if let Some(sc) =
                                         decode_i32_const(b, &program.const_pool, &i32_consts)
                                     {
@@ -2269,19 +2264,7 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                             let Some(base_v) = base_op.as_value() else {
                                 continue;
                             };
-                            let pre_base =
-                                if !def_in_loop.get(base_v.0 as usize).copied().unwrap_or(true) {
-                                    Some(base_v)
-                                } else if let Inv::Val(pv) = inv_state
-                                    .get(base_v.0 as usize)
-                                    .copied()
-                                    .unwrap_or(Inv::Bot)
-                                {
-                                    Some(pv)
-                                } else {
-                                    None
-                                };
-                            if let Some(pre_b) = pre_base {
+                            if let Some(pre_b) = loop_values.available_before_loop(base_v) {
                                 derived.push((inst.result, pidx, pre_b, init, step, scale));
                                 break;
                             }
@@ -2296,13 +2279,8 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
             continue;
         }
 
-        let mut loop_blocks: Vec<usize> = Vec::new();
-        for (bi, &in_loop) in body.iter().enumerate() {
-            if in_loop {
-                loop_blocks.push(bi);
-            }
-        }
-
+        let mut blk_param: Vec<Option<SsaValue>> = vec![None; n];
+        let mut renamed_in_loop: Vec<(SsaValue, Vec<SsaValue>)> = Vec::new();
         for (orig_ptr, add_pidx, pre_base, init, step, scale) in derived {
             let ptr_ty = program.value_types[orig_ptr.0 as usize];
             let pre_ptr = if init == 0 {
@@ -2320,7 +2298,6 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                 v
             };
 
-            let mut blk_param: Vec<Option<SsaValue>> = vec![None; n];
             for &bi in &loop_blocks {
                 let pv = SsaValue(program.value_types.len() as u32);
                 program.value_types.push(ptr_ty);
@@ -2365,31 +2342,13 @@ pub(crate) fn strength_reduce_iv_pointers(program: &mut SsaProgram) -> bool {
                 });
             }
 
-            for bi in 0..n {
-                let Some(replacement) = blk_param[bi] else {
-                    continue;
-                };
-                let mut block_alias = vec![None; program.value_types.len()];
-                block_alias[orig_ptr.0 as usize] = Some(replacement);
-                let block = &mut program.blocks[bi];
-                for inst in &mut block.ops {
-                    rewrite_operand(&mut inst.args[0], &block_alias);
-                    rewrite_operand(&mut inst.args[1], &block_alias);
-                }
-                for opnd in &mut block.extra_args {
-                    rewrite_operand(opnd, &block_alias);
-                }
-                rewrite_terminator(&mut block.terminator, &block_alias);
-                for inst in &block.ops {
-                    if inst.op == SsaOp::CALL {
-                        if let Some(call) = program.call_ops.get_mut(inst.meta as usize) {
-                            rewrite_call(call, &block_alias);
-                        }
-                    }
-                }
-            }
-            changed = true;
+            renamed_in_loop.push((
+                orig_ptr,
+                loop_blocks.iter().filter_map(|&b| blk_param[b]).collect(),
+            ));
         }
+        rename_in_loop(program, &loop_blocks, &renamed_in_loop, &mut aliases);
+        changed = true;
     }
 
     changed

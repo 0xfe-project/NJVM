@@ -37,7 +37,8 @@ pub struct StaticDataInput {
     /// If present, external relocations targeting this symbol name are bound
     /// directly to offset 0 of this section inside the produced artifact.
     pub bind_extern_symbol: Option<String>,
-    /// Additional `(extern_symbol_name, byte_offset)` bindings within this section.
+    /// Additional `(extern_symbol_name, byte_offset)` bindings within this section,
+    /// each naming an object that ends by the next binding's offset.
     pub symbol_bindings: Vec<(String, u64)>,
 }
 

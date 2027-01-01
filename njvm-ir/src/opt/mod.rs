@@ -175,9 +175,9 @@ mod tests {
     use crate::collections::{vec, Vec};
     use crate::computed_goto::visit_expr;
     use crate::expr::Expr;
-    use crate::module::{Export, ExportKind};
+    use crate::module::{AbiField, AbiStructLayout, CallCSig, Export, ExportKind};
     use crate::op::Op;
-    use crate::types::{BinaryOp, ConstVal, MemType, TargetLayout, Type};
+    use crate::types::{AbiStructId, AbiType, BinaryOp, ConstVal, MemType, TargetLayout, Type};
 
     fn i32c(v: i32) -> Expr {
         Expr::Const {
@@ -833,6 +833,135 @@ mod tests {
         assert!(!f.body.contains(&set(1, FRAME)), "{f:#?}");
     }
 
+    fn reinterprets_bits(f: &Function) -> bool {
+        let mut reinterprets = false;
+        for o in f.body.iter() {
+            crate::computed_goto::for_each_expr(o, &mut |e| {
+                visit_expr(e, &mut |x| {
+                    reinterprets |= matches!(x, Expr::Bitcast { .. });
+                })
+            });
+        }
+        reinterprets
+    }
+
+    fn convert(from: Type, to: Type, val: Expr) -> Expr {
+        Expr::Convert {
+            from,
+            to,
+            val: val.boxed(),
+        }
+    }
+
+    #[test]
+    fn a_double_copied_as_an_integer_stays_a_double() {
+        let whole_copy = Op::MemoryCopy {
+            dest: frame_at(8),
+            src: frame_at(0),
+            len: i32c(8),
+        };
+        let word_copy = store(MemType::I64, frame_at(8), load(MemType::I64, frame_at(0)));
+        for copy in [whole_copy, word_copy] {
+            let f = with_frame(vec![
+                store(
+                    MemType::F64,
+                    frame_at(0),
+                    convert(Type::I32, Type::F64, read(0)),
+                ),
+                copy,
+                Op::Return {
+                    vals: vec![convert(
+                        Type::F64,
+                        Type::I32,
+                        load(MemType::F64, frame_at(8)),
+                    )],
+                },
+            ]);
+            assert!(!touches_memory(&f) && !reinterprets_bits(&f), "{f:#?}");
+        }
+    }
+
+    #[test]
+    fn inlined_aggregates_of_different_types_all_become_locals() {
+        let mut m = Module::with_target_layout(TargetLayout::linux_arm64());
+        let mut add_doubling_function = |ty: AbiType, memory: MemType| {
+            let id = m.abi_structs.len() as u32;
+            m.abi_structs.push(AbiStructLayout {
+                size: 8,
+                align: 8,
+                fields: vec![AbiField { offset: 0, ty }],
+            });
+            let aggregate = AbiType::Struct(AbiStructId(id));
+            m.call_c_sigs.push(CallCSig {
+                params: vec![aggregate],
+                ret: aggregate,
+                fixed_args: None,
+            });
+            m.func_c_abi_sigs.push((id, id));
+            let mut f = Function::new(vec![Type::Ptr, Type::Ptr], vec![], vec![]);
+            let value = load(memory, read(1));
+            let doubled = Expr::binary(
+                BinaryOp::Add,
+                value.clone(),
+                value,
+                ty.to_ir_type().unwrap(),
+            );
+            f.body = vec![store(memory, read(0), doubled), Op::Return { vals: vec![] }];
+            m.functions.push(f);
+        };
+        add_doubling_function(AbiType::F64, MemType::F64);
+        add_doubling_function(AbiType::I64, MemType::I64);
+        m.extern_globals.push(ExternGlobal {
+            name: "__wcc_frame_32".into(),
+            ty: Type::Ptr,
+            mutable: true,
+            size: 32,
+            align: 16,
+        });
+        let call = |callee: u32, object: i64| Op::CallCIndirect {
+            sig_idx: callee,
+            callee: Expr::FuncAddr(callee),
+            args: vec![frame_at(object)],
+            sret_dst: Some(frame_at(object)),
+            ret_local: None,
+        };
+        let mut f = Function::new(vec![Type::I32], vec![Type::I32], vec![Type::Ptr]);
+        f.body = vec![
+            set(1, FRAME),
+            store(
+                MemType::F64,
+                frame_at(0),
+                convert(Type::I32, Type::F64, read(0)),
+            ),
+            store(
+                MemType::I64,
+                frame_at(16),
+                convert(Type::I32, Type::I64, read(0)),
+            ),
+            call(0, 0),
+            call(1, 16),
+            Op::Return {
+                vals: vec![Expr::binary(
+                    BinaryOp::Add,
+                    convert(Type::F64, Type::I32, load(MemType::F64, frame_at(0))),
+                    convert(Type::I64, Type::I32, load(MemType::I64, frame_at(16))),
+                    Type::I32,
+                )],
+            },
+        ];
+        m.functions.push(f);
+        crate::verify::verify_module(&m).unwrap();
+        optimize_module(&mut m, Level::O2);
+        crate::verify::verify_module(&m).unwrap();
+        let caller = m.functions.last().unwrap();
+        assert!(
+            !touches_memory(caller) && !reinterprets_bits(caller),
+            "{caller:#?}"
+        );
+        let calls = |o: &Op| matches!(o, Op::CallCIndirect { .. });
+        assert!(!caller.body.iter().any(calls), "{caller:#?}");
+    }
+
     #[test]
     fn frame_memory_stays_when_accesses_overlap_or_the_address_leaves() {
         let narrow_read = |ptr| Op::Return {
@@ -919,6 +1048,51 @@ mod tests {
         let mut m = module_of(vec![callee, other]);
         assert!(!inline::module(&mut m, Level::O2.inline()));
         assert_eq!(m.functions[1].body.len(), 2, "{:#?}", m.functions[1].body);
+    }
+
+    #[test]
+    fn a_function_the_linker_may_replace_is_neither_inlined_nor_known_to_never_return() {
+        let mut never_returns = Function::new(vec![], vec![], vec![]);
+        never_returns.body = vec![
+            Op::Label {
+                id: 0,
+                params: vec![],
+            },
+            Op::Jmp { target: 0 },
+        ];
+        let mut caller = Function::new(vec![], vec![Type::I32], vec![Type::I32]);
+        caller.body = vec![
+            Op::Call {
+                func_idx: 1,
+                args: vec![],
+            },
+            set(
+                0,
+                Expr::Call {
+                    func_idx: 0,
+                    args: vec![i32c(5)],
+                },
+            ),
+            Op::Return {
+                vals: vec![read(0)],
+            },
+        ];
+        let mut m = module_of(vec![leaf(read(0)), never_returns, caller]);
+        for (index, name) in [(0, "value"), (1, "leave")] {
+            m.exports.push(crate::Export {
+                name: name.into(),
+                kind: crate::ExportKind::Function,
+                index,
+            });
+            m.weak_exports.push(name.into());
+        }
+        let before = m.functions[2].body.len();
+        assert!(!noreturn::module(&mut m));
+        assert!(!inline::module(&mut m, Level::O2.inline()));
+        assert_eq!(m.functions[2].body.len(), before);
+
+        m.weak_exports.clear();
+        assert!(noreturn::module(&mut m));
     }
 
     /// A long callee stays a call.

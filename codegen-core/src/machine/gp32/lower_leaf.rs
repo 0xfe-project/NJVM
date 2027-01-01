@@ -221,6 +221,7 @@ impl<'a> BlockLowerContext<'a> {
             P::I64Clz
             | P::I64Ctz
             | P::I64Popcnt
+            | P::I64ByteSwap
             | P::I64Extend8S
             | P::I64Extend16S
             | P::I64Extend32S => {

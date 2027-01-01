@@ -127,6 +127,7 @@ fn def_zero_extends(kind: &MachineInstKind) -> Option<MachineReg> {
                 MachineIntUnaryOp::Clz
                 | MachineIntUnaryOp::Ctz
                 | MachineIntUnaryOp::Popcnt
+                | MachineIntUnaryOp::ByteSwap
                 | MachineIntUnaryOp::Extend8S
                 | MachineIntUnaryOp::Extend16S,
             dst,
