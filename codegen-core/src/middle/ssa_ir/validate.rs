@@ -7,8 +7,8 @@ use crate::error::WasmError;
 
 use super::ir::Program;
 use super::ir::{
-    SsaBinding, SsaBlock, SsaEdge, SsaInst, SsaInstView, SsaOp, SsaScalarResultLoc, SsaTerminator,
-    SsaValue,
+    DecodedOperand, SsaBinding, SsaBlock, SsaEdge, SsaInst, SsaInstView, SsaOp, SsaScalarResultLoc,
+    SsaTerminator, SsaValue,
 };
 
 pub fn validate_program(program: &Program) -> Result<(), WasmError> {
@@ -504,11 +504,15 @@ fn validate_value_dominance(
                                         }
                                     }
                                 } else {
-                                    let val_ty = operands
-                                        .next()
+                                    let stored = operands.next();
+                                    let val_ty = stored
                                         .and_then(|a| a.as_value())
                                         .and_then(|v| program.value_types.get(v.0 as usize));
+                                    let is_constant = stored.is_some_and(|a| {
+                                        matches!(a.decode(), DecodedOperand::Const(_))
+                                    });
                                     let ok = match expected_ty {
+                                        Some(Type::I32 | Type::I64) | None if is_constant => true,
                                         Some(t) => val_ty == Some(&t),
                                         None => is_native_ptr(val_ty),
                                     };

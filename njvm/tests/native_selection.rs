@@ -227,3 +227,74 @@ int main(void) {
     ];
     run_everywhere("pairs", driver, &functions);
 }
+
+#[test]
+fn a_store_is_dropped_only_when_nothing_reads_it_before_it_is_overwritten() {
+    let (at, other, out) = (0, 1, 2);
+    let word = MemType::I64;
+    let number = |value| constant(Type::I64, value);
+    let function = |body: Vec<Op>| Function {
+        params: list([Type::Ptr, Type::Ptr, Type::Ptr]),
+        locals: list([Type::I64]),
+        results: list([]),
+        body: list(body.into_iter().chain([Op::Return { vals: list([]) }])),
+    };
+    let functions = [
+        (
+            "overwritten".into(),
+            function(vec![
+                store(word, at, 0, number(0)),
+                store(word, at, 8, number(0)),
+                store(word, at, 0, number(3)),
+                store(word, at, 8, number(0)),
+            ]),
+        ),
+        (
+            "read_through_another_pointer".into(),
+            function(vec![
+                store(word, at, 0, number(1)),
+                store(word, out, 0, load(word, other, 0)),
+                store(word, at, 0, number(2)),
+            ]),
+        ),
+        (
+            "partly_overwritten".into(),
+            function(vec![
+                store(word, at, 0, number(-1)),
+                store(MemType::I32, at, 0, constant(Type::I32, 0)),
+                store(MemType::I16, at, 10, constant(Type::I32, 0)),
+                store(MemType::I8, at, 13, constant(Type::I32, 0)),
+            ]),
+        ),
+        (
+            "volatile_".into(),
+            function(vec![
+                store(word, at, 0, number(1)),
+                Op::VolatileLoad {
+                    ptr: get(other),
+                    ty: word,
+                    dst: 3,
+                },
+                store(word, out, 0, get(3)),
+                store(word, at, 0, number(2)),
+            ]),
+        ),
+    ];
+    let driver = "
+typedef long long word;
+void overwritten(word *, word *, word *), read_through_another_pointer(word *, word *, word *);
+void partly_overwritten(word *, word *, word *), volatile_(word *, word *, word *);
+int main(void) {
+  word a[3] = {9, 9, 9}, out = 0;
+  overwritten(a, a, &out);
+  if (a[0] != 3 || a[1] != 0 || a[2] != 9) return 1;
+  read_through_another_pointer(a, a, &out);
+  if (a[0] != 2 || out != 1) return 2;
+  a[1] = -1;
+  partly_overwritten(a, a, &out);
+  if (a[0] != -1LL << 32 || (unsigned long long)a[1] != 0xffff00ff0000ffffull) return 3;
+  volatile_(a, a, &out);
+  return a[0] != 2 || out != 1 ? 4 : 0;
+}";
+    run_everywhere("overwritten", driver, &functions);
+}
