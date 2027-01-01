@@ -171,7 +171,7 @@ fn inlinable(
     })
 }
 
-fn highest_label(body: &[Op]) -> LabelId {
+pub(super) fn highest_label(body: &[Op]) -> LabelId {
     let mut highest = 0;
     for o in body.iter() {
         if let Op::Label { id, .. } = o {
@@ -181,7 +181,7 @@ fn highest_label(body: &[Op]) -> LabelId {
     highest
 }
 
-fn retarget(o: &mut Op, map: &dyn Fn(LabelId) -> LabelId) {
+pub(super) fn retarget(o: &mut Op, map: &dyn Fn(LabelId) -> LabelId) {
     match o {
         Op::Label { id, .. } => *id = map(*id),
         Op::Jmp { target } => *target = map(*target),
