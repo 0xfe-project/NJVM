@@ -143,7 +143,7 @@ pub fn lower_native_ssa_module(
                     mut program: Program|
      -> Result<(LowerFunctionInput, NativeMachineFunctionMeta), WasmError> {
         validate_program(&program)?;
-        crate::middle::optimize_ssa_program_for_machine(&mut program, level);
+        crate::middle::optimize_ssa_program_for_machine(&mut program, &physical_backend);
         validate_program(&program)?;
 
         let (spilled_program, mut total_frame_bytes, param_spill_offsets) =

@@ -5,16 +5,16 @@ use crate::middle::ssa_ir::ir::{SsaBlock, SsaOperand, SsaProgram};
 use crate::sir::primitive_op::PrimitiveOpKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub(super) enum Access {
     Load,
     Store,
 }
 
 #[derive(Clone, Copy)]
-struct Span {
-    base: SsaOperand,
-    start: i64,
-    end: i64,
+pub(super) struct Span {
+    pub(super) base: SsaOperand,
+    pub(super) start: i64,
+    pub(super) end: i64,
 }
 
 impl Span {
@@ -22,7 +22,7 @@ impl Span {
         self.base == other.base && self.start <= other.start && other.end <= self.end
     }
 
-    fn is_apart_from(&self, other: &Self) -> bool {
+    pub(super) fn is_apart_from(&self, other: &Self) -> bool {
         self.base == other.base && (self.end <= other.start || other.end <= self.start)
     }
 }
@@ -77,7 +77,7 @@ fn drop_in_block(block: &mut SsaBlock, pool: &[PrimitiveOpKind]) -> bool {
     changed
 }
 
-fn plain_native_access(kind: &PrimitiveOpKind) -> Option<(Access, i32, i64)> {
+pub(super) fn plain_native_access(kind: &PrimitiveOpKind) -> Option<(Access, i32, i64)> {
     use PrimitiveOpKind as P;
     Some(match *kind {
         P::NativeLoadI8S { offset } | P::NativeLoadI8U { offset } => (Access::Load, offset, 1),

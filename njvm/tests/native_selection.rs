@@ -366,3 +366,86 @@ static void check_{by}(unsigned long long x) {{
     .unwrap();
     run_everywhere("fields", &driver, &functions);
 }
+
+#[test]
+fn neighbouring_constant_stores_leave_the_bytes_each_would() {
+    let header = |middle: Vec<Op>| {
+        let mut body = vec![store(MemType::I32, 0, 0, constant(Type::I32, 1))];
+        body.extend(middle);
+        body.extend([
+            store(MemType::I16, 0, 4, constant(Type::I32, -2)),
+            store(MemType::I16, 0, 6, constant(Type::I32, 0x1234)),
+            store(MemType::I8, 0, 9, constant(Type::I32, 0)),
+            store(MemType::I8, 0, 8, constant(Type::I32, 0)),
+            store(MemType::I8, 0, 11, constant(Type::I32, 7)),
+            Op::Return { vals: list([]) },
+        ]);
+        let mut f = Function::new(
+            list([Type::Ptr, Type::Ptr, Type::Ptr]),
+            list([]),
+            list([Type::I32]),
+        );
+        f.body = list(body);
+        f
+    };
+    let read = |offset| {
+        vec![
+            Op::LocalSet {
+                idx: 3,
+                val: load(MemType::I32, 1, offset),
+            },
+            store(MemType::I32, 2, 0, get(3)),
+        ]
+    };
+    let functions = [
+        ("joined".into(), header(vec![])),
+        ("read_between".into(), header(read(0))),
+        ("read_later_bytes".into(), header(read(4))),
+        (
+            "written_between".into(),
+            header(vec![store(MemType::I32, 1, 0, constant(Type::I32, 9))]),
+        ),
+    ];
+    let driver = r#"
+#include <string.h>
+#include <stdio.h>
+typedef void Body(unsigned char *, unsigned char *, int *);
+Body joined, read_between, read_later_bytes, written_between;
+static void show(Body *body, int from, int apart) {
+  unsigned char bytes[40];
+  int out = -1;
+  memset(bytes, 0xee, sizeof bytes);
+  body(bytes + from, bytes + from + apart, &out);
+  for (int i = 0; i < 40; i++) printf("%02x", bytes[i]);
+  printf(" %d\n", out);
+}
+static int expected(Body *body, int from, int apart, int reads, int writes) {
+  unsigned char got[40], want[40];
+  int out = -1, seen = -1, one = 1, nine = 9;
+  memset(got, 0xee, 40);
+  memset(want, 0xee, 40);
+  body(got + from, got + from + apart, &out);
+  unsigned char *a = want + from, *b = a + apart;
+  memcpy(a, &one, 4);
+  if (reads >= 0) memcpy(&seen, b + reads, 4);
+  if (writes) memcpy(b, &nine, 4);
+  memcpy(a + 4, "\xfe\xff\x34\x12\x00\x00", 6);
+  a[11] = 7;
+  if (!memcmp(got, want, 40) && out == seen) return 0;
+  show(body, from, apart);
+  return 1;
+}
+int main(void) {
+  int bad = 0;
+  for (int from = 0; from < 8; from++)
+    for (int apart = 0; apart < 8; apart++) {
+      bad += expected(joined, from, apart, -1, 0);
+      bad += expected(read_between, from, apart, 0, 0);
+      bad += expected(read_later_bytes, from, apart, 4, 0);
+      bad += expected(written_between, from, apart, -1, 1);
+    }
+  return bad != 0;
+}
+"#;
+    run_everywhere("neighbouring", driver, &functions);
+}

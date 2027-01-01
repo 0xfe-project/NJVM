@@ -62,6 +62,7 @@ pub struct BackendConfig {
     /// scaled imm12 form. Eligible blocks still relax every safe access so
     /// mixed-offset instruction fusions remain available.
     pub relax_index_extends_in_profitable_blocks_only: bool,
+    pub stores_at_any_address: bool,
 }
 
 impl BackendConfig {
@@ -127,6 +128,7 @@ impl BackendConfig {
             preserved_lane_save_overhead: 0,
             gp32_defs_zero_extend: false,
             relax_index_extends_in_profitable_blocks_only: false,
+            stores_at_any_address: false,
         }
     }
 
@@ -137,6 +139,12 @@ impl BackendConfig {
     #[inline]
     pub const fn with_gp32_zero_extending_defs(mut self) -> Self {
         self.gp32_defs_zero_extend = true;
+        self
+    }
+
+    #[inline]
+    pub const fn with_stores_at_any_address(mut self) -> Self {
+        self.stores_at_any_address = true;
         self
     }
 

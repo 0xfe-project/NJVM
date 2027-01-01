@@ -329,6 +329,7 @@ pub(crate) const fn compile_backend_config() -> BackendConfig {
         SCALAR_CALL_SCRATCH_SLOTS,
     )
     .with_gp32_zero_extending_defs()
+    .with_stores_at_any_address()
     .with_profitable_block_index_extend_relaxation()
     // Lazy per-body preserved save: ~1 store in the body prelude plus 1
     // restore at each return path (typically two).
