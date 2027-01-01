@@ -1247,6 +1247,8 @@ fn dominates(dom: &[Vec<u64>], a: usize, b: usize) -> bool {
     (dom[b][a / 64] & (1u64 << (a % 64))) != 0
 }
 
+const MAX_HOISTED_PER_LOOP: usize = 8;
+
 /// Pass 4: Loop-Invariant Code Motion (LICM), inspired by Relax `licm`.
 ///
 /// Finds natural loops (back-edge `tail -> header` where `header` dominates
@@ -1613,22 +1615,16 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
 
         let mut hoisted: Vec<(SsaInst, Vec<SsaValue>)> = Vec::new();
         let mut orig_to_pre: Vec<Option<SsaValue>> = vec![None; nv];
-        let needs_param_threading = !program.blocks[header].params.is_empty();
-        let max_hoisted = if needs_param_threading {
-            8usize
-        } else {
-            32usize
-        };
 
         loop {
             let mut hoisted_round = false;
             for bi in 0..n {
-                if !body[bi] || hoisted.len() >= max_hoisted {
+                if !body[bi] || hoisted.len() >= MAX_HOISTED_PER_LOOP {
                     continue;
                 }
                 let mut remove = vec![false; program.blocks[bi].ops.len()];
                 for (ii, inst) in program.blocks[bi].ops.iter().enumerate() {
-                    if hoisted.len() >= max_hoisted {
+                    if hoisted.len() >= MAX_HOISTED_PER_LOOP {
                         break;
                     }
                     if inst.result.is_none() {
@@ -1694,28 +1690,19 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                     {
                         let existing_pre = existing_inst.result;
                         orig_list.push(orig_res);
-                        if needs_param_threading {
-                            orig_to_pre[orig_res.0 as usize] = Some(existing_pre);
-                        } else {
-                            def_in_loop[orig_res.0 as usize] = false;
-                        }
+                        orig_to_pre[orig_res.0 as usize] = Some(existing_pre);
                         remove[ii] = true;
                         hoisted_round = true;
                         continue;
                     }
                     let mut hoisted_inst = *inst;
                     hoisted_inst.args = new_args;
-                    if needs_param_threading {
-                        let ty = program.value_types[orig_res.0 as usize];
-                        let pre_val = SsaValue(program.value_types.len() as u32);
-                        program.value_types.push(ty);
-                        hoisted_inst.result = pre_val;
-                        orig_to_pre[orig_res.0 as usize] = Some(pre_val);
-                        hoisted.push((hoisted_inst, vec![orig_res]));
-                    } else {
-                        def_in_loop[orig_res.0 as usize] = false;
-                        hoisted.push((hoisted_inst, vec![orig_res]));
-                    }
+                    let ty = program.value_types[orig_res.0 as usize];
+                    let pre_val = SsaValue(program.value_types.len() as u32);
+                    program.value_types.push(ty);
+                    hoisted_inst.result = pre_val;
+                    orig_to_pre[orig_res.0 as usize] = Some(pre_val);
+                    hoisted.push((hoisted_inst, vec![orig_res]));
                     remove[ii] = true;
                     hoisted_round = true;
                 }
@@ -1734,22 +1721,6 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
         }
 
         if hoisted.is_empty() {
-            continue;
-        }
-
-        if !needs_param_threading {
-            let mut aliases = vec![None; program.value_types.len()];
-            for (inst, orig_list) in hoisted {
-                let canonical = inst.result;
-                program.blocks[preheader].ops.push(inst);
-                for orig_res in orig_list {
-                    if orig_res != canonical {
-                        aliases[orig_res.0 as usize] = Some(canonical);
-                    }
-                }
-            }
-            apply_value_aliases(program, &aliases);
-            changed = true;
             continue;
         }
 
