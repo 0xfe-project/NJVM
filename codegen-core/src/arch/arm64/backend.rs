@@ -1094,6 +1094,16 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                     return Ok(());
                 }
             }
+            if let Some(field) = super::fusion::narrowed_shift_fusion(prev, inst) {
+                if field.shifted == field.dst || self.core.dead_after(index, field.shifted) {
+                    let (dst, src) = (self.map_gp_reg(field.dst)?, self.map_gp_reg(field.src)?);
+                    self.core
+                        .text
+                        .emit_u32(enc::ubfx_64(dst, src, field.lsb, 32));
+                    self.select_flags = None;
+                    return Ok(());
+                }
+            }
             if self.try_lower_fp_pair(prev, inst)? {
                 self.gp_scratch.assert_all_free();
                 self.fp_scratch.assert_all_free();

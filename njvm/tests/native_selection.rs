@@ -298,3 +298,71 @@ int main(void) {
 }";
     run_everywhere("overwritten", driver, &functions);
 }
+
+#[test]
+fn a_right_shift_narrowed_to_a_word_keeps_the_low_bits_alone() {
+    let (value, out) = (0, 1);
+    let shifted = |by| {
+        Expr::binary(
+            BinaryOp::Shr,
+            get(value),
+            constant(Type::U64, by),
+            Type::U64,
+        )
+    };
+    let narrowed = |from: Expr| Expr::Convert {
+        from: Type::U64,
+        to: Type::I32,
+        val: Box::new(from),
+    };
+    let function = |by: i64| Function {
+        params: list([Type::U64, Type::Ptr]),
+        locals: list([Type::U64, Type::I32]),
+        results: list([Type::I32]),
+        body: list([
+            Op::LocalSet {
+                idx: 2,
+                val: shifted(by),
+            },
+            Op::LocalSet {
+                idx: 3,
+                val: narrowed(get(2)),
+            },
+            store(MemType::I64, out, 0, get(2)),
+            Op::Return {
+                vals: list([Expr::binary(
+                    BinaryOp::Add,
+                    get(3),
+                    narrowed(shifted(by + 1)),
+                    Type::I32,
+                )]),
+            },
+        ]),
+    };
+    let mut driver = String::from("static int failures;\n");
+    let mut calls = String::new();
+    let mut functions = Vec::new();
+    for by in [0, 2, 30, 31, 32, 40] {
+        writeln!(
+            driver,
+            "unsigned field_{by}(unsigned long long, unsigned long long *);
+static void check_{by}(unsigned long long x) {{
+  unsigned long long out = 0;
+  if (field_{by}(x, &out) != (unsigned)(x >> {by}) + (unsigned)(x >> {by} + 1) || out != x >> {by}) failures++;
+}}"
+        )
+        .unwrap();
+        writeln!(
+            calls,
+            "  check_{by}(0x8123456789abcdefull); check_{by}(~0ull); check_{by}(1ull << 34);"
+        )
+        .unwrap();
+        functions.push((format!("field_{by}"), function(by)));
+    }
+    writeln!(
+        driver,
+        "int main(void) {{\n{calls}  return failures != 0;\n}}"
+    )
+    .unwrap();
+    run_everywhere("fields", &driver, &functions);
+}

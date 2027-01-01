@@ -5,9 +5,10 @@
 //! instruction encodings. No compiler state is accessed.
 
 use crate::machine::machine_ir::{
-    MachineAddr, MachineBranchCond, MachineCompareKind, MachineIndexExtend, MachineInst,
-    MachineInstKind, MachineIntBinaryOp, MachineIntWidth, MachineLoadExtension, MachineMemWidth,
-    MachineReg, MachineSign, MachineStorageType, MachineValue, MACHINE_MEM0_BASE_REG,
+    MachineAddr, MachineBranchCond, MachineCompareKind, MachineConvertOp, MachineIndexExtend,
+    MachineInst, MachineInstKind, MachineIntBinaryOp, MachineIntWidth, MachineLoadExtension,
+    MachineMemWidth, MachineReg, MachineSign, MachineStorageType, MachineValue,
+    MACHINE_MEM0_BASE_REG,
 };
 
 use njvm_ir::OverflowOp;
@@ -328,7 +329,38 @@ pub(super) fn cond_tests_nonzero(cond: &MachineBranchCond, reg: MachineReg) -> b
     }
 }
 
-// ── General-purpose register pairs ───────────────────────────────────────────
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NarrowedShift {
+    pub(super) dst: MachineReg,
+    pub(super) src: MachineReg,
+    pub(super) lsb: u32,
+    pub(super) shifted: MachineReg,
+}
+
+pub(super) fn narrowed_shift_fusion(a: &MachineInst, b: &MachineInst) -> Option<NarrowedShift> {
+    match (&a.kind, &b.kind) {
+        (
+            &MachineInstKind::IntBinary {
+                width: MachineIntWidth::I64,
+                op: MachineIntBinaryOp::ShrU,
+                dst: shifted,
+                lhs: MachineValue::Reg(src),
+                rhs: MachineValue::Imm64(lsb @ 0..=31),
+            },
+            &MachineInstKind::Convert {
+                op: MachineConvertOp::I32WrapI64,
+                dst,
+                src: MachineValue::Reg(narrowed),
+            },
+        ) if narrowed == shifted => Some(NarrowedShift {
+            dst,
+            src,
+            lsb: lsb as u32,
+            shifted,
+        }),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GpPair {
@@ -340,7 +372,6 @@ pub(super) struct GpPair {
     pub second: MachineValue,
 }
 
-/// Two accesses to neighbouring words, in either order, as one `ldp` or `stp`.
 pub(super) fn gp_pair_fusion(a: &MachineInst, b: &MachineInst) -> Option<GpPair> {
     let (is_load, width, addr_a, value_a) = pairable_access(a)?;
     let (b_is_load, b_width, addr_b, value_b) = pairable_access(b)?;
@@ -743,6 +774,41 @@ mod tests {
         assert_eq!(pair(false, U64, (0, x), (16, y)), None);
         assert_eq!(pair(false, U16, (0, x), (2, y)), None);
         assert_eq!(pair(false, U64, (0, x), (8, MachineValue::Imm64(1))), None);
+    }
+
+    #[test]
+    fn a_narrowed_right_shift_is_one_bit_field() {
+        let (shifted, src, dst) = (MachineReg(5), MachineReg(6), MachineReg(7));
+        let fused = |op, amount, convert, narrowed| {
+            let shift = MachineInstKind::IntBinary {
+                width: MachineIntWidth::I64,
+                op,
+                dst: shifted,
+                lhs: MachineValue::Reg(src),
+                rhs: MachineValue::Imm64(amount),
+            };
+            let narrow = MachineInstKind::Convert {
+                op: convert,
+                dst,
+                src: MachineValue::Reg(narrowed),
+            };
+            narrowed_shift_fusion(&MachineInst { kind: shift }, &MachineInst { kind: narrow })
+        };
+        use MachineConvertOp::{I32WrapI64, I64ExtendI32S};
+        use MachineIntBinaryOp::{Shl, ShrU};
+        let lsb = 2;
+        let field = NarrowedShift {
+            dst,
+            src,
+            lsb,
+            shifted,
+        };
+        assert_eq!(fused(ShrU, 2, I32WrapI64, shifted), Some(field));
+        assert!(fused(ShrU, 31, I32WrapI64, shifted).is_some());
+        assert_eq!(fused(ShrU, 33, I32WrapI64, shifted), None);
+        assert_eq!(fused(Shl, 2, I32WrapI64, shifted), None);
+        assert_eq!(fused(ShrU, 2, I64ExtendI32S, shifted), None);
+        assert_eq!(fused(ShrU, 2, I32WrapI64, src), None);
     }
 
     #[test]
