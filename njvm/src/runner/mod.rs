@@ -172,7 +172,7 @@ fn prepare_linkable_sections(
     m.data.clear();
     let data_relocs = std::mem::take(&mut m.data_relocs);
     let data_symbols = std::mem::take(&mut m.data_symbols);
-    let weak_exports = std::mem::take(&mut m.weak_exports);
+    let weak_exports = m.weak_exports.clone();
     let tls_data = std::mem::take(&mut m.tls_data);
     let tls_bss_size = std::mem::take(&mut m.tls_bss_size);
 

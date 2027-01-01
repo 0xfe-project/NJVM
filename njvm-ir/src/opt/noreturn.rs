@@ -78,13 +78,14 @@ pub(crate) fn module(m: &mut Module) -> bool {
             .map(|f| f.noreturn || is_c_exit(&f.name))
             .collect(),
     };
+    let replaceable = m.functions_the_linker_may_replace();
     let mut changed = false;
     let mut learned = true;
     while learned {
         learned = false;
         for (i, f) in m.functions.iter_mut().enumerate() {
             changed |= known.end_at_calls(f);
-            if !known.local[i] && known.describes(f) {
+            if !known.local[i] && !replaceable[i] && known.describes(f) {
                 known.local[i] = true;
                 learned = true;
             }

@@ -48,6 +48,7 @@ const MAX_PARAMS: usize = 6;
 const ALWAYS_IN_REGISTERS: usize = 4;
 const MAX_CALLER_BODY: usize = 4096;
 const MAX_MERGED_FRAME: u32 = 1 << 16;
+const MAX_CALLEE_FRAME: u32 = 1024;
 const STACK_ALIGN: u32 = 16;
 const MAX_COPIED_FIELDS: usize = 8;
 const MAX_COPIED_BYTES: u32 = 64;
@@ -826,7 +827,8 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
                 let own_frame = callee.frame.map_or(0, |(_, size)| round16(size));
                 let added = own_frame.saturating_add(passing.staged_bytes());
                 let own_slice = slices.offset_for(call.callee, added);
-                if own_slice.saturating_add(added) <= MAX_MERGED_FRAME {
+                if added <= MAX_CALLEE_FRAME && own_slice.saturating_add(added) <= MAX_MERGED_FRAME
+                {
                     expand_aggregate_call(
                         callee,
                         passing,
@@ -846,7 +848,8 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
         let callee = site.and_then(|(callee, ..)| candidates[callee].as_ref());
         let frame_fits = callee.is_some_and(|callee| {
             callee.frame.map_or(true, |(_, size)| {
-                slice_off.saturating_add(round16(size)) <= MAX_MERGED_FRAME
+                size <= MAX_CALLEE_FRAME
+                    && slice_off.saturating_add(round16(size)) <= MAX_MERGED_FRAME
             })
         });
         match (site, callee) {
@@ -889,8 +892,9 @@ pub(crate) fn module(m: &mut Module, limits: Limits) -> bool {
             *declared = Some(sig);
         }
     }
+    let replaceable = m.functions_the_linker_may_replace();
     let candidate = |m: &Module, i: usize| {
-        if direct_calls[i] == 0 {
+        if direct_calls[i] == 0 || replaceable[i] {
             return None;
         }
         let f = &m.functions[i];

@@ -281,6 +281,19 @@ pub struct Module {
 }
 
 impl Module {
+    pub(crate) fn functions_the_linker_may_replace(&self) -> Vec<bool> {
+        let mut replaceable = alloc::vec![false; self.functions.len()];
+        let weak = self.exports.iter().filter(|export| {
+            export.kind == ExportKind::Function && self.weak_exports.contains(&export.name)
+        });
+        for export in weak {
+            if let Some(function) = replaceable.get_mut(export.index as usize) {
+                *function = true;
+            }
+        }
+        replaceable
+    }
+
     pub fn new() -> Self {
         Self::with_target_layout(TargetLayout::wasm32())
     }

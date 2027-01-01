@@ -1050,6 +1050,51 @@ mod tests {
         assert_eq!(m.functions[1].body.len(), 2, "{:#?}", m.functions[1].body);
     }
 
+    #[test]
+    fn a_function_the_linker_may_replace_is_neither_inlined_nor_known_to_never_return() {
+        let mut never_returns = Function::new(vec![], vec![], vec![]);
+        never_returns.body = vec![
+            Op::Label {
+                id: 0,
+                params: vec![],
+            },
+            Op::Jmp { target: 0 },
+        ];
+        let mut caller = Function::new(vec![], vec![Type::I32], vec![Type::I32]);
+        caller.body = vec![
+            Op::Call {
+                func_idx: 1,
+                args: vec![],
+            },
+            set(
+                0,
+                Expr::Call {
+                    func_idx: 0,
+                    args: vec![i32c(5)],
+                },
+            ),
+            Op::Return {
+                vals: vec![read(0)],
+            },
+        ];
+        let mut m = module_of(vec![leaf(read(0)), never_returns, caller]);
+        for (index, name) in [(0, "value"), (1, "leave")] {
+            m.exports.push(crate::Export {
+                name: name.into(),
+                kind: crate::ExportKind::Function,
+                index,
+            });
+            m.weak_exports.push(name.into());
+        }
+        let before = m.functions[2].body.len();
+        assert!(!noreturn::module(&mut m));
+        assert!(!inline::module(&mut m, Level::O2.inline()));
+        assert_eq!(m.functions[2].body.len(), before);
+
+        m.weak_exports.clear();
+        assert!(noreturn::module(&mut m));
+    }
+
     /// A long callee stays a call.
     #[test]
     fn keeps_a_call_to_a_long_function() {
