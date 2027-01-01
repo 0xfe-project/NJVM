@@ -12,6 +12,8 @@
 //! `NativeFrameAddr`-relative frame slots using only public SSA instructions
 //! (`NativeFrameAddr`, `NativeLoad*`, `NativeStore*`) — no Wasm adapter ops.
 
+use alloc::collections::BTreeMap;
+
 use crate::collections::{vec, Vec};
 use crate::error::WasmError;
 use crate::machine::machine_ir::{MachineFuncId, MachineModule, MachineModuleAbi};
@@ -640,18 +642,26 @@ fn store_op_for_type(ty: SsaType) -> P {
     }
 }
 
-fn intern_prim(pool: &mut Vec<P>, kind: P) -> Result<u32, WasmError> {
-    if let Some(pos) = pool.iter().position(|k| k == &kind) {
-        return Ok(pos as u32);
+struct Legalized {
+    program: Program,
+    primitive_index: BTreeMap<P, u32>,
+}
+
+impl Legalized {
+    fn intern(&mut self, kind: P) -> Result<u32, WasmError> {
+        if let Some(&index) = self.primitive_index.get(&kind) {
+            return Ok(index);
+        }
+        let idx = self.program.primitive_pool.len();
+        if idx + usize::from(SsaOp::PRIMITIVE_BASE) > usize::from(u16::MAX) {
+            return Err(WasmError::internal(
+                "SSA primitive pool overflow during native spill",
+            ));
+        }
+        self.program.primitive_pool.push(kind.clone());
+        self.primitive_index.insert(kind, idx as u32);
+        Ok(idx as u32)
     }
-    let idx = pool.len();
-    if idx + usize::from(SsaOp::PRIMITIVE_BASE) > usize::from(u16::MAX) {
-        return Err(WasmError::internal(
-            "SSA primitive pool overflow during native spill",
-        ));
-    }
-    pool.push(kind);
-    Ok(idx as u32)
 }
 
 /// Legalize a public SSA program so every block stays within the target's
@@ -690,7 +700,7 @@ fn legalize_native_ssa_for_reg_budget(
 
     // Build a fresh public SSA program with empty non-entry block params (values
     // flow across edges through their assigned frame slots).
-    let mut out = Program {
+    let out = Program {
         entry: program.entry,
         blocks: Vec::with_capacity(program.blocks.len()),
         result_types: program.result_types.clone(),
@@ -701,22 +711,27 @@ fn legalize_native_ssa_for_reg_budget(
         try_scopes: program.try_scopes.clone(),
         block_try_scope: program.block_try_scope.clone(),
     };
+    let mut primitive_index = BTreeMap::new();
+    for (index, kind) in out.primitive_pool.iter().enumerate() {
+        primitive_index.entry(kind.clone()).or_insert(index as u32);
+    }
+    let mut out = Legalized {
+        program: out,
+        primitive_index,
+    };
 
-    let alloc_val = |out: &mut Program, ty: SsaType| -> SsaValue {
-        let id = SsaValue(out.value_types.len() as u32);
-        out.value_types.push(ty);
+    let alloc_val = |out: &mut Legalized, ty: SsaType| -> SsaValue {
+        let id = SsaValue(out.program.value_types.len() as u32);
+        out.program.value_types.push(ty);
         id
     };
 
-    let emit_load_slot = |out: &mut Program,
+    let emit_load_slot = |out: &mut Legalized,
                           ops: &mut Vec<SsaInst>,
                           slot_off: u32,
                           ty: SsaType|
      -> Result<SsaValue, WasmError> {
-        let addr_op = intern_prim(
-            &mut out.primitive_pool,
-            P::NativeFrameAddr { offset: slot_off },
-        )?;
+        let addr_op = out.intern(P::NativeFrameAddr { offset: slot_off })?;
         let ptr_val = alloc_val(out, native_ptr_type());
         ops.push(SsaInst::primitive(
             addr_op,
@@ -724,7 +739,7 @@ fn legalize_native_ssa_for_reg_budget(
             [SsaOperand::NONE, SsaOperand::NONE],
             0,
         ));
-        let load_op = intern_prim(&mut out.primitive_pool, load_op_for_type(ty))?;
+        let load_op = out.intern(load_op_for_type(ty))?;
         let dst = alloc_val(out, ty);
         ops.push(SsaInst::primitive(
             load_op,
@@ -735,16 +750,13 @@ fn legalize_native_ssa_for_reg_budget(
         Ok(dst)
     };
 
-    let emit_store_slot = |out: &mut Program,
+    let emit_store_slot = |out: &mut Legalized,
                            ops: &mut Vec<SsaInst>,
                            slot_off: u32,
                            val: SsaValue,
                            ty: SsaType|
      -> Result<(), WasmError> {
-        let addr_op = intern_prim(
-            &mut out.primitive_pool,
-            P::NativeFrameAddr { offset: slot_off },
-        )?;
+        let addr_op = out.intern(P::NativeFrameAddr { offset: slot_off })?;
         let ptr_val = alloc_val(out, native_ptr_type());
         ops.push(SsaInst::primitive(
             addr_op,
@@ -752,7 +764,7 @@ fn legalize_native_ssa_for_reg_budget(
             [SsaOperand::NONE, SsaOperand::NONE],
             0,
         ));
-        let store_op = intern_prim(&mut out.primitive_pool, store_op_for_type(ty))?;
+        let store_op = out.intern(store_op_for_type(ty))?;
         ops.push(SsaInst::primitive(
             store_op,
             SsaValue::NONE,
@@ -810,7 +822,7 @@ fn legalize_native_ssa_for_reg_budget(
         .checked_add((max_call_args as u32) * 16)
         .ok_or_else(|| WasmError::internal("native call arg staging overflow"))?;
 
-    let emit_edge_copies = |out: &mut Program,
+    let emit_edge_copies = |out: &mut Legalized,
                             ops: &mut Vec<SsaInst>,
                             bindings: &[SsaBinding]|
      -> Result<(), WasmError> {
@@ -884,7 +896,7 @@ fn legalize_native_ssa_for_reg_budget(
                     } else {
                         0
                     };
-                    let pool_idx = intern_prim(&mut out.primitive_pool, op.clone())?;
+                    let pool_idx = out.intern(op.clone())?;
                     new_ops.push(SsaInst::primitive(pool_idx, new_res, [a0, a1], extra_idx));
                     if result.is_some() {
                         let ty = program.value_types[result.0 as usize];
@@ -899,7 +911,7 @@ fn legalize_native_ssa_for_reg_budget(
                 }
                 SsaInstView::Call(call) => {
                     let reload_call_args = |call_args: &SsaCallArgs,
-                                            out: &mut Program,
+                                            out: &mut Legalized,
                                             ops: &mut Vec<SsaInst>|
                      -> Result<SsaCallArgs, WasmError> {
                         for a in &call_args.live_suffix {
@@ -1012,11 +1024,11 @@ fn legalize_native_ssa_for_reg_budget(
                             ));
                         }
                     };
-                    let call_idx = out.call_ops.len() as u32;
+                    let call_idx = out.program.call_ops.len() as u32;
                     if call_idx > u16::MAX as u32 {
                         return Err(WasmError::internal("SSA call_ops overflow"));
                     }
-                    out.call_ops.push(new_call);
+                    out.program.call_ops.push(new_call);
                     if inst.result.is_some() {
                         let ty = program.value_types[inst.result.0 as usize];
                         let new_res = alloc_val(&mut out, ty);
@@ -1036,7 +1048,7 @@ fn legalize_native_ssa_for_reg_budget(
         }
 
         let make_trampoline = |edge: &SsaEdge,
-                               out: &mut Program,
+                               out: &mut Legalized,
                                trampolines: &mut Vec<SsaBlock>|
          -> Result<SsaEdge, WasmError> {
             if edge.bindings.is_empty() {
@@ -1130,7 +1142,7 @@ fn legalize_native_ssa_for_reg_budget(
             other => other.clone(),
         };
 
-        out.blocks.push(SsaBlock {
+        out.program.blocks.push(SsaBlock {
             id: block.id,
             params: Vec::new(),
             ops: new_ops,
@@ -1140,12 +1152,12 @@ fn legalize_native_ssa_for_reg_budget(
     }
 
     for tb in trampoline_blocks {
-        out.blocks.push(tb);
-        if !out.block_try_scope.is_empty() {
-            out.block_try_scope.push(None);
+        out.program.blocks.push(tb);
+        if !out.program.block_try_scope.is_empty() {
+            out.program.block_try_scope.push(None);
         }
     }
 
     let total_frame_bytes = (next_offset + 15) & !15;
-    Ok((out, total_frame_bytes, param_spill_offsets))
+    Ok((out.program, total_frame_bytes, param_spill_offsets))
 }
