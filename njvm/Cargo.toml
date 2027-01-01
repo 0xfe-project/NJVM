@@ -13,8 +13,23 @@ aot-core = { path = "../aot-core" }
 tracked_alloc = { package = "njvm-tracked-alloc", path = "../tools/tracked-alloc" }
 
 [features]
+default = ["gpu", "cli"]
+gpu = ["dep:njvm-gpu-lower", "dep:njvm-metal"]
+cli = ["gpu", "dep:njvm-io", "dep:njvm-link"]
 jit = ["dep:jit-core", "dep:njvm-io"]
 parallel = ["codegen-core/parallel", "njvm-ir/parallel"]
+
+[dependencies.njvm-gpu-lower]
+path = "../njvm-gpu-lower"
+optional = true
+
+[dependencies.njvm-metal]
+path = "../njvm-metal"
+optional = true
+
+[dependencies.njvm-link]
+path = "../njvm-link"
+optional = true
 
 [dependencies.jit-core]
 path = "../jit-core"
@@ -23,6 +38,11 @@ optional = true
 [dependencies.njvm-io]
 path = "../njvm-io"
 optional = true
+
+[[bin]]
+name = "njvm"
+path = "src/bin/njvm.rs"
+required-features = ["cli"]
 
 [[bin]]
 name = "njvm-jit"

@@ -3,11 +3,11 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+use njvm::spirv::compile_module_to_spirv;
 use njvm_ir::{
     AbiType, AtomicOp, BinaryOp, CallCSig, ConstVal, Expr, Function, GpuBarrierKind, GpuBuiltin,
     GpuKernel, GpuScope, GpuSharedVar, MemType, Module, Op, TargetLayout, Type,
 };
-use njvm_spirv::compile_module_to_spirv;
 
 fn find_tool(name: &str) -> Option<String> {
     if let Ok(path) = std::env::var("PATH") {

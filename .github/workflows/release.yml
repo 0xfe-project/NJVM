@@ -107,7 +107,8 @@ jobs:
       - name: Build release binaries
         run: |
           set -euo pipefail
-          cargo build --release --target "${{ matrix.io_target }}" -p njvm-io --bin njvm --bin njvm-dump
+          cargo build --release --target "${{ matrix.io_target }}" -p njvm --bin njvm
+          cargo build --release --target "${{ matrix.io_target }}" -p njvm-io --bin njvm-dump
           cargo build --release --target "${{ matrix.jit_target }}" -p njvm --features jit --bin njvm-jit
       - name: Package and smoke test in isolated directory
         env:

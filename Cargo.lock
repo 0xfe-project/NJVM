@@ -186,8 +186,11 @@ dependencies = [
  "aot-core",
  "codegen-core",
  "jit-core",
+ "njvm-gpu-lower",
  "njvm-io",
  "njvm-ir",
+ "njvm-link",
+ "njvm-metal",
  "njvm-tracked-alloc",
 ]
 
@@ -207,12 +210,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "njvm-gpu-rt"
+version = "0.9.3"
+dependencies = [
+ "njvm",
+ "njvm-ir",
+]
+
+[[package]]
 name = "njvm-io"
 version = "0.9.3"
 dependencies = [
  "njvm-ir",
  "njvm-link",
- "njvm-metal",
 ]
 
 [[package]]
@@ -246,15 +256,6 @@ name = "njvm-metal"
 version = "0.9.3"
 dependencies = [
  "njvm-gpu-lower",
- "njvm-ir",
-]
-
-[[package]]
-name = "njvm-spirv"
-version = "0.9.3"
-dependencies = [
- "njvm-gpu-lower",
- "njvm-io",
  "njvm-ir",
 ]
 
