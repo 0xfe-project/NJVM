@@ -1,10 +1,11 @@
 use crate::collections;
+use alloc::collections::BTreeMap;
 
 use crate::{
     backend::BackendConfig,
     error::WasmError,
     machine::machine_ir::{
-        fp_reg_index, is_fp_reg, MachineBlock, MachineBlockId, MachineBlockParam,
+        fp_reg_index, is_fp_reg, MachineBlock, MachineBlockId, MachineBlockParam, MachineEdge,
         MachineFloatWidth, MachineFuncId, MachineFunction, MachineFunctionAbi, MachineParamLoc,
         MachineReg, MachineRegOwner, MachineStorageType, MachineTerminator, MachineTrapKind,
         MachineValue, MACHINE_FIXED_REG_COUNT,
@@ -552,6 +553,28 @@ impl<'a> CompilerCore<'a> {
             return self.block_label(target);
         }
         self.add_edge_stub(target, args)
+    }
+
+    pub(crate) fn emit_table_edges(
+        &mut self,
+        entries: &[MachineEdge],
+    ) -> Result<collections::Vec<usize>, WasmError> {
+        let mut emitted = BTreeMap::<u32, collections::Vec<(&MachineEdge, usize)>>::new();
+        let mut labels = collections::Vec::with_capacity(entries.len());
+        for entry in entries {
+            let same_target = emitted.entry(entry.target.0).or_default();
+            let known = same_target.iter().find(|(edge, _)| *edge == entry);
+            let label = match known {
+                Some(&(_, label)) => label,
+                None => {
+                    let label = self.emit_edge(entry.target, &entry.args)?;
+                    same_target.push((entry, label));
+                    label
+                }
+            };
+            labels.push(label);
+        }
+        Ok(labels)
     }
 
     fn add_edge_stub(

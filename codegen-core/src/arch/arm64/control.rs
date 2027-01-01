@@ -1343,10 +1343,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             index,
         )?
         .detach();
-        let labels = entries
-            .iter()
-            .map(|entry| self.core.emit_edge(entry.target, &entry.args))
-            .collect::<Result<collections::Vec<_>, _>>()?;
+        let labels = self.core.emit_table_edges(entries)?;
         let (&default, cases) = labels
             .split_last()
             .ok_or_else(|| WasmError::internal("arm64 jump table has no default entry"))?;
