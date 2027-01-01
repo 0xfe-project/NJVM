@@ -502,10 +502,11 @@ macro_rules! op_exprs {
             Op::JmpIf { cond, .. } => $f(cond),
             Op::BrTable { index, .. } => $f(index),
             Op::GotoIndirect { target } => $f(target),
-            Op::Store { ptr, val, .. } => {
+            Op::Store { ptr, val, .. } | Op::VolatileStore { ptr, val, .. } => {
                 $f(ptr);
                 $f(val);
             }
+            Op::VolatileLoad { ptr, .. } => $f(ptr),
             Op::SimdStoreLane { ptr, vec, .. } => {
                 $f(ptr);
                 $f(vec);

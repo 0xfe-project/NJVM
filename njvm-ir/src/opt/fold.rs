@@ -643,10 +643,11 @@ pub(crate) fn op(o: &mut Op) -> bool {
         Op::JmpIf { cond, .. } => changed |= expr(cond),
         Op::BrTable { index, .. } => changed |= expr(index),
         Op::GotoIndirect { target } => changed |= expr(target),
-        Op::Store { ptr, val, .. } => {
+        Op::Store { ptr, val, .. } | Op::VolatileStore { ptr, val, .. } => {
             changed |= expr(ptr);
             changed |= expr(val);
         }
+        Op::VolatileLoad { ptr, .. } => changed |= expr(ptr),
         Op::SimdStoreLane { ptr, vec, .. } => {
             changed |= expr(ptr);
             changed |= expr(vec);

@@ -883,3 +883,101 @@ int main(void) {
         export(module, "early", function);
     });
 }
+
+#[test]
+fn volatile_load_and_store_roundtrip_all_opt_levels() {
+    let driver = r#"
+#include <stdint.h>
+int vol_rw_i32(volatile int *p, int v);
+int64_t vol_rw_i64(volatile int64_t *p, int64_t v);
+int vol_rw_u8(volatile uint8_t *p, int v);
+int vol_rw_i16(volatile int16_t *p, int v);
+double vol_rw_f64(volatile double *p, double v);
+int main(void) {
+  volatile int a = 10;
+  if (vol_rw_i32(&a, 42) != 10 + 42 || a != 42) return 1;
+  volatile int64_t b = 100000000000LL;
+  if (vol_rw_i64(&b, -7LL) != 99999999993LL || b != -7LL) return 2;
+  volatile uint8_t c = 200;
+  if (vol_rw_u8(&c, 250) != 450 || c != 250) return 3;
+  volatile int16_t d = -12;
+  if (vol_rw_i16(&d, -30) != -42 || d != -30) return 4;
+  volatile double e = 1.5;
+  if (vol_rw_f64(&e, 2.25) != 3.75 || e != 2.25) return 5;
+  return 0;
+}
+"#;
+    run_everywhere("volatile_rw", driver, |module| {
+        // vol_rw_i32(ptr, val): old = vload(ptr); vstore(ptr, val); cur = vload(ptr); return old + cur
+        let make_rw = |mem: MemType, ty: Type, ret_ty: Type| -> Function {
+            let old = Expr::LocalGet(2);
+            let cur = Expr::LocalGet(3);
+            let (old_e, cur_e) = if ty == ret_ty {
+                (old, cur)
+            } else {
+                (
+                    Expr::Convert {
+                        from: ty,
+                        to: ret_ty,
+                        val: Box::new(old),
+                    },
+                    Expr::Convert {
+                        from: ty,
+                        to: ret_ty,
+                        val: Box::new(cur),
+                    },
+                )
+            };
+            Function {
+                params: list([Type::Ptr, ret_ty]),
+                locals: list([ty, ty]),
+                results: list([ret_ty]),
+                body: list([
+                    Op::VolatileLoad {
+                        ptr: Expr::LocalGet(0),
+                        ty: mem,
+                        dst: 2,
+                    },
+                    Op::VolatileStore {
+                        ptr: Expr::LocalGet(0),
+                        ty: mem,
+                        val: Expr::LocalGet(1),
+                    },
+                    Op::VolatileLoad {
+                        ptr: Expr::LocalGet(0),
+                        ty: mem,
+                        dst: 3,
+                    },
+                    Op::Return {
+                        vals: list([Expr::binary(BinaryOp::Add, old_e, cur_e, ret_ty)]),
+                    },
+                ]),
+            }
+        };
+        export(
+            module,
+            "vol_rw_i32",
+            make_rw(MemType::I32, Type::I32, Type::I32),
+        );
+        export(
+            module,
+            "vol_rw_i64",
+            make_rw(MemType::I64, Type::I64, Type::I64),
+        );
+        export(
+            module,
+            "vol_rw_u8",
+            make_rw(MemType::U8, Type::U8, Type::I32),
+        );
+        export(
+            module,
+            "vol_rw_i16",
+            make_rw(MemType::I16, Type::I16, Type::I32),
+        );
+        export(
+            module,
+            "vol_rw_f64",
+            make_rw(MemType::F64, Type::F64, Type::F64),
+        );
+    });
+}

@@ -482,6 +482,7 @@ fn inst_def_kind(kind: &MachineInstKind, reg: MachineReg, config: BackendConfig)
     match kind {
         MachineInstKind::Move { ty, .. }
         | MachineInstKind::Load { ty, .. }
+        | MachineInstKind::VolatileLoad { ty, .. }
         | MachineInstKind::Select { ty, .. } => RegValKind::from_storage(*ty),
         MachineInstKind::FloatConst { width, .. }
         | MachineInstKind::FloatUnary { width, .. }
@@ -495,6 +496,7 @@ fn inst_def_kind(kind: &MachineInstKind, reg: MachineReg, config: BackendConfig)
         | MachineInstKind::SimdReplaceLane { .. }
         | MachineInstKind::SimdShuffle { .. }
         | MachineInstKind::SimdLoad { .. }
+        | MachineInstKind::SimdVolatileLoad { .. }
         | MachineInstKind::SimdLoadLane { .. } => RegValKind::V128,
         MachineInstKind::SimdUnary { dst_ty, .. }
         | MachineInstKind::SimdBinary { dst_ty, .. }
@@ -2130,6 +2132,10 @@ fn is_rewritable_inst(kind: &MachineInstKind) -> bool {
             | MachineInstKind::NativeCallC { .. }
             | MachineInstKind::AtomicLoad { .. }
             | MachineInstKind::AtomicStore { .. }
+            | MachineInstKind::VolatileLoad { .. }
+            | MachineInstKind::VolatileStore { .. }
+            | MachineInstKind::SimdVolatileLoad { .. }
+            | MachineInstKind::SimdVolatileStore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
             | MachineInstKind::AtomicFence
@@ -2257,10 +2263,14 @@ fn rewrite_dynamic_uses(
         MachineInstKind::TrapIf { cond, .. } => {
             rewrite_branch_cond_dynamic_uses(cond, config, f);
         }
-        MachineInstKind::AtomicLoad { addr, .. } => {
+        MachineInstKind::AtomicLoad { addr, .. }
+        | MachineInstKind::VolatileLoad { addr, .. }
+        | MachineInstKind::SimdVolatileLoad { addr, .. } => {
             rewrite_reg_dyn(&mut addr.base, config, &mut f);
         }
         MachineInstKind::AtomicStore { addr, src, .. }
+        | MachineInstKind::VolatileStore { addr, src, .. }
+        | MachineInstKind::SimdVolatileStore { addr, src, .. }
         | MachineInstKind::AtomicRmw { addr, src, .. } => {
             rewrite_reg_dyn(&mut addr.base, config, &mut f);
             rewrite_val_dyn(src, config, &mut f);
@@ -2342,6 +2352,8 @@ fn rewrite_dynamic_defs(
         | MachineInstKind::NativeThreadLocalLookup { dst, .. }
         | MachineInstKind::NativeLocalFuncAddr { dst, .. }
         | MachineInstKind::AtomicLoad { dst, .. }
+        | MachineInstKind::VolatileLoad { dst, .. }
+        | MachineInstKind::SimdVolatileLoad { dst, .. }
         | MachineInstKind::AtomicRmw { dst, .. }
         | MachineInstKind::AtomicCmpxchg { dst, .. } => {
             rewrite_reg_dyn(dst, config, &mut f);

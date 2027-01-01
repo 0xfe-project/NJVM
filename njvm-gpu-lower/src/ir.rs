@@ -257,6 +257,34 @@ pub enum GpuStmt {
         val: GpuExpr,
         width: GpuMemWidth,
     },
+    /// Volatile load from 64-bit global device pointer into `dest`.
+    GlobalVolatileLoad {
+        addr: GpuExpr,
+        width: GpuMemWidth,
+        align: u32,
+        dest: u32,
+    },
+    /// Volatile load from workgroup-shared memory variable into `dest`.
+    SharedVolatileLoad {
+        var_idx: u32,
+        byte_offset: GpuExpr,
+        width: GpuMemWidth,
+        dest: u32,
+    },
+    /// Volatile store to 64-bit global device pointer.
+    GlobalVolatileStore {
+        addr: GpuExpr,
+        val: GpuExpr,
+        width: GpuMemWidth,
+        align: u32,
+    },
+    /// Volatile store to workgroup-shared memory variable.
+    SharedVolatileStore {
+        var_idx: u32,
+        byte_offset: GpuExpr,
+        val: GpuExpr,
+        width: GpuMemWidth,
+    },
     /// Atomic RMW/load/store on 64-bit global device pointer.
     GlobalAtomic {
         op: AtomicOp,

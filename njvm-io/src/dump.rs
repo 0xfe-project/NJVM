@@ -356,6 +356,14 @@ impl Printer {
                 ));
                 self.exprs(&[ptr, val]);
             }
+            Op::VolatileLoad { ptr, ty, dst } => {
+                self.line(format_args!("volatile.load {} -> local.{dst}", mem(*ty)));
+                self.exprs(&[ptr]);
+            }
+            Op::VolatileStore { ptr, ty, val } => {
+                self.line(format_args!("volatile.store {}", mem(*ty)));
+                self.exprs(&[ptr, val]);
+            }
             Op::Block { body } => {
                 self.line(format_args!("block"));
                 self.nested(|p| p.body(body));

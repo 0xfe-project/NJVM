@@ -90,3 +90,41 @@ fn extern_func_noreturn_roundtrip_and_dump() {
         "{text}"
     );
 }
+
+#[test]
+fn volatile_load_store_roundtrip_and_dump() {
+    use njvm_link::{ConstVal, Expr, Function, MemType, ModuleBuilder, Op, TargetLayout, Type};
+
+    let mut mb = ModuleBuilder::with_target_layout(TargetLayout::linux_x86_64());
+    let mut f = Function::new(vec![Type::Ptr], vec![Type::I32], vec![Type::I32]);
+    f.body = vec![
+        Op::VolatileStore {
+            ptr: Expr::LocalGet(0),
+            ty: MemType::I32,
+            val: Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(42),
+            },
+        },
+        Op::VolatileLoad {
+            ptr: Expr::LocalGet(0),
+            ty: MemType::I32,
+            dst: 1,
+        },
+        Op::Return {
+            vals: vec![Expr::LocalGet(1)],
+        },
+    ];
+    mb.add_function(f);
+    let m = mb.build();
+    njvm_ir::verify_module(&m).expect("verify volatile module");
+
+    let bytes = write_module(&m);
+    let back = read_module(&bytes).expect("read_module");
+    assert_eq!(back, m);
+    njvm_ir::verify_module(&back).expect("verify roundtripped volatile module");
+
+    let text = dump_module(&back, FORMAT_VERSION);
+    assert!(text.contains("volatile.store i32"), "{text}");
+    assert!(text.contains("volatile.load i32 -> local.1"), "{text}");
+}

@@ -138,6 +138,10 @@ pub(super) fn track_store_effects(
         | MachineInstKind::NativeCallC { .. }
         | MachineInstKind::NativeMemcpy { .. }
         | MachineInstKind::AtomicLoad { .. }
+        | MachineInstKind::VolatileLoad { .. }
+        | MachineInstKind::VolatileStore { .. }
+        | MachineInstKind::SimdVolatileLoad { .. }
+        | MachineInstKind::SimdVolatileStore { .. }
         | MachineInstKind::AtomicStore { .. }
         | MachineInstKind::AtomicRmw { .. }
         | MachineInstKind::AtomicCmpxchg { .. }

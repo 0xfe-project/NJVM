@@ -713,10 +713,12 @@ impl<'a> X86_64Backend<'a> {
                 rhs,
                 lanes,
             } => self.lower_simd_shuffle_native(*dst, *lhs, *rhs, *lanes),
-            MachineInstKind::SimdLoad { opcode, dst, addr } => {
+            MachineInstKind::SimdLoad { opcode, dst, addr }
+            | MachineInstKind::SimdVolatileLoad { opcode, dst, addr } => {
                 self.lower_simd_load_native(*opcode, *dst, *addr)
             }
-            MachineInstKind::SimdStore { opcode, addr, src } => {
+            MachineInstKind::SimdStore { opcode, addr, src }
+            | MachineInstKind::SimdVolatileStore { opcode, addr, src } => {
                 self.lower_simd_store_native(*opcode, *addr, *src)
             }
             MachineInstKind::SimdLoadLane {

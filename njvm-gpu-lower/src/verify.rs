@@ -87,7 +87,9 @@ fn compute_uniform_locals(k: &GpuKernelFn) -> Vec<bool> {
                     }
                 }
                 GpuStmt::GlobalAtomic { dest: Some(d), .. }
-                | GpuStmt::SharedAtomic { dest: Some(d), .. } => {
+                | GpuStmt::SharedAtomic { dest: Some(d), .. }
+                | GpuStmt::GlobalVolatileLoad { dest: d, .. }
+                | GpuStmt::SharedVolatileLoad { dest: d, .. } => {
                     let i = *d as usize;
                     if i < uniform.len() && uniform[i] {
                         uniform[i] = false;
@@ -174,7 +176,31 @@ fn verify_stmts(
                     });
                 }
             }
-            GpuStmt::SharedStore { var_idx, .. } | GpuStmt::SharedAtomic { var_idx, .. } => {
+            GpuStmt::GlobalVolatileLoad { dest, .. } => {
+                if *dest as usize >= k.locals.len() {
+                    return Err(GpuVerifyError {
+                        kernel: k.name.clone(),
+                        message: format!("local {dest} out of range (len {})", k.locals.len()),
+                    });
+                }
+            }
+            GpuStmt::SharedVolatileLoad { var_idx, dest, .. } => {
+                if *var_idx as usize >= module.shared_vars.len() {
+                    return Err(GpuVerifyError {
+                        kernel: k.name.clone(),
+                        message: format!("shared var {var_idx} out of range"),
+                    });
+                }
+                if *dest as usize >= k.locals.len() {
+                    return Err(GpuVerifyError {
+                        kernel: k.name.clone(),
+                        message: format!("local {dest} out of range (len {})", k.locals.len()),
+                    });
+                }
+            }
+            GpuStmt::SharedStore { var_idx, .. }
+            | GpuStmt::SharedVolatileStore { var_idx, .. }
+            | GpuStmt::SharedAtomic { var_idx, .. } => {
                 if *var_idx as usize >= module.shared_vars.len() {
                     return Err(GpuVerifyError {
                         kernel: k.name.clone(),
@@ -238,6 +264,7 @@ fn verify_stmts(
             | GpuStmt::CallStackStore { .. }
             | GpuStmt::ArgRegStore { .. }
             | GpuStmt::GlobalStore { .. }
+            | GpuStmt::GlobalVolatileStore { .. }
             | GpuStmt::GlobalAtomic { .. }
             | GpuStmt::Return => {}
         }

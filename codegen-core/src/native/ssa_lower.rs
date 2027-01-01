@@ -787,9 +787,15 @@ impl<'a> FunctionLowerer<'a> {
                         scan_expr(val, ub, db, n_locals);
                         mark_def(db, *idx, n_locals);
                     }
-                    Op::Store { ptr, val, .. } | Op::SimdStoreLane { ptr, vec: val, .. } => {
+                    Op::Store { ptr, val, .. }
+                    | Op::VolatileStore { ptr, val, .. }
+                    | Op::SimdStoreLane { ptr, vec: val, .. } => {
                         scan_expr(ptr, ub, db, n_locals);
                         scan_expr(val, ub, db, n_locals);
+                    }
+                    Op::VolatileLoad { ptr, dst, .. } => {
+                        scan_expr(ptr, ub, db, n_locals);
+                        mark_def(db, *dst, n_locals);
                     }
                     Op::Call { args, .. } | Op::Throw { args, .. } => {
                         for a in args {
@@ -1239,6 +1245,60 @@ impl<'a> FunctionLowerer<'a> {
                     MemType::F64 => P::NativeStoreF64 { offset: off },
                     MemType::Ptr => P::NativeStorePtr { offset: off },
                     MemType::V128 => P::NativeStoreV128 { offset: off },
+                };
+                self.emit_prim_void(prim, &[p, v])?;
+                Ok(false)
+            }
+            Op::VolatileLoad { ptr, ty, dst } => {
+                let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr, 0);
+                let (p, _) = self.lower_expr(base_ptr)?;
+                let off = i32::try_from(folded_off)
+                    .map_err(|_| bad("native volatile load offset overflow"))?;
+                let (prim, res_ty) = match ty {
+                    MemType::I8 => (P::NativeVolatileLoadI8S { offset: off }, SsaType::I32),
+                    MemType::U8 => (P::NativeVolatileLoadI8U { offset: off }, SsaType::I32),
+                    MemType::I16 => (P::NativeVolatileLoadI16S { offset: off }, SsaType::I32),
+                    MemType::U16 => (P::NativeVolatileLoadI16U { offset: off }, SsaType::I32),
+                    MemType::I32 => (P::NativeVolatileLoadI32 { offset: off }, SsaType::I32),
+                    MemType::I64 => (P::NativeVolatileLoadI64 { offset: off }, SsaType::I64),
+                    MemType::F32 => (P::NativeVolatileLoadF32 { offset: off }, SsaType::F32),
+                    MemType::F64 => (P::NativeVolatileLoadF64 { offset: off }, SsaType::F64),
+                    MemType::Ptr => (P::NativeVolatileLoadPtr { offset: off }, native_ptr_type()),
+                    MemType::V128 => (P::NativeVolatileLoadV128 { offset: off }, SsaType::V128),
+                };
+                let v = self.emit_prim(prim, &[p], res_ty)?;
+                let slot = self
+                    .env
+                    .get_mut(*dst as usize)
+                    .ok_or(bad("volatile load dst out of range"))?;
+                *slot = v;
+                Ok(false)
+            }
+            Op::VolatileStore { ptr, ty, val } => {
+                if let Expr::ExternGlobalAddr(i) = ptr {
+                    if !self
+                        .module
+                        .extern_globals
+                        .get(*i as usize)
+                        .is_some_and(|g| g.mutable)
+                    {
+                        return Err(bad("invalid external volatile store"));
+                    }
+                }
+                let (base_ptr, folded_off) = Self::decompose_ptr_offset(ptr, 0);
+                let (p, _) = self.lower_expr(base_ptr)?;
+                let (v, _) = self.lower_expr(val)?;
+                let off = i32::try_from(folded_off)
+                    .map_err(|_| bad("native volatile store offset overflow"))?;
+                let prim = match ty {
+                    MemType::I8 | MemType::U8 => P::NativeVolatileStoreI8 { offset: off },
+                    MemType::I16 | MemType::U16 => P::NativeVolatileStoreI16 { offset: off },
+                    MemType::I32 => P::NativeVolatileStoreI32 { offset: off },
+                    MemType::I64 => P::NativeVolatileStoreI64 { offset: off },
+                    MemType::F32 => P::NativeVolatileStoreF32 { offset: off },
+                    MemType::F64 => P::NativeVolatileStoreF64 { offset: off },
+                    MemType::Ptr => P::NativeVolatileStorePtr { offset: off },
+                    MemType::V128 => P::NativeVolatileStoreV128 { offset: off },
                 };
                 self.emit_prim_void(prim, &[p, v])?;
                 Ok(false)

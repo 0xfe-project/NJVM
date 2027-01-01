@@ -141,7 +141,8 @@ impl<'a> Arm64Backend<'a> {
                 c,
                 ..
             } => self.lower_simd_ternary_native(*opcode, *dst, *a, *b, *c),
-            MachineInstKind::SimdLoad { opcode, dst, addr } => {
+            MachineInstKind::SimdLoad { opcode, dst, addr }
+            | MachineInstKind::SimdVolatileLoad { opcode, dst, addr } => {
                 self.lower_simd_load_native(*opcode, *dst, *addr)
             }
             MachineInstKind::SimdLoadLane {
@@ -151,7 +152,8 @@ impl<'a> Arm64Backend<'a> {
                 addr,
                 vector,
             } => self.lower_simd_load_lane_native(*opcode, *lane, *dst, *addr, *vector),
-            MachineInstKind::SimdStore { opcode, addr, src } => {
+            MachineInstKind::SimdStore { opcode, addr, src }
+            | MachineInstKind::SimdVolatileStore { opcode, addr, src } => {
                 self.lower_simd_store_native(*opcode, *addr, *src)
             }
             MachineInstKind::SimdStoreLane {

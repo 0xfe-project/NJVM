@@ -3735,3 +3735,99 @@ fn optimize_preserves_block_ops_allocation() {
         "test should exercise at least one in-place removal/fusion"
     );
 }
+
+#[test]
+fn volatile_load_and_store_block_forwarding_and_load_reuse() {
+    let addr = MachineAddr {
+        base: MachineReg(1),
+        offset: 80,
+    };
+    let mut program = MachineProgram {
+        entry: MachineBlockId(0),
+        fp_reg_init_widths: collections::vec![],
+        blocks: collections::vec![MachineBlock {
+            id: MachineBlockId(0),
+            params: collections::Vec::new(),
+            ops: collections::vec![
+                // Store r4 into [r1+80], then VolatileLoad/VolatileStore, then Load [r1+80]
+                MachineInst {
+                    kind: MachineInstKind::Store {
+                        ty: MachineStorageType::GpWord,
+                        addr,
+                        width: MachineMemWidth::U64,
+                        src: MachineValue::Reg(MachineReg(4)),
+                    },
+                },
+                MachineInst {
+                    kind: MachineInstKind::VolatileStore {
+                        ty: MachineStorageType::GpWord,
+                        addr,
+                        width: MachineMemWidth::U64,
+                        src: MachineValue::Reg(MachineReg(5)),
+                    },
+                },
+                MachineInst {
+                    kind: MachineInstKind::VolatileStore {
+                        ty: MachineStorageType::GpWord,
+                        addr,
+                        width: MachineMemWidth::U64,
+                        src: MachineValue::Reg(MachineReg(6)),
+                    },
+                },
+                MachineInst {
+                    kind: MachineInstKind::VolatileLoad {
+                        ty: MachineStorageType::GpWord,
+                        dst: MachineReg(7),
+                        addr,
+                        width: MachineMemWidth::U64,
+                        extension: MachineLoadExtension::None,
+                    },
+                },
+                MachineInst {
+                    kind: MachineInstKind::VolatileLoad {
+                        ty: MachineStorageType::GpWord,
+                        dst: MachineReg(8),
+                        addr,
+                        width: MachineMemWidth::U64,
+                        extension: MachineLoadExtension::None,
+                    },
+                },
+                MachineInst {
+                    kind: MachineInstKind::Load {
+                        owner: MachineRegOwner::LinearValue,
+                        ty: MachineStorageType::GpWord,
+                        dst: MachineReg(9),
+                        addr,
+                        width: MachineMemWidth::U64,
+                        extension: MachineLoadExtension::None,
+                    },
+                },
+            ],
+            terminator: MachineTerminator::Return,
+        }],
+    };
+
+    optimize(&mut program, test_config(7, 8, 12, 12, 0));
+
+    let ops = &program.blocks[0].ops;
+    let vstores = ops
+        .iter()
+        .filter(|i| matches!(i.kind, MachineInstKind::VolatileStore { .. }))
+        .count();
+    let vloads = ops
+        .iter()
+        .filter(|i| matches!(i.kind, MachineInstKind::VolatileLoad { .. }))
+        .count();
+    assert_eq!(vstores, 2, "both VolatileStore ops must survive peephole");
+    assert_eq!(vloads, 2, "both VolatileLoad ops must survive peephole");
+    assert!(
+        ops.iter().any(|i| matches!(
+            i.kind,
+            MachineInstKind::Load {
+                dst: MachineReg(9),
+                ..
+            }
+        )),
+        "normal Load after volatile barrier must not be forwarded"
+    );
+}

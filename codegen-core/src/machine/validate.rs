@@ -829,6 +829,27 @@ impl MachineProgram {
                 self.validate_value(*init_val, config)?;
                 self.validate_value(*delta, config)?;
             }
+            MachineInstKind::VolatileLoad { ty, dst, addr, .. } => {
+                self.validate_reg(*dst, config)?;
+                self.validate_addr(*addr, config)?;
+                self.validate_reg_storage_type(*dst, *ty, config)?;
+            }
+            MachineInstKind::VolatileStore { ty, addr, src, .. } => {
+                self.validate_addr(*addr, config)?;
+                self.validate_value(*src, config)?;
+                if let MachineValue::Reg(src_reg) = src {
+                    self.validate_reg_storage_type(*src_reg, *ty, config)?;
+                }
+            }
+            MachineInstKind::SimdVolatileLoad { dst, addr, .. } => {
+                self.validate_reg(*dst, config)?;
+                self.validate_reg_storage_type(*dst, MachineStorageType::V128, config)?;
+                self.validate_addr(*addr, config)?;
+            }
+            MachineInstKind::SimdVolatileStore { addr, src, .. } => {
+                self.validate_addr(*addr, config)?;
+                self.validate_value(*src, config)?;
+            }
             MachineInstKind::AtomicLoad { dst, addr, .. } => {
                 self.validate_reg(*dst, config)?;
                 self.validate_reg(addr.base, config)?;
@@ -1192,10 +1213,16 @@ impl MachineProgram {
 
         for inst in &block.ops {
             let frame_pointer_is_value = match &inst.kind {
-                MachineInstKind::Load { .. } => false,
-                MachineInstKind::Store { src, .. } => machine_value_is_frame_pointer(*src),
-                MachineInstKind::SimdLoad { .. } => false,
-                MachineInstKind::SimdStore { src, .. } => machine_value_is_frame_pointer(*src),
+                MachineInstKind::Load { .. }
+                | MachineInstKind::VolatileLoad { .. }
+                | MachineInstKind::SimdLoad { .. }
+                | MachineInstKind::SimdVolatileLoad { .. } => false,
+                MachineInstKind::Store { src, .. }
+                | MachineInstKind::VolatileStore { src, .. }
+                | MachineInstKind::SimdStore { src, .. }
+                | MachineInstKind::SimdVolatileStore { src, .. } => {
+                    machine_value_is_frame_pointer(*src)
+                }
                 MachineInstKind::SimdLoadLane { vector, .. }
                 | MachineInstKind::SimdStoreLane { vector, .. } => {
                     machine_value_is_frame_pointer(*vector)
@@ -1469,6 +1496,8 @@ fn validate_32bit_gp_target_inst(
         MachineInstKind::Move { ty, .. }
         | MachineInstKind::Load { ty, .. }
         | MachineInstKind::Store { ty, .. }
+        | MachineInstKind::VolatileLoad { ty, .. }
+        | MachineInstKind::VolatileStore { ty, .. }
         | MachineInstKind::Select { ty, .. }
             if matches!(ty, MachineStorageType::GpI64) =>
         {

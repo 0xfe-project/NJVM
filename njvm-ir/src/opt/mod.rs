@@ -1275,4 +1275,130 @@ mod tests {
         optimize_module(&mut m, Level::O2);
         crate::verify_module(&m).expect("module must verify after inlining Op::Atomic");
     }
+
+    #[test]
+    fn volatile_load_not_hoisted_from_loop_at_o1_and_o2() {
+        for level in [Level::O1, Level::O2] {
+            let mut f = Function::new(
+                vec![Type::Ptr, Type::I32],
+                vec![Type::I32],
+                vec![Type::I32, Type::I32],
+            );
+            // local 0 = ptr, local 1 = n, local 2 = i, local 3 = tmp
+            f.body = vec![
+                set(2, i32c(0)),
+                Op::Jmp { target: 1 },
+                label(1),
+                Op::VolatileLoad {
+                    ptr: read(0),
+                    ty: MemType::I32,
+                    dst: 3,
+                },
+                set(2, bin(BinaryOp::Add, read(2), i32c(1))),
+                Op::JmpIf {
+                    cond: bin(BinaryOp::Lt, read(2), read(1)),
+                    target: 1,
+                },
+                Op::Return {
+                    vals: vec![read(3)],
+                },
+            ];
+            let mut m = module_of(vec![f]);
+            m.target_layout = crate::TargetLayout::linux_x86_64();
+            crate::verify_module(&m).unwrap();
+            optimize_module(&mut m, level);
+            crate::verify_module(&m).unwrap();
+            let ops = &m.functions[0].body;
+            let hdr = ops
+                .iter()
+                .position(|o| matches!(o, Op::Label { id: 1, .. }))
+                .expect("loop header must remain");
+            let vload = ops
+                .iter()
+                .position(|o| matches!(o, Op::VolatileLoad { .. }))
+                .expect("VolatileLoad must not be eliminated");
+            assert!(
+                vload > hdr,
+                "VolatileLoad must not be hoisted before loop header at {level:?}: {ops:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn volatile_stores_not_merged_and_no_forwarding_at_o1_and_o2() {
+        for level in [Level::O1, Level::O2] {
+            let mut f = Function::new(
+                vec![Type::Ptr, Type::Ptr],
+                vec![Type::I32],
+                vec![Type::I32, Type::I32, Type::I32],
+            );
+            // local 0 = vptr, local 1 = nptr
+            // local 2 = vread, local 3 = nread, local 4 = dead_vread
+            f.body = vec![
+                // Normal store to nptr = 7
+                store(MemType::I32, read(1), i32c(7)),
+                // Two consecutive volatile stores to the same address
+                Op::VolatileStore {
+                    ptr: read(0),
+                    ty: MemType::I32,
+                    val: i32c(11),
+                },
+                Op::VolatileStore {
+                    ptr: read(0),
+                    ty: MemType::I32,
+                    val: i32c(22),
+                },
+                // Volatile load from vptr (must NOT be forwarded as 22)
+                Op::VolatileLoad {
+                    ptr: read(0),
+                    ty: MemType::I32,
+                    dst: 2,
+                },
+                // Dead volatile load (dst 4 never used; must NOT be eliminated)
+                Op::VolatileLoad {
+                    ptr: read(0),
+                    ty: MemType::I32,
+                    dst: 4,
+                },
+                // Normal load from nptr after volatile barrier (must NOT forward 7)
+                set(3, load(MemType::I32, read(1))),
+                Op::Return {
+                    vals: vec![bin(BinaryOp::Add, read(2), read(3))],
+                },
+            ];
+            let mut m = module_of(vec![f]);
+            m.target_layout = crate::TargetLayout::linux_x86_64();
+            crate::verify_module(&m).unwrap();
+            optimize_module(&mut m, level);
+            crate::verify_module(&m).unwrap();
+            let ops = &m.functions[0].body;
+            let vstores = ops
+                .iter()
+                .filter(|o| matches!(o, Op::VolatileStore { .. }))
+                .count();
+            let vloads = ops
+                .iter()
+                .filter(|o| matches!(o, Op::VolatileLoad { .. }))
+                .count();
+            assert_eq!(
+                vstores, 2,
+                "consecutive VolatileStore must not merge at {level:?}"
+            );
+            assert_eq!(
+                vloads, 2,
+                "VolatileLoad (including dead dst) must survive at {level:?}"
+            );
+            let has_normal_load = ops.iter().any(|o| {
+                let mut found = false;
+                crate::computed_goto::for_each_expr(o, &mut |e| {
+                    visit_expr(e, &mut |x| found |= matches!(x, Expr::Load { .. }));
+                });
+                found
+            });
+            assert!(
+                has_normal_load,
+                "normal load across volatile barrier must not be forwarded at {level:?}: {ops:#?}"
+            );
+        }
+    }
 }

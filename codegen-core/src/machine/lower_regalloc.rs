@@ -1215,8 +1215,12 @@ fn visit_inst_source_regs(kind: &MachineInstKind, mut visit: impl FnMut(MachineR
                 visit_value_reg(value_hi, &mut visit);
             }
         }
-        MachineInstKind::AtomicLoad { addr, .. } => visit(addr.base),
-        MachineInstKind::AtomicStore { addr, src, .. } => {
+        MachineInstKind::AtomicLoad { addr, .. }
+        | MachineInstKind::VolatileLoad { addr, .. }
+        | MachineInstKind::SimdVolatileLoad { addr, .. } => visit(addr.base),
+        MachineInstKind::AtomicStore { addr, src, .. }
+        | MachineInstKind::VolatileStore { addr, src, .. }
+        | MachineInstKind::SimdVolatileStore { addr, src, .. } => {
             visit(addr.base);
             visit_value_reg(src, &mut visit);
         }

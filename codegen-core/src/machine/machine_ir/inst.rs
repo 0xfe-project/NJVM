@@ -681,6 +681,35 @@ pub enum MachineInstKind {
         width: MachineMemWidth,
         src: MachineValue,
     },
+    /// Volatile scalar load: `dst <- volatile_load(addr)`.
+    /// Never eliminated, merged, hoisted, CSE'd, or forwarded.
+    VolatileLoad {
+        ty: MachineStorageType,
+        dst: MachineReg,
+        addr: MachineAddr,
+        width: MachineMemWidth,
+        extension: MachineLoadExtension,
+    },
+    /// Volatile scalar store: `volatile_store(addr, src)`.
+    /// Never eliminated, merged, hoisted, or forwarded.
+    VolatileStore {
+        ty: MachineStorageType,
+        addr: MachineAddr,
+        width: MachineMemWidth,
+        src: MachineValue,
+    },
+    /// Volatile SIMD v128 load.
+    SimdVolatileLoad {
+        opcode: u32,
+        dst: MachineReg,
+        addr: MachineAddr,
+    },
+    /// Volatile SIMD v128 store.
+    SimdVolatileStore {
+        opcode: u32,
+        addr: MachineAddr,
+        src: MachineValue,
+    },
     /// Atomic read-modify-write: `dst <- atomic_rmw(op, addr, src)`.
     ///
     /// `dst` receives the value observed before the modification.
@@ -887,6 +916,8 @@ impl MachineInstKind {
             | Self::SimdLoadLane { .. } => Some(MachineRegOwner::LinearValue),
             Self::ArrayLen { .. }
             | Self::AtomicLoad { .. }
+            | Self::VolatileLoad { .. }
+            | Self::SimdVolatileLoad { .. }
             | Self::AtomicRmw { .. }
             | Self::AtomicCmpxchg { .. }
             | Self::AtomicWait32 { .. }
@@ -921,6 +952,8 @@ impl MachineInstKind {
             | Self::ArrayInitData { .. }
             | Self::ArrayInitElem { .. }
             | Self::AtomicStore { .. }
+            | Self::VolatileStore { .. }
+            | Self::SimdVolatileStore { .. }
             | Self::AtomicFence => None,
             Self::SimdStore { .. } | Self::SimdStoreLane { .. } | Self::NativeMemcpy { .. } => None,
         }
@@ -978,6 +1011,8 @@ impl MachineInstKind {
             | Self::ConvertI64PairToFloat { dst, .. }
             | Self::ReinterpretI64PairToF64 { dst, .. }
             | Self::AtomicLoad { dst, .. }
+            | Self::VolatileLoad { dst, .. }
+            | Self::SimdVolatileLoad { dst, .. }
             | Self::AtomicRmw { dst, .. }
             | Self::AtomicCmpxchg { dst, .. }
             | Self::AtomicWait32 { dst, .. }
@@ -1041,6 +1076,8 @@ impl MachineInstKind {
             | Self::ArrayInitData { .. }
             | Self::ArrayInitElem { .. }
             | Self::AtomicStore { .. }
+            | Self::VolatileStore { .. }
+            | Self::SimdVolatileStore { .. }
             | Self::AtomicFence => {}
             Self::SimdStore { .. } | Self::SimdStoreLane { .. } | Self::NativeMemcpy { .. } => {}
         }

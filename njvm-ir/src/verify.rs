@@ -1268,6 +1268,22 @@ impl FnCx<'_, '_> {
                 self.check_extern_global_writable(ptr)?;
                 self.expect(val, store_types(*ty, layout))?;
             }
+            Op::VolatileLoad { ptr, ty, dst } => {
+                self.expect(ptr, self.env.mem_addr_types())?;
+                let got = self.local(*dst)?;
+                let expected = load_type(*ty);
+                if got != expected {
+                    return Err(VerifyErrorKind::TypeMismatch {
+                        expected: vec![expected],
+                        got,
+                    });
+                }
+            }
+            Op::VolatileStore { ptr, ty, val } => {
+                self.expect(ptr, self.env.mem_addr_types())?;
+                self.check_extern_global_writable(ptr)?;
+                self.expect(val, store_types(*ty, layout))?;
+            }
             Op::SimdStoreLane {
                 width_bits,
                 lane,

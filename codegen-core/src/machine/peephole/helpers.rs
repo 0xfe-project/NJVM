@@ -352,10 +352,14 @@ pub fn visit_source_values(kind: &MachineInstKind, mut f: impl FnMut(&MachineVal
                 f(value_hi);
             }
         }
-        MachineInstKind::AtomicLoad { addr, .. } => {
+        MachineInstKind::AtomicLoad { addr, .. }
+        | MachineInstKind::VolatileLoad { addr, .. }
+        | MachineInstKind::SimdVolatileLoad { addr, .. } => {
             f(&MachineValue::Reg(addr.base));
         }
-        MachineInstKind::AtomicStore { addr, src, .. } => {
+        MachineInstKind::AtomicStore { addr, src, .. }
+        | MachineInstKind::VolatileStore { addr, src, .. }
+        | MachineInstKind::SimdVolatileStore { addr, src, .. } => {
             f(&MachineValue::Reg(addr.base));
             f(src);
         }

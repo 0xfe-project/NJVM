@@ -417,8 +417,12 @@ fn rewrite_sources(kind: &mut MachineInstKind, aliases: &[Option<MachineReg>]) {
             }
         }
         MachineInstKind::StructNewDefault { .. } => {}
-        MachineInstKind::AtomicLoad { addr, .. } => rewrite_addr(addr, aliases),
-        MachineInstKind::AtomicStore { addr, src, .. } => {
+        MachineInstKind::AtomicLoad { addr, .. }
+        | MachineInstKind::VolatileLoad { addr, .. }
+        | MachineInstKind::SimdVolatileLoad { addr, .. } => rewrite_addr(addr, aliases),
+        MachineInstKind::AtomicStore { addr, src, .. }
+        | MachineInstKind::VolatileStore { addr, src, .. }
+        | MachineInstKind::SimdVolatileStore { addr, src, .. } => {
             rewrite_addr(addr, aliases);
             rewrite_value(src, aliases);
         }
