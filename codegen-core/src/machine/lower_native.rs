@@ -12,6 +12,9 @@
 //! `NativeFrameAddr`-relative frame slots using only public SSA instructions
 //! (`NativeFrameAddr`, `NativeLoad*`, `NativeStore*`) — no Wasm adapter ops.
 
+use alloc::collections::BinaryHeap;
+use core::cmp::Reverse;
+
 use crate::collections::{vec, Vec};
 use crate::error::WasmError;
 use crate::machine::machine_ir::{MachineFuncId, MachineModule, MachineModuleAbi};
@@ -654,6 +657,184 @@ fn intern_prim(pool: &mut Vec<P>, kind: P) -> Result<u32, WasmError> {
     Ok(idx as u32)
 }
 
+const SPILL_SLOT_BYTES: u32 = 16;
+
+struct SpillArea {
+    end: u32,
+}
+
+impl SpillArea {
+    fn reserve(&mut self) -> Result<u32, WasmError> {
+        let offset = self.end;
+        self.end = offset
+            .checked_add(SPILL_SLOT_BYTES)
+            .ok_or_else(|| WasmError::internal("native spill frame overflow"))?;
+        Ok(offset)
+    }
+}
+
+fn defining_blocks(program: &Program) -> Vec<usize> {
+    let mut defined_in = vec![usize::MAX; program.value_types.len()];
+    for (index, block) in program.blocks.iter().enumerate() {
+        for param in &block.params {
+            defined_in[param.0 as usize] = index;
+        }
+        for inst in &block.ops {
+            if inst.result.is_some() {
+                defined_in[inst.result.0 as usize] = index;
+            }
+        }
+    }
+    defined_in
+}
+
+fn predecessors(program: &Program) -> Vec<Vec<usize>> {
+    let mut preds = vec![Vec::new(); program.blocks.len()];
+    for (index, block) in program.blocks.iter().enumerate() {
+        let mut enter = |edge: &SsaEdge| preds[edge.target.as_usize()].push(index);
+        match &block.terminator {
+            SsaTerminator::Goto(edge) => enter(edge),
+            SsaTerminator::Branch {
+                then_edge,
+                else_edge,
+                ..
+            } => {
+                enter(then_edge);
+                enter(else_edge);
+            }
+            SsaTerminator::BrTable { entries, .. } => entries.iter().for_each(enter),
+            _ => {}
+        }
+    }
+    preds
+}
+
+struct BlockSpan {
+    value: usize,
+    first: usize,
+    last: usize,
+}
+
+fn spans_of_values_crossing_blocks(
+    program: &Program,
+    defined_in: &[usize],
+    mut uses: Vec<(usize, usize)>,
+) -> Vec<BlockSpan> {
+    let preds = predecessors(program);
+    let mut live_in_for = vec![usize::MAX; program.blocks.len()];
+    let mut pending = Vec::new();
+    let mut spans: Vec<BlockSpan> = Vec::new();
+    uses.sort_unstable();
+    for (value, using_block) in uses {
+        let defining_block = defined_in[value];
+        if spans.last().is_none_or(|span| span.value != value) {
+            spans.push(BlockSpan {
+                value,
+                first: defining_block,
+                last: defining_block,
+            });
+        }
+        let Some(span) = spans.last_mut() else {
+            continue;
+        };
+        pending.push(using_block);
+        while let Some(block) = pending.pop() {
+            if block == defining_block || live_in_for[block] == value {
+                continue;
+            }
+            live_in_for[block] = value;
+            span.first = span.first.min(block);
+            span.last = span.last.max(block);
+            pending.extend_from_slice(&preds[block]);
+        }
+    }
+    spans
+}
+
+/// A parameter is written on the edge into its block after every value the edge carries was
+/// read, so its lifetime starts with its block.
+fn assign_spill_slots(program: &Program, first_offset: u32) -> Result<(Vec<u32>, u32), WasmError> {
+    let value_count = program.value_types.len();
+    let defined_in = defining_blocks(program);
+    let mut last_use = vec![None; value_count];
+    let mut crossing_uses = Vec::new();
+    for (index, block) in program.blocks.iter().enumerate() {
+        let mut observe = |value: SsaValue, at: usize| {
+            let value = value.0 as usize;
+            if defined_in[value] == index {
+                last_use[value] = Some(at);
+            } else {
+                crossing_uses.push((value, index));
+            }
+        };
+        for (at, inst) in block.ops.iter().enumerate() {
+            visit_inst_uses(inst, program, block, |value| observe(value, at));
+        }
+        visit_term_uses(&block.terminator, |value| observe(value, block.ops.len()));
+    }
+
+    let mut area = SpillArea { end: first_offset };
+    let mut slots = vec![first_offset; value_count];
+    let mut is_confined = vec![true; value_count];
+    let mut spans = spans_of_values_crossing_blocks(program, &defined_in, crossing_uses);
+    spans.sort_unstable_by_key(|span| span.first);
+    let mut occupied: BinaryHeap<Reverse<(usize, u32)>> = Default::default();
+    for span in spans {
+        is_confined[span.value] = false;
+        let reusable = occupied
+            .peek()
+            .is_some_and(|&Reverse((last, _))| last < span.first);
+        let slot = match reusable.then(|| occupied.pop()).flatten() {
+            Some(Reverse((_, slot))) => slot,
+            None => area.reserve()?,
+        };
+        slots[span.value] = slot;
+        occupied.push(Reverse((span.last, slot)));
+    }
+
+    let mut confined_slots: Vec<u32> = Vec::new();
+    let mut free = Vec::new();
+    for block in &program.blocks {
+        free.clone_from(&confined_slots);
+        let mut take = |free: &mut Vec<u32>| match free.pop() {
+            Some(slot) => Ok(slot),
+            None => area.reserve().inspect(|&slot| confined_slots.push(slot)),
+        };
+        for param in &block.params {
+            let param = param.0 as usize;
+            if is_confined[param] {
+                slots[param] = take(&mut free)?;
+            }
+        }
+        for param in &block.params {
+            let param = param.0 as usize;
+            if is_confined[param] && last_use[param].is_none() {
+                free.push(slots[param]);
+            }
+        }
+        for (at, inst) in block.ops.iter().enumerate() {
+            visit_inst_uses(inst, program, block, |value| {
+                let value = value.0 as usize;
+                if is_confined[value] && last_use[value] == Some(at) {
+                    last_use[value] = None;
+                    free.push(slots[value]);
+                }
+            });
+            if !inst.result.is_some() {
+                continue;
+            }
+            let result = inst.result.0 as usize;
+            if is_confined[result] {
+                slots[result] = take(&mut free)?;
+                if last_use[result].is_none() {
+                    free.push(slots[result]);
+                }
+            }
+        }
+    }
+    Ok((slots, area.end))
+}
+
 /// Legalize a public SSA program so every block stays within the target's
 /// dynamic register budget.
 ///
@@ -677,16 +858,7 @@ fn legalize_native_ssa_for_reg_budget(
         return Ok((program, user_frame_bytes, vec![None; entry_param_count]));
     }
 
-    // Assign a 16-byte aligned frame slot to every original SSA value.
-    let mut next_offset = (user_frame_bytes + 15) & !15;
-    let orig_val_count = program.value_types.len();
-    let mut val_slot: Vec<u32> = Vec::with_capacity(orig_val_count);
-    for _ in 0..orig_val_count {
-        val_slot.push(next_offset);
-        next_offset = next_offset
-            .checked_add(16)
-            .ok_or_else(|| WasmError::internal("native spill frame overflow"))?;
-    }
+    let (val_slot, mut next_offset) = assign_spill_slots(&program, (user_frame_bytes + 15) & !15)?;
 
     // Build a fresh public SSA program with empty non-entry block params (values
     // flow across edges through their assigned frame slots).

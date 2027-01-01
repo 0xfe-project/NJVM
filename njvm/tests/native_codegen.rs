@@ -884,6 +884,94 @@ int main(void) {
     });
 }
 
+const HELD_AT_ONCE: u32 = 40;
+const ROUNDS: u32 = 20;
+
+fn recurses_after_many_short_lived_values() -> Function {
+    let (times, total, held) = (0, 1, 2);
+    let sum = |lhs, rhs| Expr::binary(BinaryOp::Add, lhs, rhs, Type::I64);
+    let is_last = Expr::binary(
+        BinaryOp::Eq,
+        Expr::LocalGet(times),
+        constant(Type::I32, 0),
+        Type::I32,
+    );
+    let mut body = list([Op::JmpIf {
+        cond: is_last,
+        target: 1,
+    }]);
+    for _ in 0..ROUNDS {
+        body.extend((0..HELD_AT_ONCE).map(|i| Op::LocalSet {
+            idx: held + i,
+            val: sum(
+                load(MemType::I64, Expr::LocalGet(total)),
+                constant(Type::I64, i64::from(i)),
+            ),
+        }));
+        body.push(Op::Store {
+            ty: MemType::I64,
+            ptr: Expr::LocalGet(total),
+            val: (held..held + HELD_AT_ONCE)
+                .map(Expr::LocalGet)
+                .reduce(sum)
+                .unwrap(),
+            offset: 0,
+            align: 8,
+        });
+    }
+    let one_less = Expr::binary(
+        BinaryOp::Sub,
+        Expr::LocalGet(times),
+        constant(Type::I32, 1),
+        Type::I32,
+    );
+    let deeper = Expr::Call {
+        func_idx: 0,
+        args: list([one_less, Expr::LocalGet(total)]),
+    };
+    body.extend([
+        Op::Return {
+            vals: list([Expr::binary(
+                BinaryOp::Add,
+                deeper,
+                constant(Type::I32, 1),
+                Type::I32,
+            )]),
+        },
+        Op::Label {
+            id: 1,
+            params: list([]),
+        },
+        Op::Return {
+            vals: list([Expr::LocalGet(times)]),
+        },
+    ]);
+    Function {
+        params: list([Type::I32, Type::Ptr]),
+        locals: list((0..HELD_AT_ONCE).map(|_| Type::I64)),
+        results: list([Type::I32]),
+        body,
+    }
+}
+
+#[test]
+fn a_deep_recursion_keeps_stack_only_for_values_in_use() {
+    let driver = format!(
+        "int recurse(int, unsigned long long *);
+int main(void) {{
+  unsigned long long total = 3, expected = 3;
+  for (int i = 0; i < 2000 * {ROUNDS}; i++)
+    expected = expected * {HELD_AT_ONCE} + {HELD_AT_ONCE} * ({HELD_AT_ONCE} - 1) / 2;
+  if (recurse(2000, &total) != 2000) return 1;
+  return total != expected;
+}}
+"
+    );
+    run_everywhere("deep", &driver, |module| {
+        export(module, "recurse", recurses_after_many_short_lived_values());
+    });
+}
+
 fn returns_a_value_after_two_branches_meet(
     computed: [Expr; 3],
     condition: Expr,
