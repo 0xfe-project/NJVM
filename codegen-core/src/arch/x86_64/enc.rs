@@ -806,6 +806,18 @@ pub(crate) fn lzcnt_rr_64(e: &mut TextEmitter, dst: X86Reg, src: X86Reg) {
     emit_modrm_rr(e, dst, src);
 }
 
+pub(crate) fn bswap_r32(e: &mut TextEmitter, reg: X86Reg) {
+    emit_rex_b(e, false, reg);
+    e.emit_u8(0x0F);
+    e.emit_u8(0xC8 + reg.idx3());
+}
+
+pub(crate) fn bswap_r64(e: &mut TextEmitter, reg: X86Reg) {
+    emit_rex_b(e, true, reg);
+    e.emit_u8(0x0F);
+    e.emit_u8(0xC8 + reg.idx3());
+}
+
 /// LZCNT r32, r/m32
 pub(crate) fn lzcnt_rr_32(e: &mut TextEmitter, dst: X86Reg, src: X86Reg) {
     e.emit_u8(0xF3);

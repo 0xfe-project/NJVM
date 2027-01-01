@@ -2675,6 +2675,12 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 self.core.text.emit_u32(enc::rbit_64(dst, *src));
                 self.core.text.emit_u32(enc::clz_64(dst, dst));
             }
+            (MachineIntWidth::I32, MachineIntUnaryOp::ByteSwap) => {
+                self.core.text.emit_u32(enc::rev_32(dst, *src));
+            }
+            (MachineIntWidth::I64, MachineIntUnaryOp::ByteSwap) => {
+                self.core.text.emit_u32(enc::rev_64(dst, *src));
+            }
             (MachineIntWidth::I32, MachineIntUnaryOp::Popcnt) => {
                 // FMOV D0, X_src (move GP to FP); CNT V0.8B; ADDV B0; UMOV Wd, V0.B[0]
                 let fp_scratch = self.fp_scratch.scoped_alloc();

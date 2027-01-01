@@ -178,7 +178,7 @@ impl<'a> Definitions<'a> {
         }
     }
 
-    fn masked(&self, args: [SsaOperand; 2]) -> Option<(SsaOperand, u64)> {
+    pub(crate) fn masked(&self, args: [SsaOperand; 2]) -> Option<(SsaOperand, u64)> {
         let [lhs, rhs] = args;
         match (self.constant(lhs), self.constant(rhs)) {
             (None, Some(mask)) => Some((lhs, mask)),

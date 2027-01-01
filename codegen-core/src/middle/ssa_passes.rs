@@ -404,6 +404,7 @@ pub(crate) fn is_strictly_pure_scalar(kind: &PrimitiveOpKind) -> bool {
             | P::I32Clz
             | P::I32Ctz
             | P::I32Popcnt
+            | P::I32ByteSwap
             | P::I32Eqz
             | P::I32Eq
             | P::I32Ne
@@ -432,6 +433,7 @@ pub(crate) fn is_strictly_pure_scalar(kind: &PrimitiveOpKind) -> bool {
             | P::I64Clz
             | P::I64Ctz
             | P::I64Popcnt
+            | P::I64ByteSwap
             | P::I64Eqz
             | P::I64Eq
             | P::I64Ne

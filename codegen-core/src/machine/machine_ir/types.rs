@@ -225,6 +225,7 @@ pub enum MachineIntUnaryOp {
     Clz,
     Ctz,
     Popcnt,
+    ByteSwap,
     Extend8S,
     Extend16S,
     Extend32S,

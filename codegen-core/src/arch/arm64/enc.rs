@@ -1135,6 +1135,14 @@ pub(crate) fn rbit_32(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
     data_proc_1src(0, 0b00000, 0b000000, rd, rn)
 }
 
+pub(crate) fn rev_32(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
+    data_proc_1src(0, 0b00000, 0b000010, rd, rn)
+}
+
+pub(crate) fn rev_64(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
+    data_proc_1src(1, 0b00000, 0b000011, rd, rn)
+}
+
 pub(crate) fn rbit_64(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
     data_proc_1src(1, 0b00000, 0b000000, rd, rn)
 }
