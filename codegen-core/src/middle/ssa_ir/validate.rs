@@ -377,7 +377,25 @@ fn validate_value_dominance(
                             | P::NativeStoreF64 { .. }
                             | P::NativeStorePtr { .. }
                             | P::NativeStoreV128 { .. }
-                            | P::NativeStoreLaneV128 { .. } => {
+                            | P::NativeStoreLaneV128 { .. }
+                            | P::NativeVolatileLoadI8S { .. }
+                            | P::NativeVolatileLoadI8U { .. }
+                            | P::NativeVolatileLoadI16S { .. }
+                            | P::NativeVolatileLoadI16U { .. }
+                            | P::NativeVolatileLoadI32 { .. }
+                            | P::NativeVolatileLoadI64 { .. }
+                            | P::NativeVolatileLoadF32 { .. }
+                            | P::NativeVolatileLoadF64 { .. }
+                            | P::NativeVolatileLoadPtr { .. }
+                            | P::NativeVolatileLoadV128 { .. }
+                            | P::NativeVolatileStoreI8 { .. }
+                            | P::NativeVolatileStoreI16 { .. }
+                            | P::NativeVolatileStoreI32 { .. }
+                            | P::NativeVolatileStoreI64 { .. }
+                            | P::NativeVolatileStoreF32 { .. }
+                            | P::NativeVolatileStoreF64 { .. }
+                            | P::NativeVolatileStorePtr { .. }
+                            | P::NativeVolatileStoreV128 { .. } => {
                                 use super::core::AddressSpace;
                                 let is_native_ptr = |ty: Option<&Type>| {
                                     matches!(
@@ -406,21 +424,37 @@ fn validate_value_dominance(
                                     | P::NativeLoadI32 { .. }
                                     | P::NativeStoreI8 { .. }
                                     | P::NativeStoreI16 { .. }
-                                    | P::NativeStoreI32 { .. } => Some(Type::I32),
-                                    P::NativeLoadI64 { .. } | P::NativeStoreI64 { .. } => {
-                                        Some(Type::I64)
-                                    }
-                                    P::NativeLoadF32 { .. } | P::NativeStoreF32 { .. } => {
-                                        Some(Type::F32)
-                                    }
-                                    P::NativeLoadF64 { .. } | P::NativeStoreF64 { .. } => {
-                                        Some(Type::F64)
-                                    }
+                                    | P::NativeStoreI32 { .. }
+                                    | P::NativeVolatileLoadI8S { .. }
+                                    | P::NativeVolatileLoadI8U { .. }
+                                    | P::NativeVolatileLoadI16S { .. }
+                                    | P::NativeVolatileLoadI16U { .. }
+                                    | P::NativeVolatileLoadI32 { .. }
+                                    | P::NativeVolatileStoreI8 { .. }
+                                    | P::NativeVolatileStoreI16 { .. }
+                                    | P::NativeVolatileStoreI32 { .. } => Some(Type::I32),
+                                    P::NativeLoadI64 { .. }
+                                    | P::NativeStoreI64 { .. }
+                                    | P::NativeVolatileLoadI64 { .. }
+                                    | P::NativeVolatileStoreI64 { .. } => Some(Type::I64),
+                                    P::NativeLoadF32 { .. }
+                                    | P::NativeStoreF32 { .. }
+                                    | P::NativeVolatileLoadF32 { .. }
+                                    | P::NativeVolatileStoreF32 { .. } => Some(Type::F32),
+                                    P::NativeLoadF64 { .. }
+                                    | P::NativeStoreF64 { .. }
+                                    | P::NativeVolatileLoadF64 { .. }
+                                    | P::NativeVolatileStoreF64 { .. } => Some(Type::F64),
                                     P::NativeLoadV128 { .. }
                                     | P::NativeLoadLaneV128 { .. }
                                     | P::NativeStoreV128 { .. }
-                                    | P::NativeStoreLaneV128 { .. } => Some(Type::V128),
-                                    P::NativeLoadPtr { .. } | P::NativeStorePtr { .. } => None,
+                                    | P::NativeStoreLaneV128 { .. }
+                                    | P::NativeVolatileLoadV128 { .. }
+                                    | P::NativeVolatileStoreV128 { .. } => Some(Type::V128),
+                                    P::NativeLoadPtr { .. }
+                                    | P::NativeStorePtr { .. }
+                                    | P::NativeVolatileLoadPtr { .. }
+                                    | P::NativeVolatileStorePtr { .. } => None,
                                     _ => unreachable!(),
                                 };
                                 let is_load = matches!(
@@ -436,6 +470,16 @@ fn validate_value_dominance(
                                         | P::NativeLoadPtr { .. }
                                         | P::NativeLoadV128 { .. }
                                         | P::NativeLoadLaneV128 { .. }
+                                        | P::NativeVolatileLoadI8S { .. }
+                                        | P::NativeVolatileLoadI8U { .. }
+                                        | P::NativeVolatileLoadI16S { .. }
+                                        | P::NativeVolatileLoadI16U { .. }
+                                        | P::NativeVolatileLoadI32 { .. }
+                                        | P::NativeVolatileLoadI64 { .. }
+                                        | P::NativeVolatileLoadF32 { .. }
+                                        | P::NativeVolatileLoadF64 { .. }
+                                        | P::NativeVolatileLoadPtr { .. }
+                                        | P::NativeVolatileLoadV128 { .. }
                                 );
                                 if is_load {
                                     let res_ty = program.value_types.get(result.0 as usize);

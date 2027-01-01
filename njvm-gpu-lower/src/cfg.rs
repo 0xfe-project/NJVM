@@ -33,6 +33,16 @@ pub enum FlatOp {
         offset: u32,
         align: u32,
     },
+    VolatileLoad {
+        ptr: Expr,
+        ty: njvm_ir::MemType,
+        dst: u32,
+    },
+    VolatileStore {
+        ptr: Expr,
+        ty: njvm_ir::MemType,
+        val: Expr,
+    },
     Atomic {
         op: njvm_ir::AtomicOp,
         width: u8,
@@ -541,6 +551,23 @@ impl<'a> FlattenCtx<'a> {
                         val: v,
                         offset: *offset,
                         align: *align,
+                    });
+                }
+                Op::VolatileLoad { ptr, ty, dst } => {
+                    let p = self.purify_expr(ptr);
+                    self.cur_ops.push(FlatOp::VolatileLoad {
+                        ptr: p,
+                        ty: *ty,
+                        dst: *dst,
+                    });
+                }
+                Op::VolatileStore { ptr, ty, val } => {
+                    let p = self.purify_expr(ptr);
+                    let v = self.purify_expr(val);
+                    self.cur_ops.push(FlatOp::VolatileStore {
+                        ptr: p,
+                        ty: *ty,
+                        val: v,
                     });
                 }
                 Op::Atomic {

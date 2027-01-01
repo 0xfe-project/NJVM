@@ -155,6 +155,24 @@ impl Effect {
             | P::NativeAtomicStore { .. }
             | P::NativeAtomicRmw { .. }
             | P::NativeAtomicCmpxchg { .. } => Self::atomic(AtomicOrder::SeqCst),
+            P::NativeVolatileLoadI8S { .. }
+            | P::NativeVolatileLoadI8U { .. }
+            | P::NativeVolatileLoadI16S { .. }
+            | P::NativeVolatileLoadI16U { .. }
+            | P::NativeVolatileLoadI32 { .. }
+            | P::NativeVolatileLoadI64 { .. }
+            | P::NativeVolatileLoadF32 { .. }
+            | P::NativeVolatileLoadF64 { .. }
+            | P::NativeVolatileLoadPtr { .. }
+            | P::NativeVolatileLoadV128 { .. }
+            | P::NativeVolatileStoreI8 { .. }
+            | P::NativeVolatileStoreI16 { .. }
+            | P::NativeVolatileStoreI32 { .. }
+            | P::NativeVolatileStoreI64 { .. }
+            | P::NativeVolatileStoreF32 { .. }
+            | P::NativeVolatileStoreF64 { .. }
+            | P::NativeVolatileStorePtr { .. }
+            | P::NativeVolatileStoreV128 { .. } => Self::atomic(AtomicOrder::Relaxed),
             P::OrderedFence { order } => Self::atomic(*order),
             P::NativeMemcpy { .. }
             | P::MemoryFill { .. }

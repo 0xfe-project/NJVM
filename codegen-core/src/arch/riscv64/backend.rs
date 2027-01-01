@@ -1132,10 +1132,26 @@ impl<'a> Riscv64Backend<'a> {
                 width,
                 extension,
                 ..
+            }
+            | MachineInstKind::VolatileLoad {
+                dst,
+                addr,
+                width,
+                extension,
+                ..
             } => self.lower_load(*dst, *addr, *width, *extension),
             MachineInstKind::Store {
                 addr, width, src, ..
+            }
+            | MachineInstKind::VolatileStore {
+                addr, width, src, ..
             } => self.lower_store(*addr, *width, *src),
+            MachineInstKind::SimdVolatileLoad { .. }
+            | MachineInstKind::SimdVolatileStore { .. } => {
+                return Err(WasmError::internal(
+                    "SIMD volatile instructions not yet implemented on riscv64",
+                ))
+            }
             MachineInstKind::IndexedLoad {
                 dst,
                 base,

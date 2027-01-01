@@ -108,7 +108,10 @@ fn op_has_call_c(op: &Op) -> bool {
         Op::CallC { .. } | Op::CallCIndirect { .. } => true,
         Op::JmpIf { cond, .. } | Op::GotoIndirect { target: cond } => expr_has_call_c(cond),
         Op::BrTable { index, .. } => expr_has_call_c(index),
-        Op::Store { ptr, val, .. } => expr_has_call_c(ptr) || expr_has_call_c(val),
+        Op::Store { ptr, val, .. } | Op::VolatileStore { ptr, val, .. } => {
+            expr_has_call_c(ptr) || expr_has_call_c(val)
+        }
+        Op::VolatileLoad { ptr, .. } => expr_has_call_c(ptr),
         Op::SimdStoreLane { ptr, vec, .. } => expr_has_call_c(ptr) || expr_has_call_c(vec),
         Op::Block { body } | Op::Loop { body } => ops_have_call_c(body),
         Op::If {
@@ -850,6 +853,15 @@ impl<'a> FnLowerer<'a> {
                     offset,
                     align,
                 });
+            }
+            Op::VolatileLoad { ptr, ty, dst } => {
+                let ptr = self.lower_expr(ptr, out)?;
+                out.push(Op::VolatileLoad { ptr, ty, dst });
+            }
+            Op::VolatileStore { ptr, ty, val } => {
+                let ptr = self.lower_expr(ptr, out)?;
+                let val = self.lower_expr(val, out)?;
+                out.push(Op::VolatileStore { ptr, ty, val });
             }
             Op::SimdStoreLane {
                 width_bits,

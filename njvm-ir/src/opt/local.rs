@@ -438,6 +438,8 @@ pub(crate) fn clobbers_memory(o: &Op) -> bool {
             | Op::MemoryInit { .. }
             | Op::MemoryGrow { .. }
             | Op::Atomic { .. }
+            | Op::VolatileLoad { .. }
+            | Op::VolatileStore { .. }
             | Op::GpuBarrier { .. }
             | Op::Setjmp { .. }
             | Op::Longjmp { .. }

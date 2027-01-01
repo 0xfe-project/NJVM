@@ -87,6 +87,9 @@ impl FeatureFlags {
                 GpuStmt::ArgRegStore { val, .. } => self.scan_expr(val),
                 GpuStmt::GlobalStore {
                     addr, val, width, ..
+                }
+                | GpuStmt::GlobalVolatileStore {
+                    addr, val, width, ..
                 } => {
                     self.note_width(*width);
                     self.scan_expr(addr);
@@ -97,10 +100,26 @@ impl FeatureFlags {
                     val,
                     width,
                     ..
+                }
+                | GpuStmt::SharedVolatileStore {
+                    byte_offset,
+                    val,
+                    width,
+                    ..
                 } => {
                     self.note_width(*width);
                     self.scan_expr(byte_offset);
                     self.scan_expr(val);
+                }
+                GpuStmt::GlobalVolatileLoad { addr, width, .. } => {
+                    self.note_width(*width);
+                    self.scan_expr(addr);
+                }
+                GpuStmt::SharedVolatileLoad {
+                    byte_offset, width, ..
+                } => {
+                    self.note_width(*width);
+                    self.scan_expr(byte_offset);
                 }
                 GpuStmt::GlobalAtomic {
                     width,
@@ -311,7 +330,8 @@ fn analyze_ro_params(k: &GpuKernelFn) -> Vec<bool> {
                     scan_expr(index, loaded);
                     scan_expr(val, loaded);
                 }
-                GpuStmt::GlobalStore { addr, val, .. } => {
+                GpuStmt::GlobalStore { addr, val, .. }
+                | GpuStmt::GlobalVolatileStore { addr, val, .. } => {
                     if let Some(p) = extract_param_base(addr) {
                         if let Some(w) = written.get_mut(p as usize) {
                             *w = true;
@@ -322,9 +342,23 @@ fn analyze_ro_params(k: &GpuKernelFn) -> Vec<bool> {
                 }
                 GpuStmt::SharedStore {
                     byte_offset, val, ..
+                }
+                | GpuStmt::SharedVolatileStore {
+                    byte_offset, val, ..
                 } => {
                     scan_expr(byte_offset, loaded);
                     scan_expr(val, loaded);
+                }
+                GpuStmt::GlobalVolatileLoad { addr, .. } => {
+                    if let Some(p) = extract_param_base(addr) {
+                        if let Some(l) = loaded.get_mut(p as usize) {
+                            *l = true;
+                        }
+                    }
+                    scan_expr(addr, loaded);
+                }
+                GpuStmt::SharedVolatileLoad { byte_offset, .. } => {
+                    scan_expr(byte_offset, loaded);
                 }
                 GpuStmt::GlobalAtomic {
                     addr,
@@ -1163,6 +1197,154 @@ impl<'a> SpirvBuilder<'a> {
                     val_id = self.cast_scalar(val_id, val_ty, sv_decl.elem_ty);
                 }
                 push_inst(&mut self.func_body, OP_STORE, &[el_ptr, val_id]);
+            }
+            GpuStmt::GlobalVolatileLoad {
+                addr,
+                width,
+                align,
+                dest,
+            } => {
+                let addr_id = self.emit_expr(addr)?;
+                let mem_ty = self.mem_width_ty(*width);
+                let (_, ptr_st, ptr_el) = self.psb_wrapper(mem_ty);
+                let st_ptr = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_CONVERT_U_TO_PTR,
+                    &[ptr_st, st_ptr, addr_id],
+                );
+                let zero = self.const_u32(0);
+                let el_ptr = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_el, el_ptr, st_ptr, zero],
+                );
+                let raw = self.alloc_id();
+                let eff_align = (*align).max(width.byte_size());
+                push_inst(
+                    &mut self.func_body,
+                    OP_LOAD,
+                    &[
+                        mem_ty,
+                        raw,
+                        el_ptr,
+                        MEM_ACCESS_VOLATILE | MEM_ACCESS_ALIGNED,
+                        eff_align,
+                    ],
+                );
+                let val_id = self.widen_after_load(raw, *width);
+                let dst_var = self.local_vars[*dest as usize];
+                let dst_ty = self.kernel.locals[*dest as usize];
+                let v_ty = width.scalar_type();
+                let stored = if v_ty != dst_ty {
+                    self.cast_scalar(val_id, v_ty, dst_ty)
+                } else {
+                    val_id
+                };
+                push_inst(&mut self.func_body, OP_STORE, &[dst_var, stored]);
+            }
+            GpuStmt::SharedVolatileLoad {
+                var_idx,
+                byte_offset,
+                width,
+                dest,
+            } => {
+                let (wg_var, wg_elem_ty) = self.shared_vars[*var_idx as usize];
+                let sv_decl = &self.module.shared_vars[*var_idx as usize];
+                let off_u64 = self.emit_expr(byte_offset)?;
+                let elem_idx = self.shared_elem_index(off_u64, sv_decl.elem_ty.byte_size());
+                let ptr_wg_el = self.ptr_type(SC_WORKGROUP, wg_elem_ty);
+                let el_ptr = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_wg_el, el_ptr, wg_var, elem_idx],
+                );
+                let raw = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_LOAD,
+                    &[wg_elem_ty, raw, el_ptr, MEM_ACCESS_VOLATILE],
+                );
+                let want = width.scalar_type();
+                let val_id = if sv_decl.elem_ty != want {
+                    self.cast_scalar(raw, sv_decl.elem_ty, want)
+                } else {
+                    raw
+                };
+                let dst_var = self.local_vars[*dest as usize];
+                let dst_ty = self.kernel.locals[*dest as usize];
+                let stored = if want != dst_ty {
+                    self.cast_scalar(val_id, want, dst_ty)
+                } else {
+                    val_id
+                };
+                push_inst(&mut self.func_body, OP_STORE, &[dst_var, stored]);
+            }
+            GpuStmt::GlobalVolatileStore {
+                addr,
+                val,
+                width,
+                align,
+            } => {
+                let addr_id = self.emit_expr(addr)?;
+                let mut val_id = self.emit_expr(val)?;
+                let mem_ty = self.mem_width_ty(*width);
+                val_id = self.narrow_for_store(val_id, *width);
+                let (_, ptr_st, ptr_el) = self.psb_wrapper(mem_ty);
+                let st_ptr = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_CONVERT_U_TO_PTR,
+                    &[ptr_st, st_ptr, addr_id],
+                );
+                let zero = self.const_u32(0);
+                let el_ptr = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_el, el_ptr, st_ptr, zero],
+                );
+                let eff_align = (*align).max(width.byte_size());
+                push_inst(
+                    &mut self.func_body,
+                    OP_STORE,
+                    &[
+                        el_ptr,
+                        val_id,
+                        MEM_ACCESS_VOLATILE | MEM_ACCESS_ALIGNED,
+                        eff_align,
+                    ],
+                );
+            }
+            GpuStmt::SharedVolatileStore {
+                var_idx,
+                byte_offset,
+                val,
+                width,
+            } => {
+                let (wg_var, wg_elem_ty) = self.shared_vars[*var_idx as usize];
+                let sv_decl = &self.module.shared_vars[*var_idx as usize];
+                let off_u64 = self.emit_expr(byte_offset)?;
+                let elem_idx = self.shared_elem_index(off_u64, sv_decl.elem_ty.byte_size());
+                let ptr_wg_el = self.ptr_type(SC_WORKGROUP, wg_elem_ty);
+                let el_ptr = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_ACCESS_CHAIN,
+                    &[ptr_wg_el, el_ptr, wg_var, elem_idx],
+                );
+                let mut val_id = self.emit_expr(val)?;
+                let val_ty = width.scalar_type();
+                if val_ty != sv_decl.elem_ty {
+                    val_id = self.cast_scalar(val_id, val_ty, sv_decl.elem_ty);
+                }
+                push_inst(
+                    &mut self.func_body,
+                    OP_STORE,
+                    &[el_ptr, val_id, MEM_ACCESS_VOLATILE],
+                );
             }
             GpuStmt::GlobalAtomic {
                 op,

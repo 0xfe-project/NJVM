@@ -2345,6 +2345,74 @@ impl Cx<'_, '_> {
                 return Err(EraseErrorKind::NeedsStackify)
             }
             Op::GotoIndirect { .. } => return Err(EraseErrorKind::UnloweredComputedGoto),
+            Op::VolatileLoad { ptr, ty, dst } => {
+                self.addr(s, ptr)?;
+                let m = memarg(0, 0);
+                match ty {
+                    MemType::I8 => {
+                        s.i32_load8_s(m);
+                    }
+                    MemType::U8 => {
+                        s.i32_load8_u(m);
+                    }
+                    MemType::I16 => {
+                        s.i32_load16_s(m);
+                    }
+                    MemType::U16 => {
+                        s.i32_load16_u(m);
+                    }
+                    MemType::I32 | MemType::Ptr => {
+                        s.i32_load(m);
+                    }
+                    MemType::I64 => {
+                        s.i64_load(m);
+                    }
+                    MemType::F32 => {
+                        s.f32_load(m);
+                    }
+                    MemType::F64 => {
+                        s.f64_load(m);
+                    }
+                    MemType::V128 => {
+                        s.v128_load(m);
+                    }
+                }
+                s.local_set(*dst);
+            }
+            Op::VolatileStore { ptr, ty, val } => {
+                self.addr(s, ptr)?;
+                let m = memarg(0, 0);
+                match ty {
+                    MemType::I8 | MemType::U8 => {
+                        self.expect_class(s, val, ValType::I32)?;
+                        s.i32_store8(m);
+                    }
+                    MemType::I16 | MemType::U16 => {
+                        self.expect_class(s, val, ValType::I32)?;
+                        s.i32_store16(m);
+                    }
+                    MemType::I32 | MemType::Ptr => {
+                        self.expect_class(s, val, ValType::I32)?;
+                        s.i32_store(m);
+                    }
+                    MemType::I64 => {
+                        self.expect_class(s, val, ValType::I64)?;
+                        s.i64_store(m);
+                    }
+                    MemType::F32 => {
+                        self.expect_class(s, val, ValType::F32)?;
+                        s.f32_store(m);
+                    }
+                    MemType::F64 => {
+                        self.expect_class(s, val, ValType::F64)?;
+                        s.f64_store(m);
+                    }
+                    MemType::V128 => {
+                        self.expect_class(s, val, ValType::V128)?;
+                        s.v128_store(m);
+                    }
+                }
+            }
             Op::Store { ty, ptr, val, offset, align } => {
                 self.addr(s, ptr)?;
                 let m = memarg(*offset, *align);

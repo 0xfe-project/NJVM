@@ -44,6 +44,8 @@ impl<'a> X86_64Backend<'a> {
             | MachineInstKind::SimdShuffle { .. }
             | MachineInstKind::SimdLoad { .. }
             | MachineInstKind::SimdStore { .. }
+            | MachineInstKind::SimdVolatileLoad { .. }
+            | MachineInstKind::SimdVolatileStore { .. }
             | MachineInstKind::SimdLoadLane { .. }
             | MachineInstKind::SimdStoreLane { .. } => self.lower_simd_inst_dispatch(inst),
             MachineInstKind::Move { dst, src, ty, .. } => self.lower_move(*ty, *dst, *src),
@@ -58,7 +60,14 @@ impl<'a> X86_64Backend<'a> {
             | MachineInstKind::AtomicWait32 { .. }
             | MachineInstKind::AtomicWait64 { .. }
             | MachineInstKind::AtomicNotify { .. } => self.lower_atomic(inst),
-                        MachineInstKind::Load {
+            MachineInstKind::Load {
+                dst,
+                addr,
+                width,
+                extension,
+                ..
+            }
+            | MachineInstKind::VolatileLoad {
                 dst,
                 addr,
                 width,
@@ -66,6 +75,12 @@ impl<'a> X86_64Backend<'a> {
                 ..
             } => self.lower_load(*dst, *addr, *width, *extension),
             MachineInstKind::Store {
+                ty: _,
+                addr,
+                width,
+                src,
+            }
+            | MachineInstKind::VolatileStore {
                 ty: _,
                 addr,
                 width,

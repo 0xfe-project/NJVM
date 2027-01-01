@@ -1420,6 +1420,26 @@ fn decode_one_op(r: &mut WordReader<'_>, exprs: &mut [Option<Expr>]) -> Result<O
                 val: take_expr(exprs, v)?,
             }
         }
+        OP_VOLATILE_LOAD => {
+            let ty = read_mem_type(&mut pr)?;
+            let ptr_id = pr.read_u32()?;
+            let dst = pr.read_u32()?;
+            Op::VolatileLoad {
+                ptr: take_expr(exprs, ptr_id)?,
+                ty,
+                dst,
+            }
+        }
+        OP_VOLATILE_STORE => {
+            let ty = read_mem_type(&mut pr)?;
+            let ptr_id = pr.read_u32()?;
+            let val_id = pr.read_u32()?;
+            Op::VolatileStore {
+                ptr: take_expr(exprs, ptr_id)?,
+                ty,
+                val: take_expr(exprs, val_id)?,
+            }
+        }
         OP_GPU_BARRIER => {
             let kw = pr.read_u32()?;
             let kind = decode_gpu_barrier_kind(kw)

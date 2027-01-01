@@ -228,6 +228,24 @@ macro_rules! for_each_primitive_op {
             NativeMemcpy { size: u32 } => (2, 0),
             NativeAtomicLoad { width: u8, offset: i32 } => (1, 1),
             NativeAtomicStore { width: u8, offset: i32 } => (2, 0),
+            NativeVolatileLoadI8S { offset: i32 } => (1, 1),
+            NativeVolatileLoadI8U { offset: i32 } => (1, 1),
+            NativeVolatileLoadI16S { offset: i32 } => (1, 1),
+            NativeVolatileLoadI16U { offset: i32 } => (1, 1),
+            NativeVolatileLoadI32 { offset: i32 } => (1, 1),
+            NativeVolatileLoadI64 { offset: i32 } => (1, 1),
+            NativeVolatileLoadF32 { offset: i32 } => (1, 1),
+            NativeVolatileLoadF64 { offset: i32 } => (1, 1),
+            NativeVolatileLoadPtr { offset: i32 } => (1, 1),
+            NativeVolatileLoadV128 { offset: i32 } => (1, 1),
+            NativeVolatileStoreI8 { offset: i32 } => (2, 0),
+            NativeVolatileStoreI16 { offset: i32 } => (2, 0),
+            NativeVolatileStoreI32 { offset: i32 } => (2, 0),
+            NativeVolatileStoreI64 { offset: i32 } => (2, 0),
+            NativeVolatileStoreF32 { offset: i32 } => (2, 0),
+            NativeVolatileStoreF64 { offset: i32 } => (2, 0),
+            NativeVolatileStorePtr { offset: i32 } => (2, 0),
+            NativeVolatileStoreV128 { offset: i32 } => (2, 0),
             NativeAtomicRmw { op: u8, width: u8, offset: i32 } => (2, 1),
             NativeAtomicCmpxchg { width: u8, offset: i32 } => (3, 1),
             I32Load { offset: u32, memidx: u32 } => (1, 1),
@@ -598,6 +616,11 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::NativeLoadI16S { .. }
         | PrimitiveOpKind::NativeLoadI16U { .. }
         | PrimitiveOpKind::NativeLoadI32 { .. }
+        | PrimitiveOpKind::NativeVolatileLoadI8S { .. }
+        | PrimitiveOpKind::NativeVolatileLoadI8U { .. }
+        | PrimitiveOpKind::NativeVolatileLoadI16S { .. }
+        | PrimitiveOpKind::NativeVolatileLoadI16U { .. }
+        | PrimitiveOpKind::NativeVolatileLoadI32 { .. }
         | PrimitiveOpKind::I32Load { .. }
         | PrimitiveOpKind::I32Load8S { .. }
         | PrimitiveOpKind::I32Load8U { .. }
@@ -606,6 +629,8 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
 
         PrimitiveOpKind::NativeLoadI64 { .. }
         | PrimitiveOpKind::NativeLoadPtr { .. }
+        | PrimitiveOpKind::NativeVolatileLoadI64 { .. }
+        | PrimitiveOpKind::NativeVolatileLoadPtr { .. }
         | PrimitiveOpKind::NativeFrameAddr { .. }
         | PrimitiveOpKind::NativeExternGlobalAddr { .. }
         | PrimitiveOpKind::NativeThreadLocalLookup { .. }
@@ -622,11 +647,15 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::I64Load32S { .. }
         | PrimitiveOpKind::I64Load32U { .. } => ValueType::I64,
 
-        PrimitiveOpKind::NativeLoadF32 { .. } | PrimitiveOpKind::F32Load { .. } => ValueType::F32,
-        PrimitiveOpKind::NativeLoadF64 { .. } | PrimitiveOpKind::F64Load { .. } => ValueType::F64,
-        PrimitiveOpKind::NativeLoadV128 { .. } | PrimitiveOpKind::NativeLoadLaneV128 { .. } => {
-            ValueType::V128
-        }
+        PrimitiveOpKind::NativeLoadF32 { .. }
+        | PrimitiveOpKind::NativeVolatileLoadF32 { .. }
+        | PrimitiveOpKind::F32Load { .. } => ValueType::F32,
+        PrimitiveOpKind::NativeLoadF64 { .. }
+        | PrimitiveOpKind::NativeVolatileLoadF64 { .. }
+        | PrimitiveOpKind::F64Load { .. } => ValueType::F64,
+        PrimitiveOpKind::NativeLoadV128 { .. }
+        | PrimitiveOpKind::NativeVolatileLoadV128 { .. }
+        | PrimitiveOpKind::NativeLoadLaneV128 { .. } => ValueType::V128,
 
         // Stores — no result
         PrimitiveOpKind::V128Store { .. }
@@ -651,6 +680,14 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::NativeStoreF32 { .. }
         | PrimitiveOpKind::NativeStoreF64 { .. }
         | PrimitiveOpKind::NativeStorePtr { .. }
+        | PrimitiveOpKind::NativeVolatileStoreI8 { .. }
+        | PrimitiveOpKind::NativeVolatileStoreI16 { .. }
+        | PrimitiveOpKind::NativeVolatileStoreI32 { .. }
+        | PrimitiveOpKind::NativeVolatileStoreI64 { .. }
+        | PrimitiveOpKind::NativeVolatileStoreF32 { .. }
+        | PrimitiveOpKind::NativeVolatileStoreF64 { .. }
+        | PrimitiveOpKind::NativeVolatileStorePtr { .. }
+        | PrimitiveOpKind::NativeVolatileStoreV128 { .. }
         | PrimitiveOpKind::I32Store { .. }
         | PrimitiveOpKind::I64Store { .. }
         | PrimitiveOpKind::F32Store { .. }

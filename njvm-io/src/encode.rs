@@ -814,6 +814,18 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             p.push(*align);
             OP_STORE
         }
+        Op::VolatileLoad { ptr, ty, dst } => {
+            p.push(encode_mem_type(*ty));
+            p.push(exprs.emit_expr(ptr));
+            p.push(*dst);
+            OP_VOLATILE_LOAD
+        }
+        Op::VolatileStore { ptr, ty, val } => {
+            p.push(encode_mem_type(*ty));
+            p.push(exprs.emit_expr(ptr));
+            p.push(exprs.emit_expr(val));
+            OP_VOLATILE_STORE
+        }
         Op::SimdStoreLane {
             width_bits,
             lane,

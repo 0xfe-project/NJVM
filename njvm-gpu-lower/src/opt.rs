@@ -216,15 +216,25 @@ fn count_local_reads_stmts(stmts: &[GpuStmt], counts: &mut [u32]) {
                 count_local_reads_expr(index, counts);
                 count_local_reads_expr(val, counts);
             }
-            GpuStmt::GlobalStore { addr, val, .. } => {
+            GpuStmt::GlobalStore { addr, val, .. }
+            | GpuStmt::GlobalVolatileStore { addr, val, .. } => {
                 count_local_reads_expr(addr, counts);
                 count_local_reads_expr(val, counts);
             }
             GpuStmt::SharedStore {
                 byte_offset, val, ..
+            }
+            | GpuStmt::SharedVolatileStore {
+                byte_offset, val, ..
             } => {
                 count_local_reads_expr(byte_offset, counts);
                 count_local_reads_expr(val, counts);
+            }
+            GpuStmt::GlobalVolatileLoad { addr, .. } => {
+                count_local_reads_expr(addr, counts);
+            }
+            GpuStmt::SharedVolatileLoad { byte_offset, .. } => {
+                count_local_reads_expr(byte_offset, counts);
             }
             GpuStmt::GlobalAtomic {
                 addr,
@@ -289,7 +299,9 @@ fn collect_written_locals(stmts: &[GpuStmt], written: &mut [bool]) {
                 }
             }
             GpuStmt::GlobalAtomic { dest: Some(d), .. }
-            | GpuStmt::SharedAtomic { dest: Some(d), .. } => {
+            | GpuStmt::SharedAtomic { dest: Some(d), .. }
+            | GpuStmt::GlobalVolatileLoad { dest: d, .. }
+            | GpuStmt::SharedVolatileLoad { dest: d, .. } => {
                 if let Some(w) = written.get_mut(*d as usize) {
                     *w = true;
                 }
@@ -683,15 +695,25 @@ fn fold_and_simplify_stmts(stmts: &mut [GpuStmt]) -> bool {
                 changed |= fold_expr(index);
                 changed |= fold_expr(val);
             }
-            GpuStmt::GlobalStore { addr, val, .. } => {
+            GpuStmt::GlobalStore { addr, val, .. }
+            | GpuStmt::GlobalVolatileStore { addr, val, .. } => {
                 changed |= fold_expr(addr);
                 changed |= fold_expr(val);
             }
             GpuStmt::SharedStore {
                 byte_offset, val, ..
+            }
+            | GpuStmt::SharedVolatileStore {
+                byte_offset, val, ..
             } => {
                 changed |= fold_expr(byte_offset);
                 changed |= fold_expr(val);
+            }
+            GpuStmt::GlobalVolatileLoad { addr, .. } => {
+                changed |= fold_expr(addr);
+            }
+            GpuStmt::SharedVolatileLoad { byte_offset, .. } => {
+                changed |= fold_expr(byte_offset);
             }
             GpuStmt::GlobalAtomic {
                 addr,
@@ -827,15 +849,29 @@ fn propagate_with_env(stmts: &mut [GpuStmt], env: &mut [Option<GpuExpr>]) -> boo
                 changed |= subst_expr(index, env);
                 changed |= subst_expr(val, env);
             }
-            GpuStmt::GlobalStore { addr, val, .. } => {
+            GpuStmt::GlobalStore { addr, val, .. }
+            | GpuStmt::GlobalVolatileStore { addr, val, .. } => {
                 changed |= subst_expr(addr, env);
                 changed |= subst_expr(val, env);
             }
             GpuStmt::SharedStore {
                 byte_offset, val, ..
+            }
+            | GpuStmt::SharedVolatileStore {
+                byte_offset, val, ..
             } => {
                 changed |= subst_expr(byte_offset, env);
                 changed |= subst_expr(val, env);
+            }
+            GpuStmt::GlobalVolatileLoad { addr, dest, .. } => {
+                changed |= subst_expr(addr, env);
+                invalidate_local(env, *dest);
+            }
+            GpuStmt::SharedVolatileLoad {
+                byte_offset, dest, ..
+            } => {
+                changed |= subst_expr(byte_offset, env);
+                invalidate_local(env, *dest);
             }
             GpuStmt::GlobalAtomic {
                 addr,
@@ -1206,15 +1242,33 @@ fn mark_used_stmts(stmts: &[GpuStmt], used: &mut [bool]) {
                 mark_used_expr(index, used);
                 mark_used_expr(val, used);
             }
-            GpuStmt::GlobalStore { addr, val, .. } => {
+            GpuStmt::GlobalStore { addr, val, .. }
+            | GpuStmt::GlobalVolatileStore { addr, val, .. } => {
                 mark_used_expr(addr, used);
                 mark_used_expr(val, used);
             }
             GpuStmt::SharedStore {
                 byte_offset, val, ..
+            }
+            | GpuStmt::SharedVolatileStore {
+                byte_offset, val, ..
             } => {
                 mark_used_expr(byte_offset, used);
                 mark_used_expr(val, used);
+            }
+            GpuStmt::GlobalVolatileLoad { addr, dest, .. } => {
+                mark_used_expr(addr, used);
+                if let Some(u) = used.get_mut(*dest as usize) {
+                    *u = true;
+                }
+            }
+            GpuStmt::SharedVolatileLoad {
+                byte_offset, dest, ..
+            } => {
+                mark_used_expr(byte_offset, used);
+                if let Some(u) = used.get_mut(*dest as usize) {
+                    *u = true;
+                }
             }
             GpuStmt::GlobalAtomic {
                 addr,
@@ -1327,15 +1381,29 @@ fn remap_stmts(stmts: &mut [GpuStmt], map: &[u32]) {
                 remap_expr(index, map);
                 remap_expr(val, map);
             }
-            GpuStmt::GlobalStore { addr, val, .. } => {
+            GpuStmt::GlobalStore { addr, val, .. }
+            | GpuStmt::GlobalVolatileStore { addr, val, .. } => {
                 remap_expr(addr, map);
                 remap_expr(val, map);
             }
             GpuStmt::SharedStore {
                 byte_offset, val, ..
+            }
+            | GpuStmt::SharedVolatileStore {
+                byte_offset, val, ..
             } => {
                 remap_expr(byte_offset, map);
                 remap_expr(val, map);
+            }
+            GpuStmt::GlobalVolatileLoad { addr, dest, .. } => {
+                remap_expr(addr, map);
+                *dest = map[*dest as usize];
+            }
+            GpuStmt::SharedVolatileLoad {
+                byte_offset, dest, ..
+            } => {
+                remap_expr(byte_offset, map);
+                *dest = map[*dest as usize];
             }
             GpuStmt::GlobalAtomic {
                 addr,
@@ -1562,6 +1630,30 @@ fn normalize_local_signedness(k: &mut GpuKernelFn) -> bool {
                     check_expr(byte_offset, locals, target, saw_cast);
                     check_expr(val, locals, target, saw_cast);
                 }
+                GpuStmt::GlobalVolatileStore { addr, val, .. } => {
+                    check_expr(addr, locals, target, saw_cast);
+                    check_expr(val, locals, target, saw_cast);
+                }
+                GpuStmt::SharedVolatileStore {
+                    byte_offset, val, ..
+                } => {
+                    check_expr(byte_offset, locals, target, saw_cast);
+                    check_expr(val, locals, target, saw_cast);
+                }
+                GpuStmt::GlobalVolatileLoad { addr, dest, .. } => {
+                    check_expr(addr, locals, target, saw_cast);
+                    if let Some(t) = target.get_mut(*dest as usize) {
+                        *t = None;
+                    }
+                }
+                GpuStmt::SharedVolatileLoad {
+                    byte_offset, dest, ..
+                } => {
+                    check_expr(byte_offset, locals, target, saw_cast);
+                    if let Some(t) = target.get_mut(*dest as usize) {
+                        *t = None;
+                    }
+                }
                 GpuStmt::GlobalAtomic {
                     addr,
                     val,
@@ -1718,6 +1810,22 @@ fn normalize_local_signedness(k: &mut GpuKernelFn) -> bool {
                 } => {
                     rewrite_expr(byte_offset, flip);
                     rewrite_expr(val, flip);
+                }
+                GpuStmt::GlobalVolatileStore { addr, val, .. } => {
+                    rewrite_expr(addr, flip);
+                    rewrite_expr(val, flip);
+                }
+                GpuStmt::SharedVolatileStore {
+                    byte_offset, val, ..
+                } => {
+                    rewrite_expr(byte_offset, flip);
+                    rewrite_expr(val, flip);
+                }
+                GpuStmt::GlobalVolatileLoad { addr, .. } => {
+                    rewrite_expr(addr, flip);
+                }
+                GpuStmt::SharedVolatileLoad { byte_offset, .. } => {
+                    rewrite_expr(byte_offset, flip);
                 }
                 GpuStmt::GlobalAtomic {
                     addr,

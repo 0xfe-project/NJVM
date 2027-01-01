@@ -1119,6 +1119,161 @@ impl<'a> BlockLowerContext<'a> {
                 });
                 LeafLowering::InPlace
             }
+            P::NativeVolatileLoadI8S { offset }
+            | P::NativeVolatileLoadI8U { offset }
+            | P::NativeVolatileLoadI16S { offset }
+            | P::NativeVolatileLoadI16U { offset }
+            | P::NativeVolatileLoadI32 { offset }
+            | P::NativeVolatileLoadI64 { offset }
+            | P::NativeVolatileLoadF32 { offset }
+            | P::NativeVolatileLoadF64 { offset }
+            | P::NativeVolatileLoadPtr { offset } => {
+                let pointer = single_arg(args)?.unwrap_value();
+                let base = self.use_native_memory_pointer(pointer)?;
+                let result = single_result(results)?;
+                let (ty, width, extension) = match op {
+                    P::NativeVolatileLoadI8S { .. } => (
+                        MachineStorageType::GpWord,
+                        MachineMemWidth::U8,
+                        MachineLoadExtension::SignExtend,
+                    ),
+                    P::NativeVolatileLoadI8U { .. } => (
+                        MachineStorageType::GpWord,
+                        MachineMemWidth::U8,
+                        MachineLoadExtension::ZeroExtend,
+                    ),
+                    P::NativeVolatileLoadI16S { .. } => (
+                        MachineStorageType::GpWord,
+                        MachineMemWidth::U16,
+                        MachineLoadExtension::SignExtend,
+                    ),
+                    P::NativeVolatileLoadI16U { .. } => (
+                        MachineStorageType::GpWord,
+                        MachineMemWidth::U16,
+                        MachineLoadExtension::ZeroExtend,
+                    ),
+                    P::NativeVolatileLoadI32 { .. } => (
+                        MachineStorageType::GpWord,
+                        MachineMemWidth::U32,
+                        MachineLoadExtension::None,
+                    ),
+                    P::NativeVolatileLoadI64 { .. } => (
+                        MachineStorageType::GpI64,
+                        MachineMemWidth::U64,
+                        MachineLoadExtension::None,
+                    ),
+                    P::NativeVolatileLoadF32 { .. } => (
+                        MachineStorageType::Fp32,
+                        MachineMemWidth::U32,
+                        MachineLoadExtension::None,
+                    ),
+                    P::NativeVolatileLoadF64 { .. } => (
+                        MachineStorageType::Fp64,
+                        MachineMemWidth::U64,
+                        MachineLoadExtension::None,
+                    ),
+                    P::NativeVolatileLoadPtr { .. } => (
+                        MachineStorageType::GpWord,
+                        self.gp_word_mem_width(),
+                        MachineLoadExtension::None,
+                    ),
+                    _ => unreachable!(),
+                };
+                let dst = self.alloc_result_value_reusing_dead_inputs(result, &[pointer])?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::VolatileLoad {
+                        ty,
+                        dst,
+                        addr: MachineAddr {
+                            base,
+                            offset: *offset,
+                        },
+                        width,
+                        extension,
+                    },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeVolatileLoadV128 { offset } => {
+                let pointer = single_arg(args)?.unwrap_value();
+                let base = self.use_native_memory_pointer(pointer)?;
+                let dst = self
+                    .alloc_result_value_reusing_dead_inputs(single_result(results)?, &[pointer])?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::SimdVolatileLoad {
+                        opcode: OpcodeFD::V128_LOAD as u32,
+                        dst,
+                        addr: MachineAddr {
+                            base,
+                            offset: *offset,
+                        },
+                    },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeVolatileStoreI8 { offset }
+            | P::NativeVolatileStoreI16 { offset }
+            | P::NativeVolatileStoreI32 { offset }
+            | P::NativeVolatileStoreI64 { offset }
+            | P::NativeVolatileStoreF32 { offset }
+            | P::NativeVolatileStoreF64 { offset }
+            | P::NativeVolatileStorePtr { offset } => {
+                let (pointer, data) = two_args(args)?;
+                let base = self.use_native_memory_pointer(pointer.unwrap_value())?;
+                let src = self.lower_operand(data)?;
+                let (ty, width) = match op {
+                    P::NativeVolatileStoreI8 { .. } => {
+                        (MachineStorageType::GpWord, MachineMemWidth::U8)
+                    }
+                    P::NativeVolatileStoreI16 { .. } => {
+                        (MachineStorageType::GpWord, MachineMemWidth::U16)
+                    }
+                    P::NativeVolatileStoreI32 { .. } => {
+                        (MachineStorageType::GpWord, MachineMemWidth::U32)
+                    }
+                    P::NativeVolatileStoreI64 { .. } => {
+                        (MachineStorageType::GpI64, MachineMemWidth::U64)
+                    }
+                    P::NativeVolatileStoreF32 { .. } => {
+                        (MachineStorageType::Fp32, MachineMemWidth::U32)
+                    }
+                    P::NativeVolatileStoreF64 { .. } => {
+                        (MachineStorageType::Fp64, MachineMemWidth::U64)
+                    }
+                    P::NativeVolatileStorePtr { .. } => {
+                        (MachineStorageType::GpWord, self.gp_word_mem_width())
+                    }
+                    _ => unreachable!(),
+                };
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::VolatileStore {
+                        ty,
+                        addr: MachineAddr {
+                            base,
+                            offset: *offset,
+                        },
+                        width,
+                        src,
+                    },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeVolatileStoreV128 { offset } => {
+                let (pointer, data) = two_args(args)?;
+                let base = self.use_native_memory_pointer(pointer.unwrap_value())?;
+                let src = self.lower_operand(data)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::SimdVolatileStore {
+                        opcode: OpcodeFD::V128_STORE as u32,
+                        addr: MachineAddr {
+                            base,
+                            offset: *offset,
+                        },
+                        src,
+                    },
+                });
+                LeafLowering::InPlace
+            }
             P::NativeAtomicLoad { width, offset } => {
                 let ptr_arg = single_arg(args)?;
                 let base = self.use_native_memory_pointer(ptr_arg.unwrap_value())?;

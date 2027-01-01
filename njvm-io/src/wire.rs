@@ -162,6 +162,8 @@ pub const OP_RETURN_CALL: u16 = 0x0125;
 pub const OP_RETURN_CALL_C: u16 = 0x0126;
 pub const OP_RETURN_CALL_C_INDIRECT: u16 = 0x0127;
 pub const OP_OVERFLOW_ARITH: u16 = 0x0128;
+pub const OP_VOLATILE_LOAD: u16 = 0x0129;
+pub const OP_VOLATILE_STORE: u16 = 0x012A;
 pub const OP_GPU_BARRIER: u16 = 0x0130;
 
 // ---- Enum encoding / decoding ----

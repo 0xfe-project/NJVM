@@ -42,6 +42,20 @@ pub enum Op {
         offset: u32,
         align: u32,
     },
+    /// Volatile memory load: `dst = volatile_load(ptr, ty)`.
+    /// Statement-level side-effecting op; never eliminated, hoisted, CSE'd, or forwarded.
+    VolatileLoad {
+        ptr: Expr,
+        ty: MemType,
+        dst: u32,
+    },
+    /// Volatile memory store: `volatile_store(ptr, ty, val)`.
+    /// Statement-level side-effecting op; never eliminated, merged, hoisted, or forwarded.
+    VolatileStore {
+        ptr: Expr,
+        ty: MemType,
+        val: Expr,
+    },
     SimdStoreLane {
         width_bits: u8,
         lane: u8,
@@ -204,6 +218,7 @@ impl Op {
             Op::Setjmp { dest, .. } => [Some(*dest), None],
             Op::CallC { ret_local, .. } | Op::CallCIndirect { ret_local, .. } => [*ret_local, None],
             Op::Atomic { dest, .. } => [*dest, None],
+            Op::VolatileLoad { dst, .. } => [Some(*dst), None],
             Op::OverflowArith {
                 value, overflowed, ..
             } => [Some(*value), Some(*overflowed)],
@@ -219,6 +234,7 @@ impl Op {
                 [ret_local.as_mut(), None]
             }
             Op::Atomic { dest, .. } => [dest.as_mut(), None],
+            Op::VolatileLoad { dst, .. } => [Some(dst), None],
             Op::OverflowArith {
                 value, overflowed, ..
             } => [Some(value), Some(overflowed)],

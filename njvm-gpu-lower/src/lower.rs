@@ -1362,6 +1362,55 @@ pub(crate) fn lower_flat_op(op: &FlatOp, ctx: &ExprLowerCtx<'_>, out: &mut Vec<G
                 }
             }
         }
+        FlatOp::VolatileLoad { ptr, ty, dst } => {
+            let width = GpuMemWidth::from_ir(*ty);
+            let (pe, pty) = ctx.lower_expr(ptr);
+            let p_u64 = coerce_expr(pe, pty, GpuScalarType::U64);
+            let mapped_dest = ctx.local_base + *dst;
+            match expr_origin(ptr, ctx.origins) {
+                PtrOrigin::Shared(var_idx) => {
+                    out.push(GpuStmt::SharedVolatileLoad {
+                        var_idx,
+                        byte_offset: p_u64,
+                        width,
+                        dest: mapped_dest,
+                    });
+                }
+                _ => {
+                    out.push(GpuStmt::GlobalVolatileLoad {
+                        addr: p_u64,
+                        width,
+                        align: width.byte_size(),
+                        dest: mapped_dest,
+                    });
+                }
+            }
+        }
+        FlatOp::VolatileStore { ptr, ty, val } => {
+            let width = GpuMemWidth::from_ir(*ty);
+            let (pe, pty) = ctx.lower_expr(ptr);
+            let p_u64 = coerce_expr(pe, pty, GpuScalarType::U64);
+            let (ve, vty) = ctx.lower_expr(val);
+            let ve = coerce_expr(ve, vty, width.scalar_type());
+            match expr_origin(ptr, ctx.origins) {
+                PtrOrigin::Shared(var_idx) => {
+                    out.push(GpuStmt::SharedVolatileStore {
+                        var_idx,
+                        byte_offset: p_u64,
+                        val: ve,
+                        width,
+                    });
+                }
+                _ => {
+                    out.push(GpuStmt::GlobalVolatileStore {
+                        addr: p_u64,
+                        val: ve,
+                        width,
+                        align: width.byte_size(),
+                    });
+                }
+            }
+        }
         FlatOp::Atomic {
             op,
             width,

@@ -81,6 +81,9 @@ impl FeatureFlags {
                 GpuStmt::ArgRegStore { val, .. } => self.scan_expr(val),
                 GpuStmt::GlobalStore {
                     addr, val, width, ..
+                }
+                | GpuStmt::GlobalVolatileStore {
+                    addr, val, width, ..
                 } => {
                     if *width == GpuMemWidth::F64 {
                         self.uses_f64 = true;
@@ -93,12 +96,32 @@ impl FeatureFlags {
                     val,
                     width,
                     ..
+                }
+                | GpuStmt::SharedVolatileStore {
+                    byte_offset,
+                    val,
+                    width,
+                    ..
                 } => {
                     if *width == GpuMemWidth::F64 {
                         self.uses_f64 = true;
                     }
                     self.scan_expr(byte_offset);
                     self.scan_expr(val);
+                }
+                GpuStmt::GlobalVolatileLoad { addr, width, .. } => {
+                    if *width == GpuMemWidth::F64 {
+                        self.uses_f64 = true;
+                    }
+                    self.scan_expr(addr);
+                }
+                GpuStmt::SharedVolatileLoad {
+                    byte_offset, width, ..
+                } => {
+                    if *width == GpuMemWidth::F64 {
+                        self.uses_f64 = true;
+                    }
+                    self.scan_expr(byte_offset);
                 }
                 GpuStmt::GlobalAtomic {
                     addr,
@@ -556,6 +579,9 @@ fn analyze_param_ptrs(k: &GpuKernelFn) -> Vec<ParamPtrInfo> {
                 }
                 GpuStmt::GlobalStore {
                     addr, val, width, ..
+                }
+                | GpuStmt::GlobalVolatileStore {
+                    addr, val, width, ..
                 } => {
                     if let Some((p, _)) = extract_param_base(addr) {
                         if let Some(slot) = stored.get_mut(p as usize) {
@@ -568,9 +594,24 @@ fn analyze_param_ptrs(k: &GpuKernelFn) -> Vec<ParamPtrInfo> {
                 }
                 GpuStmt::SharedStore {
                     byte_offset, val, ..
+                }
+                | GpuStmt::SharedVolatileStore {
+                    byte_offset, val, ..
                 } => {
                     scan_expr(byte_offset, loaded, widths);
                     scan_expr(val, loaded, widths);
+                }
+                GpuStmt::GlobalVolatileLoad { addr, width, .. } => {
+                    if let Some((p, _)) = extract_param_base(addr) {
+                        if let Some(slot) = loaded.get_mut(p as usize) {
+                            *slot = true;
+                        }
+                        record_width(widths, p, *width);
+                    }
+                    scan_expr(addr, loaded, widths);
+                }
+                GpuStmt::SharedVolatileLoad { byte_offset, .. } => {
+                    scan_expr(byte_offset, loaded, widths);
                 }
                 GpuStmt::GlobalAtomic {
                     addr,
@@ -1127,6 +1168,116 @@ impl<'a> MslBuilder<'a> {
                 } else {
                     let cast_v = Self::cast_scalar_expr(raw_v, val_ty, sv.elem_ty)?;
                     self.line(&format!("_sh_{var_idx}[{idx_expr}] = {cast_v};"));
+                }
+            }
+            GpuStmt::GlobalVolatileLoad {
+                addr, width, dest, ..
+            } => {
+                let a = self.emit_global_addr(addr, true)?;
+                let expr = match width {
+                    GpuMemWidth::I8 => format!(
+                        "static_cast<int32_t>(*reinterpret_cast<device const volatile int8_t*>({a}))"
+                    ),
+                    GpuMemWidth::U8 => format!(
+                        "static_cast<uint32_t>(*reinterpret_cast<device const volatile uint8_t*>({a}))"
+                    ),
+                    GpuMemWidth::I16 => format!(
+                        "static_cast<int32_t>(*reinterpret_cast<device const volatile int16_t*>({a}))"
+                    ),
+                    GpuMemWidth::U16 => format!(
+                        "static_cast<uint32_t>(*reinterpret_cast<device const volatile uint16_t*>({a}))"
+                    ),
+                    GpuMemWidth::I32 => {
+                        format!("(*reinterpret_cast<device const volatile int32_t*>({a}))")
+                    }
+                    GpuMemWidth::I64 => {
+                        format!("(*reinterpret_cast<device const volatile int64_t*>({a}))")
+                    }
+                    GpuMemWidth::U64 => {
+                        format!("(*reinterpret_cast<device const volatile uint64_t*>({a}))")
+                    }
+                    GpuMemWidth::F32 => {
+                        format!("(*reinterpret_cast<device const volatile float*>({a}))")
+                    }
+                    GpuMemWidth::F64 => {
+                        return Err(MetalError {
+                            message: "MSL 3.x does not support f64 global volatile load".into(),
+                        });
+                    }
+                };
+                let dst_ty = self.kernel.locals[*dest as usize];
+                let cast = Self::cast_scalar_expr(expr, width.scalar_type(), dst_ty)?;
+                self.line(&format!("_l{dest} = {cast};"));
+            }
+            GpuStmt::SharedVolatileLoad {
+                var_idx,
+                byte_offset,
+                dest,
+                ..
+            } => {
+                let idx_expr = self.shared_index_expr(*var_idx, byte_offset)?;
+                let sv = &self.module.shared_vars[*var_idx as usize];
+                let dst_ty = self.kernel.locals[*dest as usize];
+                let (load, from_ty) = if self.features.atomic_shared_vars.contains(var_idx) {
+                    (
+                        format!("atomic_load_explicit(&_sh_{var_idx}[{idx_expr}], memory_order_relaxed)"),
+                        GpuScalarType::U32,
+                    )
+                } else {
+                    let elem_msl = Self::msl_scalar_ty(sv.elem_ty)?;
+                    (
+                        format!("(*reinterpret_cast<threadgroup volatile {elem_msl}*>(&_sh_{var_idx}[{idx_expr}]))"),
+                        sv.elem_ty,
+                    )
+                };
+                let cast = Self::cast_scalar_expr(load, from_ty, dst_ty)?;
+                self.line(&format!("_l{dest} = {cast};"));
+            }
+            GpuStmt::GlobalVolatileStore {
+                addr, val, width, ..
+            } => {
+                let v = self.emit_expr(val)?;
+                let (ptr_ty, cast_val) = match width {
+                    GpuMemWidth::I8 => ("int8_t", format!("static_cast<int8_t>({v})")),
+                    GpuMemWidth::U8 => ("uint8_t", format!("static_cast<uint8_t>({v})")),
+                    GpuMemWidth::I16 => ("int16_t", format!("static_cast<int16_t>({v})")),
+                    GpuMemWidth::U16 => ("uint16_t", format!("static_cast<uint16_t>({v})")),
+                    GpuMemWidth::I32 => ("int32_t", format!("static_cast<int32_t>({v})")),
+                    GpuMemWidth::I64 => ("int64_t", format!("static_cast<int64_t>({v})")),
+                    GpuMemWidth::U64 => ("uint64_t", format!("static_cast<uint64_t>({v})")),
+                    GpuMemWidth::F32 => ("float", v),
+                    GpuMemWidth::F64 => {
+                        return Err(MetalError {
+                            message: "MSL 3.x does not support f64 global volatile store".into(),
+                        });
+                    }
+                };
+                let a = self.emit_global_addr(addr, false)?;
+                self.line(&format!(
+                    "*reinterpret_cast<device volatile {ptr_ty}*>({a}) = {cast_val};"
+                ));
+            }
+            GpuStmt::SharedVolatileStore {
+                var_idx,
+                byte_offset,
+                val,
+                width,
+            } => {
+                let idx_expr = self.shared_index_expr(*var_idx, byte_offset)?;
+                let raw_v = self.emit_expr(val)?;
+                let sv = &self.module.shared_vars[*var_idx as usize];
+                let val_ty = width.scalar_type();
+                if self.features.atomic_shared_vars.contains(var_idx) {
+                    let u32_v = Self::cast_scalar_expr(raw_v, val_ty, GpuScalarType::U32)?;
+                    self.line(&format!(
+                        "atomic_store_explicit(&_sh_{var_idx}[{idx_expr}], {u32_v}, memory_order_relaxed);"
+                    ));
+                } else {
+                    let cast_v = Self::cast_scalar_expr(raw_v, val_ty, sv.elem_ty)?;
+                    let elem_msl = Self::msl_scalar_ty(sv.elem_ty)?;
+                    self.line(&format!(
+                        "*reinterpret_cast<threadgroup volatile {elem_msl}*>(&_sh_{var_idx}[{idx_expr}]) = {cast_v};"
+                    ));
                 }
             }
             GpuStmt::GlobalAtomic {

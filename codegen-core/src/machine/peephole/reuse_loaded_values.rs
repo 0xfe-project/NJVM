@@ -106,6 +106,10 @@ pub(super) fn reuse_loaded_values(
             | MachineInstKind::NativeCallC { .. }
             | MachineInstKind::NativeMemcpy { .. }
             | MachineInstKind::AtomicLoad { .. }
+            | MachineInstKind::VolatileLoad { .. }
+            | MachineInstKind::VolatileStore { .. }
+            | MachineInstKind::SimdVolatileLoad { .. }
+            | MachineInstKind::SimdVolatileStore { .. }
             | MachineInstKind::AtomicStore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }

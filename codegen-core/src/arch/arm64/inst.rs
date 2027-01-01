@@ -446,6 +446,8 @@ impl<'a> super::backend::Arm64Backend<'a> {
             | MachineInstKind::SimdShuffle { .. }
             | MachineInstKind::SimdLoad { .. }
             | MachineInstKind::SimdStore { .. }
+            | MachineInstKind::SimdVolatileLoad { .. }
+            | MachineInstKind::SimdVolatileStore { .. }
             | MachineInstKind::SimdLoadLane { .. }
             | MachineInstKind::SimdStoreLane { .. } => self.lower_simd_inst_dispatch(inst),
             MachineInstKind::Move { dst, src, ty, .. } => self.lower_move(*ty, *dst, *src),
@@ -458,8 +460,18 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 width,
                 extension,
                 ..
+            }
+            | MachineInstKind::VolatileLoad {
+                dst,
+                addr,
+                width,
+                extension,
+                ..
             } => self.lower_load(*dst, *addr, *width, *extension),
             MachineInstKind::Store {
+                addr, width, src, ..
+            }
+            | MachineInstKind::VolatileStore {
                 addr, width, src, ..
             } => self.lower_store(*addr, *width, *src),
             MachineInstKind::IntUnary {

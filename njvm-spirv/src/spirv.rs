@@ -56,6 +56,7 @@ pub const SEM_UNIFORM_MEMORY: u32 = 0x40;
 pub const SEM_WORKGROUP_MEMORY: u32 = 0x100;
 
 // Memory Access
+pub const MEM_ACCESS_VOLATILE: u32 = 0x1;
 pub const MEM_ACCESS_ALIGNED: u32 = 0x2;
 
 // Selection / Loop Control

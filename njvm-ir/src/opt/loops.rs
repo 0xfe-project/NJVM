@@ -93,10 +93,11 @@ fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
         Op::JmpIf { cond, .. } => f(cond),
         Op::BrTable { index, .. } => f(index),
         Op::GotoIndirect { target } => f(target),
-        Op::Store { ptr, val, .. } => {
+        Op::Store { ptr, val, .. } | Op::VolatileStore { ptr, val, .. } => {
             f(ptr);
             f(val);
         }
+        Op::VolatileLoad { ptr, .. } => f(ptr),
         Op::SimdStoreLane { ptr, vec: v, .. } => {
             f(ptr);
             f(v);

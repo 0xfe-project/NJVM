@@ -800,7 +800,7 @@ fn analyze_uniform_locals(
                             changed = true;
                         }
                     }
-                    FlatOp::Atomic { dest: Some(d), .. } => {
+                    FlatOp::Atomic { dest: Some(d), .. } | FlatOp::VolatileLoad { dst: d, .. } => {
                         let i = *d as usize;
                         if i < nloc && uniform[i] {
                             uniform[i] = false;
