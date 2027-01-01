@@ -12,8 +12,9 @@
 
 use crate::backend::BackendConfig;
 use crate::machine::machine_ir::{
-    MachineBlock, MachineBlockId, MachineBranchCond, MachineEdge, MachineInstKind, MachineIntWidth,
-    MachineReg, MachineRegOwner, MachineTerminator, MachineValue,
+    MachineBlock, MachineBlockId, MachineBranchCond, MachineCompareKind, MachineEdge,
+    MachineInstKind, MachineIntBinaryOp, MachineIntWidth, MachineReg, MachineRegOwner,
+    MachineTerminator, MachineValue,
 };
 
 use super::helpers::{count_value_uses, inst_defines, terminator_uses_reg, value_is_reg};
@@ -96,6 +97,22 @@ pub(super) fn fuse_compare_branch(
                     width: *width,
                     kind: *kind,
                     src: MachineValue::Reg(*src),
+                    mask: *mask,
+                }
+            }
+            MachineInstKind::IntBinary {
+                width: MachineIntWidth::I32,
+                op: MachineIntBinaryOp::And,
+                dst,
+                lhs: src @ MachineValue::Reg(_),
+                rhs: mask @ MachineValue::Imm64(_),
+            } if *dst == cond_reg
+                && last_op.kind.def_owner() == Some(MachineRegOwner::LinearValue) =>
+            {
+                MachineBranchCond::TestBits {
+                    width: MachineIntWidth::I32,
+                    kind: MachineCompareKind::Ne,
+                    src: *src,
                     mask: *mask,
                 }
             }

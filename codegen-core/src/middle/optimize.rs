@@ -99,6 +99,7 @@ fn optimize_program_inner(
             changed |= super::ssa_passes::licm(program);
             changed |= super::ssa_passes::strength_reduce_iv_pointers(program);
         }
+        changed |= super::overwritten_stores::drop_overwritten_stores(program);
         changed |= super::ssa_passes::dce(program);
         changed |= super::ssa_passes::eliminate_dead_block_params(program);
         if !changed {
@@ -596,6 +597,18 @@ fn fold_constants(
             }
         }
 
+        if stores_a_native_integer(&current_kind) {
+            let stored = inst.args[1].as_value();
+            let stored_bits = stored.and_then(|value| {
+                value_slot(&known_const, value_base, value)
+                    .copied()
+                    .flatten()
+            });
+            if stored_bits == Some(0) {
+                inst.args[1] = program.intern_const(0);
+            }
+        }
+
         if matches!(
             current_kind,
             PrimitiveOpKind::NativeIntToPtr | PrimitiveOpKind::NativePtrToInt
@@ -752,6 +765,18 @@ fn const_bits_of_primitive(kind: &PrimitiveOpKind) -> Option<u64> {
         PrimitiveOpKind::F64Const { value } => Some(*value),
         _ => None,
     }
+}
+
+fn stores_a_native_integer(kind: &PrimitiveOpKind) -> bool {
+    use PrimitiveOpKind as P;
+    matches!(
+        kind,
+        P::NativeStoreI8 { .. }
+            | P::NativeStoreI16 { .. }
+            | P::NativeStoreI32 { .. }
+            | P::NativeStoreI64 { .. }
+            | P::NativeStorePtr { .. }
+    )
 }
 
 /// Only fold/absorb constants into leaf ops whose machine lowering already

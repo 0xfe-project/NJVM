@@ -30,6 +30,7 @@ mod divide;
 mod final_signals;
 mod joint_plan;
 mod optimize;
+mod overwritten_stores;
 pub mod ssa_passes;
 mod truth;
 

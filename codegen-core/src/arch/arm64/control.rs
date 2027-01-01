@@ -9,7 +9,8 @@ use crate::machine::machine_ir::{
 use crate::{collections, error::WasmError};
 
 use super::abi::map_fixed_reg;
-use super::fusion::map_int_cond;
+use super::backend::BranchFixupKind;
+use super::fusion::{map_int_cond, tested_bit};
 use super::inst::{materialize_u64_into, prepare_gp};
 use super::reg::{Arm64FpReg, Arm64Reg};
 use super::{abi, enc};
@@ -325,6 +326,21 @@ impl<'a> super::backend::Arm64Backend<'a> {
             .then(|| self.core.emit_edge(else_edge.target, &else_edge.args))
             .transpose()?;
 
+        if let Some(on_true) = self.bit_branch(cond)? {
+            match (then_label, else_label) {
+                (Some(then_label), Some(else_label)) => {
+                    self.emit_conditional_branch(on_true, then_label);
+                    self.lower_b(else_label);
+                }
+                (Some(then_label), None) => self.emit_conditional_branch(on_true, then_label),
+                (None, Some(else_label)) => {
+                    self.emit_conditional_branch(on_true.inverted(), else_label);
+                }
+                (None, None) => {}
+            }
+            return Ok(());
+        }
+
         match *cond {
             MachineBranchCond::Value(value) => match value {
                 MachineValue::Imm64(0) => {
@@ -499,11 +515,27 @@ impl<'a> super::backend::Arm64Backend<'a> {
         Ok(())
     }
 
+    fn bit_branch(&self, cond: &MachineBranchCond) -> Result<Option<BranchFixupKind>, WasmError> {
+        let Some((reg, bit, taken_when_set)) = tested_bit(cond) else {
+            return Ok(None);
+        };
+        let reg = self.map_gp_reg(reg)?;
+        Ok(Some(if taken_when_set {
+            BranchFixupKind::Tbnz(reg, bit)
+        } else {
+            BranchFixupKind::Tbz(reg, bit)
+        }))
+    }
+
     fn lower_branch_on_false(
         &mut self,
         cond: &MachineBranchCond,
         label: usize,
     ) -> Result<(), WasmError> {
+        if let Some(on_true) = self.bit_branch(cond)? {
+            self.emit_conditional_branch(on_true.inverted(), label);
+            return Ok(());
+        }
         match *cond {
             MachineBranchCond::Value(MachineValue::Imm64(0)) => self.lower_b(label),
             MachineBranchCond::Value(MachineValue::Imm64(_)) => {}
@@ -633,6 +665,10 @@ impl<'a> super::backend::Arm64Backend<'a> {
         cond: &MachineBranchCond,
         trap_label: usize,
     ) -> Result<(), WasmError> {
+        if let Some(on_true) = self.bit_branch(cond)? {
+            self.emit_conditional_branch(on_true, trap_label);
+            return Ok(());
+        }
         match *cond {
             MachineBranchCond::Value(value) => match value {
                 MachineValue::Imm64(0) => {}
@@ -1268,6 +1304,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             self.lower_b(label);
             return Ok(());
         }
+        self.keep_bit_branches_in_reach_over(2 * dense_jump_table_byte_len(entries.len()));
         if self.core.native_ctx.is_some() {
             return self.lower_position_independent_jump_table(index, entries, in_range);
         }

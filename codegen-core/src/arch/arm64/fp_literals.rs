@@ -26,6 +26,10 @@ pub(super) struct FpLiteralPool {
 }
 
 impl FpLiteralPool {
+    pub(super) fn byte_len(&self) -> usize {
+        (self.words.len() + 1) * core::mem::size_of::<u64>()
+    }
+
     /// Emit a load of the constant `bits` (in `width`) into `dst`.
     pub(super) fn emit_load(
         &mut self,

@@ -971,6 +971,14 @@ pub(crate) fn ldp_64(rt: Arm64Reg, rt2: Arm64Reg, rn: Arm64Reg, imm7: i32) -> u3
     load_store_pair(0xa940_0000, rt, rt2, rn, imm7)
 }
 
+pub(crate) fn stp_32(rt: Arm64Reg, rt2: Arm64Reg, rn: Arm64Reg, imm7: i32) -> u32 {
+    load_store_pair(0x2900_0000, rt, rt2, rn, imm7)
+}
+
+pub(crate) fn ldp_32(rt: Arm64Reg, rt2: Arm64Reg, rn: Arm64Reg, imm7: i32) -> u32 {
+    load_store_pair(0x2940_0000, rt, rt2, rn, imm7)
+}
+
 /// `stp Dt, Dt2, [Xn, #imm]` — store pair of 64-bit FP registers (signed offset).
 /// `imm7` is the byte offset divided by 8 (this fn does not scale).
 pub(crate) fn stp_d(rt: Arm64FpReg, rt2: Arm64FpReg, rn: Arm64Reg, imm7: i32) -> u32 {
@@ -1000,6 +1008,35 @@ pub(crate) fn stp_64_pre_index(rt: Arm64Reg, rt2: Arm64Reg, rn: Arm64Reg, imm: i
 /// immediate. For popping from the host stack, pass `16`.
 pub(crate) fn ldp_64_post_index(rt: Arm64Reg, rt2: Arm64Reg, rn: Arm64Reg, imm: i32) -> u32 {
     load_store_pair(0xa8c0_0000, rt, rt2, rn, imm / 8)
+}
+
+pub(crate) fn stp_d_pre_index(rt: Arm64FpReg, rt2: Arm64FpReg, rn: Arm64Reg, imm: i32) -> u32 {
+    stp_d(rt, rt2, rn, imm / 8) | (1 << 23)
+}
+
+pub(crate) fn ldp_d_post_index(rt: Arm64FpReg, rt2: Arm64FpReg, rn: Arm64Reg, imm: i32) -> u32 {
+    ldp_d(rt, rt2, rn, imm / 8) ^ (0b11 << 23)
+}
+
+pub(crate) fn str_64_pre_index(rt: Arm64Reg, rn: Arm64Reg, imm: i32) -> u32 {
+    0xf800_0c00 | unscaled_offset(imm) | (rn.index() << 5) | rt.index()
+}
+
+pub(crate) fn ldr_64_post_index(rt: Arm64Reg, rn: Arm64Reg, imm: i32) -> u32 {
+    0xf840_0400 | unscaled_offset(imm) | (rn.index() << 5) | rt.index()
+}
+
+pub(crate) fn str_d_pre_index(rt: Arm64FpReg, rn: Arm64Reg, imm: i32) -> u32 {
+    0xfc00_0c00 | unscaled_offset(imm) | (rn.index() << 5) | rt.index()
+}
+
+pub(crate) fn ldr_d_post_index(rt: Arm64FpReg, rn: Arm64Reg, imm: i32) -> u32 {
+    0xfc40_0400 | unscaled_offset(imm) | (rn.index() << 5) | rt.index()
+}
+
+fn unscaled_offset(imm: i32) -> u32 {
+    debug_assert!((-256..256).contains(&imm));
+    ((imm as u32) & 0x1ff) << 12
 }
 
 pub(crate) fn b(imm26: i32) -> u32 {
@@ -1050,6 +1087,20 @@ pub(crate) fn cbz_64(rt: Arm64Reg, imm19: i32) -> u32 {
 pub(crate) fn cbnz_64(rt: Arm64Reg, imm19: i32) -> u32 {
     let imm19_bits = (imm19 as u32) & 0x0007_FFFF;
     (0b1_011010_1 << 24) | (imm19_bits << 5) | rt.index()
+}
+
+pub(crate) fn tbz(rt: Arm64Reg, bit: u32, imm14: i32) -> u32 {
+    (0b011011_0 << 24) | tested_bit_and_target(rt, bit, imm14)
+}
+
+pub(crate) fn tbnz(rt: Arm64Reg, bit: u32, imm14: i32) -> u32 {
+    (0b011011_1 << 24) | tested_bit_and_target(rt, bit, imm14)
+}
+
+fn tested_bit_and_target(rt: Arm64Reg, bit: u32, imm14: i32) -> u32 {
+    debug_assert!(bit < 64);
+    let imm14_bits = (imm14 as u32) & 0x3FFF;
+    ((bit >> 5) << 31) | ((bit & 31) << 19) | (imm14_bits << 5) | rt.index()
 }
 
 pub(crate) fn adr(rd: Arm64Reg, byte_distance: i32) -> u32 {
@@ -2536,4 +2587,28 @@ pub(super) const fn adrp_zero(rd: Arm64Reg) -> u32 {
 #[inline]
 pub(super) const fn ldr_64_zero_offset(rd: Arm64Reg, rn: Arm64Reg) -> u32 {
     0xF940_0000 | ((rn.index() & 0x1F) << 5) | (rd.index() & 0x1F)
+}
+
+#[cfg(test)]
+mod bit_branch_and_save_tests {
+    use super::*;
+
+    #[test]
+    fn test_bit_branches_and_indexed_saves_match_the_assembler() {
+        let x = Arm64Reg::from_raw;
+        let d = Arm64FpReg::from_raw;
+        let sp = abi::stack_reg();
+        assert_eq!(tbz(x(0), 0, 2), 0x3600_0040);
+        assert_eq!(tbnz(x(8), 31, -1), 0x37ff_ffe8);
+        assert_eq!(tbnz(x(3), 63, 3), 0xb7f8_0063);
+        assert_eq!(tbz(x(9), 40, -8192), 0xb644_0009);
+        assert_eq!(str_64_pre_index(x(30), sp, -16), 0xf81f_0ffe);
+        assert_eq!(ldr_64_post_index(x(30), sp, 16), 0xf841_07fe);
+        assert_eq!(str_d_pre_index(d(8), sp, -32), 0xfc1e_0fe8);
+        assert_eq!(ldr_d_post_index(d(8), sp, 32), 0xfc42_07e8);
+        assert_eq!(stp_d_pre_index(d(8), d(9), sp, -64), 0x6dbc_27e8);
+        assert_eq!(ldp_d_post_index(d(8), d(9), sp, 64), 0x6cc4_27e8);
+        assert_eq!(stp_32(x(1), x(2), x(3), -1), 0x293f_8861);
+        assert_eq!(ldp_32(x(1), x(2), x(3), 2), 0x2941_0861);
+    }
 }

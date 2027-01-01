@@ -18,6 +18,7 @@ use super::{
 
 use super::fusion::{
     add_sub_imm_pair, cmp_imm_inst, int_binary_imm_inst, map_float_cond, map_int_cond, ExactCopy18,
+    GpPair,
 };
 use super::native::TEMPORARY;
 use super::native_moves::{ADDRESS_SCRATCH, DATA_SCRATCH};
@@ -102,6 +103,19 @@ pub(super) fn prepare_gp<'p>(
             materialize_u64_into(text, *scratch, v);
             Ok(PreparedGp::Scratch(scratch))
         }
+    }
+}
+
+fn prepare_stored_gp<'p>(
+    config: BackendConfig,
+    fp_widths: &[Option<MachineFloatWidth>],
+    text: &mut TextEmitter,
+    pool: &'p ScratchPool<Arm64Reg, 2>,
+    value: MachineValue,
+) -> Result<PreparedGp<'p>, WasmError> {
+    match value {
+        MachineValue::Imm64(0) => Ok(PreparedGp::Mapped(abi::zero_reg())),
+        _ => prepare_gp(config, fp_widths, text, pool, value),
     }
 }
 
@@ -2034,23 +2048,13 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 return Ok(());
             }
         }
-        // Fast path: store zero -> use xzr directly (no materialization).
-        if matches!(src, MachineValue::Imm64(0)) && width == MachineMemWidth::U64 {
-            let offset = addr.offset as i64;
-            if offset >= 0 && (offset % 8) == 0 && (offset / 8) < 4096 {
-                self.core
-                    .text
-                    .emit_u32(enc::str_zero_64(base, (offset / 8) as u32));
-                return Ok(());
-            }
-        }
         let offset = addr.offset as i64;
         if offset >= 0 {
             // Fast path: aligned scaled-imm12 offset -> single store.
             let bytes = i64::from(width.bytes());
             if (offset % bytes) == 0 && (offset / bytes) < 4096 {
                 let imm12 = (offset / bytes) as u32;
-                let src_reg = prepare_gp(
+                let src_reg = prepare_stored_gp(
                     self.core.compiled.backend(),
                     &self.core.fp_reg_widths,
                     &mut self.core.text,
@@ -2069,7 +2073,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             if offset >= 4096 && offset <= i64::from(u32::MAX) {
                 let idx_scratch = *self.gp_scratch.scoped_alloc();
                 materialize_u64_into(&mut self.core.text, idx_scratch, offset as u64);
-                let src_reg = prepare_gp(
+                let src_reg = prepare_stored_gp(
                     self.core.compiled.backend(),
                     &self.core.fp_reg_widths,
                     &mut self.core.text,
@@ -2087,7 +2091,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
         }
         let addr_scratch = *self.gp_scratch.scoped_alloc();
         self.lower_addr_into(addr_scratch, addr)?;
-        let src_reg = prepare_gp(
+        let src_reg = prepare_stored_gp(
             self.core.compiled.backend(),
             &self.core.fp_reg_widths,
             &mut self.core.text,
@@ -2278,6 +2282,33 @@ impl<'a> super::backend::Arm64Backend<'a> {
         self.gp_scratch.free_index(src_addr_index);
         self.gp_scratch.free_index(dst_addr_index);
         Ok(())
+    }
+
+    pub(super) fn try_lower_gp_pair(&mut self, pair: &GpPair) -> Result<bool, WasmError> {
+        let values = [pair.first, pair.second];
+        let is_fp = |value| matches!(value, MachineValue::Reg(reg) if self.core.is_fp_reg(reg));
+        if values.into_iter().any(is_fp) {
+            return Ok(false);
+        }
+        let bytes = 2 * pair.width.bytes() as u8;
+        if pair.is_load && self.recent_store_partially_overlaps(pair.base, pair.offset, bytes) {
+            return Ok(false);
+        }
+        let register = |value| match value {
+            MachineValue::Reg(reg) => self.map_gp_reg(reg),
+            _ => Ok(abi::zero_reg()),
+        };
+        let (first, second) = (register(pair.first)?, register(pair.second)?);
+        let base = self.map_gp_reg(pair.base)?;
+        let scaled = pair.offset / pair.width.bytes() as i32;
+        self.core.text.emit_u32(match (pair.width, pair.is_load) {
+            (MachineMemWidth::U64, false) => enc::stp_64(first, second, base, scaled),
+            (MachineMemWidth::U64, true) => enc::ldp_64(first, second, base, scaled),
+            (_, false) => enc::stp_32(first, second, base, scaled),
+            (_, true) => enc::ldp_32(first, second, base, scaled),
+        });
+        self.select_flags = None;
+        Ok(true)
     }
 
     /// Try to fuse a pair of consecutive `Store`/`Load` MIR ops into a single
