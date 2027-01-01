@@ -1006,6 +1006,105 @@ pub(crate) fn eliminate_dead_block_params(program: &mut SsaProgram) -> bool {
     changed
 }
 
+fn reverse_postorder(program: &SsaProgram) -> Vec<usize> {
+    let successors: Vec<Vec<usize>> = program
+        .blocks
+        .iter()
+        .map(|block| {
+            let mut targets = Vec::new();
+            visit_term_edges(&block.terminator, &mut |edge| {
+                targets.push(edge.target.as_usize());
+            });
+            targets
+        })
+        .collect();
+    let entry = program.entry.as_usize();
+    let mut is_visited = vec![false; program.blocks.len()];
+    is_visited[entry] = true;
+    let mut order = Vec::new();
+    let mut path = vec![(entry, 0)];
+    while let Some((block, next)) = path.last_mut() {
+        let Some(&successor) = successors[*block].get(*next) else {
+            order.push(*block);
+            path.pop();
+            continue;
+        };
+        *next += 1;
+        if !is_visited[successor] {
+            is_visited[successor] = true;
+            path.push((successor, 0));
+        }
+    }
+    order.reverse();
+    order
+}
+
+fn meet_origins(known: SsaValue, incoming: SsaValue, param: SsaValue) -> SsaValue {
+    if known.is_none() || known == incoming {
+        incoming
+    } else if incoming.is_none() {
+        known
+    } else {
+        param
+    }
+}
+
+fn origins_of_renamed_params(program: &SsaProgram) -> Vec<Option<SsaValue>> {
+    let entry = program.entry.as_usize();
+    let order = reverse_postorder(program);
+    let mut incoming: Vec<Vec<SsaBinding>> = vec![Vec::new(); program.blocks.len()];
+    for &block in &order {
+        visit_term_edges(&program.blocks[block].terminator, &mut |edge| {
+            incoming[edge.target.as_usize()].extend_from_slice(&edge.bindings);
+        });
+    }
+    let mut origins: Vec<SsaValue> = (0..program.value_types.len() as u32)
+        .map(SsaValue)
+        .collect();
+    for &block in order.iter().filter(|&&block| block != entry) {
+        for param in &program.blocks[block].params {
+            origins[param.0 as usize] = SsaValue::NONE;
+        }
+    }
+    let mut met = vec![SsaValue::NONE; origins.len()];
+    let mut is_settled = false;
+    while !is_settled {
+        is_settled = true;
+        for &block in order.iter().filter(|&&block| block != entry) {
+            for binding in &incoming[block] {
+                let met = &mut met[binding.param.0 as usize];
+                *met = meet_origins(*met, origins[binding.value.0 as usize], binding.param);
+            }
+            for param in &program.blocks[block].params {
+                let met = core::mem::replace(&mut met[param.0 as usize], SsaValue::NONE);
+                let origin = &mut origins[param.0 as usize];
+                is_settled &= *origin == met;
+                *origin = met;
+            }
+        }
+    }
+    origins
+        .into_iter()
+        .enumerate()
+        .map(|(value, origin)| (origin.is_some() && origin.0 as usize != value).then_some(origin))
+        .collect()
+}
+
+pub(crate) fn use_values_across_blocks_without_params(program: &mut SsaProgram) {
+    if program.blocks.is_empty() || !program.try_scopes.is_empty() {
+        return;
+    }
+    let origins = origins_of_renamed_params(program);
+    let is_kept = |param: SsaValue| origins[param.0 as usize].is_none();
+    for block in &mut program.blocks {
+        block.params.retain(|&param| is_kept(param));
+        visit_term_edges_mut(&mut block.terminator, &mut |edge| {
+            edge.bindings.retain(|binding| is_kept(binding.param));
+        });
+    }
+    apply_value_aliases(program, &origins);
+}
+
 /// Pass 3: CFG simplification and jump threading (Relax `thread_jumps` + `merge_blocks` + unreachable drop).
 ///
 /// 1. Collapses `Branch { then_edge, else_edge }` into `Goto(then_edge)` when both

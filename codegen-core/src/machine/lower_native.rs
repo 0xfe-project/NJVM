@@ -28,6 +28,7 @@ use crate::middle::ssa_ir::ir::{
     SsaInstView, SsaOp, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
 };
 use crate::middle::ssa_ir::validate_program;
+use crate::middle::ssa_passes::{use_values_across_blocks_without_params, visit_term_edges};
 use crate::middle::wasm_adapter::WasmSsaProgram;
 use crate::native::{NativeSsaFunction, NativeSsaModule, Plan};
 use crate::runtime_abi::SelfAbsoluteFunctionRange;
@@ -699,22 +700,31 @@ fn defining_blocks(program: &Program) -> Vec<usize> {
 fn predecessors(program: &Program) -> Vec<Vec<usize>> {
     let mut preds = vec![Vec::new(); program.blocks.len()];
     for (index, block) in program.blocks.iter().enumerate() {
-        let mut enter = |edge: &SsaEdge| preds[edge.target.as_usize()].push(index);
-        match &block.terminator {
-            SsaTerminator::Goto(edge) => enter(edge),
-            SsaTerminator::Branch {
-                then_edge,
-                else_edge,
-                ..
-            } => {
-                enter(then_edge);
-                enter(else_edge);
-            }
-            SsaTerminator::BrTable { entries, .. } => entries.iter().for_each(enter),
-            _ => {}
-        }
+        visit_term_edges(&block.terminator, &mut |edge| {
+            preds[edge.target.as_usize()].push(index);
+        });
     }
     preds
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Home {
+    Slot(u32),
+    FrameAddress(u32),
+}
+
+fn frame_addresses(program: &Program) -> Vec<Option<u32>> {
+    let mut addresses = vec![None; program.value_types.len()];
+    for inst in program.blocks.iter().flat_map(|block| &block.ops) {
+        let kind = inst
+            .op
+            .as_primitive_idx()
+            .map(|index| &program.primitive_pool[index as usize]);
+        if let Some(P::NativeFrameAddr { offset }) = kind {
+            addresses[inst.result.0 as usize] = Some(*offset);
+        }
+    }
+    addresses
 }
 
 struct BlockSpan {
@@ -761,7 +771,11 @@ fn spans_of_values_crossing_blocks(
 
 /// A parameter is written on the edge into its block after every value the edge carries was
 /// read, so its lifetime starts with its block.
-fn assign_spill_slots(program: &Program, first_offset: u32) -> Result<(Vec<u32>, u32), WasmError> {
+fn assign_spill_slots(
+    program: &Program,
+    frame_addresses: &[Option<u32>],
+    first_offset: u32,
+) -> Result<(Vec<u32>, u32), WasmError> {
     let value_count = program.value_types.len();
     let defined_in = defining_blocks(program);
     let mut last_use = vec![None; value_count];
@@ -769,6 +783,9 @@ fn assign_spill_slots(program: &Program, first_offset: u32) -> Result<(Vec<u32>,
     for (index, block) in program.blocks.iter().enumerate() {
         let mut observe = |value: SsaValue, at: usize| {
             let value = value.0 as usize;
+            if frame_addresses[value].is_some() {
+                return;
+            }
             if defined_in[value] == index {
                 last_use[value] = Some(at);
             } else {
@@ -832,7 +849,7 @@ fn assign_spill_slots(program: &Program, first_offset: u32) -> Result<(Vec<u32>,
                 continue;
             }
             let result = inst.result.0 as usize;
-            if is_confined[result] {
+            if is_confined[result] && frame_addresses[result].is_none() {
                 slots[result] = take(&mut free)?;
                 if last_use[result].is_none() {
                     free.push(slots[result]);
@@ -843,17 +860,8 @@ fn assign_spill_slots(program: &Program, first_offset: u32) -> Result<(Vec<u32>,
     Ok((slots, area.end))
 }
 
-/// Legalize a public SSA program so every block stays within the target's
-/// dynamic register budget.
-///
-/// When the program already fits comfortably within `(gp_budget, fp_budget)`,
-/// it is returned unchanged with zero overhead. Otherwise, every SSA value and
-/// block parameter is assigned a 16-byte slot in the function's native stack
-/// frame above `user_frame_bytes`; operands are reloaded immediately before
-/// each instruction and results are stored immediately after, using standard
-/// public SSA `NativeFrameAddr` + `NativeLoad*` / `NativeStore*` ops.
 fn legalize_native_ssa_for_reg_budget(
-    program: Program,
+    mut program: Program,
     user_frame_bytes: u32,
     gp_budget: usize,
     fp_budget: usize,
@@ -866,7 +874,14 @@ fn legalize_native_ssa_for_reg_budget(
         return Ok((program, user_frame_bytes, vec![None; entry_param_count]));
     }
 
-    let (val_slot, mut next_offset) = assign_spill_slots(&program, (user_frame_bytes + 15) & !15)?;
+    use_values_across_blocks_without_params(&mut program);
+    let frame_addresses = frame_addresses(&program);
+    let (val_slot, mut next_offset) =
+        assign_spill_slots(&program, &frame_addresses, (user_frame_bytes + 15) & !15)?;
+    let home_of = |value: SsaValue| {
+        let value = value.0 as usize;
+        frame_addresses[value].map_or(Home::Slot(val_slot[value]), Home::FrameAddress)
+    };
 
     // Build a fresh public SSA program with empty non-entry block params (values
     // flow across edges through their assigned frame slots).
@@ -896,12 +911,13 @@ fn legalize_native_ssa_for_reg_budget(
         id
     };
 
-    let emit_load_slot = |out: &mut Legalized,
-                          ops: &mut Vec<SsaInst>,
-                          slot_off: u32,
-                          ty: SsaType|
+    let emit_load = |out: &mut Legalized,
+                     ops: &mut Vec<SsaInst>,
+                     home: Home,
+                     ty: SsaType|
      -> Result<SsaValue, WasmError> {
-        let addr_op = out.intern(P::NativeFrameAddr { offset: slot_off })?;
+        let (Home::Slot(offset) | Home::FrameAddress(offset)) = home;
+        let addr_op = out.intern(P::NativeFrameAddr { offset })?;
         let ptr_val = alloc_val(out, native_ptr_type());
         ops.push(SsaInst::primitive(
             addr_op,
@@ -909,6 +925,9 @@ fn legalize_native_ssa_for_reg_budget(
             [SsaOperand::NONE, SsaOperand::NONE],
             0,
         ));
+        if home == Home::FrameAddress(offset) {
+            return Ok(ptr_val);
+        }
         let load_op = out.intern(load_op_for_type(ty))?;
         let dst = alloc_val(out, ty);
         ops.push(SsaInst::primitive(
@@ -999,20 +1018,20 @@ fn legalize_native_ssa_for_reg_budget(
         // 1. Copy sources to scratch slots so parallel semantics are preserved.
         let mut active = Vec::new();
         for (idx, b) in bindings.iter().enumerate() {
-            let src_slot = val_slot[b.value.0 as usize];
+            let source = home_of(b.value);
             let dst_slot = val_slot[b.param.0 as usize];
-            if src_slot == dst_slot {
+            if source == Home::Slot(dst_slot) {
                 continue;
             }
             let ty = program.value_types[b.value.0 as usize];
             let tmp_slot = edge_scratch_base + (idx as u32) * 16;
-            let loaded = emit_load_slot(out, ops, src_slot, ty)?;
+            let loaded = emit_load(out, ops, source, ty)?;
             emit_store_slot(out, ops, tmp_slot, loaded, ty)?;
             active.push((tmp_slot, dst_slot, ty));
         }
         // 2. Copy scratch slots to destination param slots.
         for (tmp_slot, dst_slot, ty) in active {
-            let loaded = emit_load_slot(out, ops, tmp_slot, ty)?;
+            let loaded = emit_load(out, ops, Home::Slot(tmp_slot), ty)?;
             emit_store_slot(out, ops, dst_slot, loaded, ty)?;
         }
         Ok(())
@@ -1034,18 +1053,17 @@ fn legalize_native_ssa_for_reg_budget(
                         "unexpected adapter op in public native SSA",
                     ));
                 }
+                SsaInstView::Value { result, .. }
+                    if frame_addresses
+                        .get(result.0 as usize)
+                        .is_some_and(Option::is_some) => {}
                 SsaInstView::Value { op, result, args } => {
                     let mut reloaded = Vec::with_capacity(args.len());
                     for operand in args.iter() {
                         match operand.as_value() {
                             Some(v) => {
                                 let ty = program.value_types[v.0 as usize];
-                                let r = emit_load_slot(
-                                    &mut out,
-                                    &mut new_ops,
-                                    val_slot[v.0 as usize],
-                                    ty,
-                                )?;
+                                let r = emit_load(&mut out, &mut new_ops, home_of(v), ty)?;
                                 reloaded.push(SsaOperand::value(r));
                             }
                             None => reloaded.push(operand),
@@ -1086,7 +1104,7 @@ fn legalize_native_ssa_for_reg_budget(
                      -> Result<SsaCallArgs, WasmError> {
                         for a in &call_args.live_suffix {
                             let ty = program.value_types[a.value.0 as usize];
-                            let r = emit_load_slot(out, ops, val_slot[a.value.0 as usize], ty)?;
+                            let r = emit_load(out, ops, home_of(a.value), ty)?;
                             let dst_off = call_arg_area_base + u32::from(a.param_index) * 16;
                             emit_store_slot(out, ops, dst_off, r, ty)?;
                         }
@@ -1122,12 +1140,7 @@ fn legalize_native_ssa_for_reg_budget(
                         } => {
                             let sret_dst = if let Some(s) = abi.sret_dst {
                                 let ty = program.value_types[s.0 as usize];
-                                Some(emit_load_slot(
-                                    &mut out,
-                                    &mut new_ops,
-                                    val_slot[s.0 as usize],
-                                    ty,
-                                )?)
+                                Some(emit_load(&mut out, &mut new_ops, home_of(s), ty)?)
                             } else {
                                 None
                             };
@@ -1152,12 +1165,8 @@ fn legalize_native_ssa_for_reg_budget(
                             let new_callee = match callee_ptr {
                                 SsaCallOperandLoc::Live { value, ty, slot } => {
                                     let vty = program.value_types[value.0 as usize];
-                                    let r = emit_load_slot(
-                                        &mut out,
-                                        &mut new_ops,
-                                        val_slot[value.0 as usize],
-                                        vty,
-                                    )?;
+                                    let r =
+                                        emit_load(&mut out, &mut new_ops, home_of(*value), vty)?;
                                     SsaCallOperandLoc::Live {
                                         value: r,
                                         ty: *ty,
@@ -1168,12 +1177,7 @@ fn legalize_native_ssa_for_reg_budget(
                             };
                             let sret_dst = if let Some(s) = abi.sret_dst {
                                 let ty = program.value_types[s.0 as usize];
-                                Some(emit_load_slot(
-                                    &mut out,
-                                    &mut new_ops,
-                                    val_slot[s.0 as usize],
-                                    ty,
-                                )?)
+                                Some(emit_load(&mut out, &mut new_ops, home_of(s), ty)?)
                             } else {
                                 None
                             };
@@ -1262,8 +1266,7 @@ fn legalize_native_ssa_for_reg_budget(
                 else_edge,
             } => {
                 let cond_ty = program.value_types[cond.0 as usize];
-                let new_cond =
-                    emit_load_slot(&mut out, &mut new_ops, val_slot[cond.0 as usize], cond_ty)?;
+                let new_cond = emit_load(&mut out, &mut new_ops, home_of(*cond), cond_ty)?;
                 let new_then = make_trampoline(then_edge, &mut out, &mut trampoline_blocks)?;
                 let new_else = make_trampoline(else_edge, &mut out, &mut trampoline_blocks)?;
                 SsaTerminator::Branch {
@@ -1274,8 +1277,7 @@ fn legalize_native_ssa_for_reg_budget(
             }
             SsaTerminator::BrTable { index, entries } => {
                 let idx_ty = program.value_types[index.0 as usize];
-                let new_idx =
-                    emit_load_slot(&mut out, &mut new_ops, val_slot[index.0 as usize], idx_ty)?;
+                let new_idx = emit_load(&mut out, &mut new_ops, home_of(*index), idx_ty)?;
                 let mut new_entries = Vec::with_capacity(entries.len());
                 for e in entries {
                     new_entries.push(make_trampoline(e, &mut out, &mut trampoline_blocks)?);
@@ -1288,8 +1290,7 @@ fn legalize_native_ssa_for_reg_budget(
             SsaTerminator::ReturnScalar { result, results } => match result {
                 SsaScalarResultLoc::Live { value, ty, slot } => {
                     let vty = program.value_types[value.0 as usize];
-                    let new_val =
-                        emit_load_slot(&mut out, &mut new_ops, val_slot[value.0 as usize], vty)?;
+                    let new_val = emit_load(&mut out, &mut new_ops, home_of(*value), vty)?;
                     SsaTerminator::ReturnScalar {
                         result: SsaScalarResultLoc::Live {
                             value: new_val,
@@ -1330,4 +1331,59 @@ fn legalize_native_ssa_for_reg_budget(
 
     let total_frame_bytes = (next_offset + 15) & !15;
     Ok((out.program, total_frame_bytes, param_spill_offsets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::middle::ssa_ir::SsaBuilder;
+
+    fn primitives(program: &Program) -> impl Iterator<Item = &P> {
+        let ops = program.blocks.iter().flat_map(|block| &block.ops);
+        ops.filter_map(|inst| inst.op.as_primitive_idx())
+            .map(|index| &program.primitive_pool[index as usize])
+    }
+
+    #[test]
+    fn a_frame_address_is_computed_again_in_each_block_and_not_kept_in_memory() {
+        let pointer = native_ptr_type();
+        let mut builder = SsaBuilder::new();
+        let (first, _) = builder.create_block(&[]);
+        let (second, renamed) = builder.create_block(&[pointer]);
+        builder.switch_to(first).unwrap();
+        let address = builder.value(pointer);
+        let none = [SsaOperand::NONE; 2];
+        let kind = builder
+            .add_primitive(P::NativeFrameAddr { offset: 8 })
+            .unwrap();
+        builder
+            .append_inst(SsaInst::primitive(kind, address, none, 0))
+            .unwrap();
+        let edge = SsaBuilder::edge(second, &[address], &renamed);
+        builder.set_terminator(SsaTerminator::Goto(edge)).unwrap();
+        builder.switch_to(second).unwrap();
+        let loaded = builder.value(SsaType::I64);
+        let kind = builder
+            .add_primitive(P::NativeLoadI64 { offset: 0 })
+            .unwrap();
+        let operands = [SsaOperand::value(renamed[0]), SsaOperand::NONE];
+        builder
+            .append_inst(SsaInst::primitive(kind, loaded, operands, 0))
+            .unwrap();
+        builder
+            .set_terminator(SsaTerminator::Return { results: None })
+            .unwrap();
+        let program = builder.finish().unwrap();
+
+        let (legalized, _, _) = legalize_native_ssa_for_reg_budget(program, 16, 2, 2).unwrap();
+
+        validate_program(&legalized).unwrap();
+        let in_second = &legalized.blocks[second.as_usize()].ops[0];
+        let kind = in_second.op.as_primitive_idx().unwrap() as usize;
+        assert_eq!(
+            legalized.primitive_pool[kind],
+            P::NativeFrameAddr { offset: 8 }
+        );
+        assert!(!primitives(&legalized).any(|kind| matches!(kind, P::NativeStorePtr { .. })));
+    }
 }
