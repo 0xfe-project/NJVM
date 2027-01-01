@@ -547,6 +547,21 @@ pub(crate) fn cmp_imm_64(rn: Arm64Reg, imm12: u32) -> u32 {
     add_sub_imm(1, 1, 1, abi::zero_reg(), rn, imm12)
 }
 
+pub(crate) fn compare_imm(w64: bool, sub: bool, rn: Arm64Reg, imm12: u32) -> u32 {
+    add_sub_imm(
+        u32::from(w64),
+        u32::from(sub),
+        1,
+        abi::zero_reg(),
+        rn,
+        imm12,
+    )
+}
+
+pub(crate) fn compare_imm_lsl12(w64: bool, sub: bool, rn: Arm64Reg, imm12: u32) -> u32 {
+    compare_imm(w64, sub, rn, imm12) | (1 << 22)
+}
+
 pub(crate) fn cset_32(rd: Arm64Reg, cond: Cond) -> u32 {
     cond_select(0, 0b01, rd, abi::zero_reg(), abi::zero_reg(), cond.invert())
 }
@@ -776,6 +791,10 @@ pub(crate) fn ldrsh_reg_64_uxtw(rt: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32
 /// `ldrsw Xt, [Xn, Wm, UXTW]` — load signed word with zero-extending index.
 pub(crate) fn ldrsw_reg_uxtw(rt: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
     ldst_register_offset(0xb8a0_4800, rt, rn, rm, false)
+}
+
+pub(crate) fn ldrsw_reg_uxtw_scaled(rt: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
+    ldst_register_offset(0xb8a0_4800, rt, rn, rm, true)
 }
 
 /// `strb Wt, [Xn, Wm, UXTW]` — store byte with zero-extending index.
@@ -1022,6 +1041,12 @@ pub(crate) fn cbz_64(rt: Arm64Reg, imm19: i32) -> u32 {
 pub(crate) fn cbnz_64(rt: Arm64Reg, imm19: i32) -> u32 {
     let imm19_bits = (imm19 as u32) & 0x0007_FFFF;
     (0b1_011010_1 << 24) | (imm19_bits << 5) | rt.index()
+}
+
+pub(crate) fn adr(rd: Arm64Reg, byte_distance: i32) -> u32 {
+    debug_assert!((-(1 << 20)..1 << 20).contains(&byte_distance));
+    let distance = byte_distance as u32;
+    (1 << 28) | ((distance & 3) << 29) | (((distance >> 2) & 0x7_ffff) << 5) | rd.index()
 }
 
 pub(crate) fn br(rn: Arm64Reg) -> u32 {

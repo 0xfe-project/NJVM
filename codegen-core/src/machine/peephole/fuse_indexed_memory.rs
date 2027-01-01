@@ -36,11 +36,13 @@ use crate::machine::machine_ir::{
 };
 
 use super::helpers::reg_live_after;
+use super::sink_address_parts::sink_address_parts;
 
 pub(super) fn fuse_indexed_memory(block: &mut MachineBlock) {
     if block.ops.is_empty() {
         return;
     }
+    sink_address_parts(block);
 
     let term = &block.terminator;
     let len = block.ops.len();

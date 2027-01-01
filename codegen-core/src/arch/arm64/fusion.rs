@@ -166,8 +166,14 @@ fn mul_imm_inst_32(dst: Arm64Reg, lhs: Arm64Reg, imm: u32) -> Option<u32> {
     if imm == 1 {
         return Some(enc::mov_reg_32(dst, lhs));
     }
-    imm.is_power_of_two()
-        .then(|| enc::lsl_imm_32(dst, lhs, imm.trailing_zeros()))
+    if imm.is_power_of_two() {
+        return Some(enc::lsl_imm_32(dst, lhs, imm.trailing_zeros()));
+    }
+    let all_but_one = imm - 1;
+    all_but_one.is_power_of_two().then(|| {
+        let amount = all_but_one.trailing_zeros();
+        enc::add_reg_shifted_32(dst, lhs, lhs, enc::ShiftType::Lsl, amount)
+    })
 }
 
 fn mul_imm_inst_64(dst: Arm64Reg, lhs: Arm64Reg, imm: u64) -> Option<u32> {
@@ -177,8 +183,14 @@ fn mul_imm_inst_64(dst: Arm64Reg, lhs: Arm64Reg, imm: u64) -> Option<u32> {
     if imm == 1 {
         return Some(enc::mov_reg_64(dst, lhs));
     }
-    imm.is_power_of_two()
-        .then(|| enc::lsl_imm_64(dst, lhs, imm.trailing_zeros()))
+    if imm.is_power_of_two() {
+        return Some(enc::lsl_imm_64(dst, lhs, imm.trailing_zeros()));
+    }
+    let all_but_one = imm - 1;
+    all_but_one.is_power_of_two().then(|| {
+        let amount = all_but_one.trailing_zeros();
+        enc::add_reg_shifted_64(dst, lhs, lhs, enc::ShiftType::Lsl, amount)
+    })
 }
 
 fn logical_imm_inst_32(
@@ -256,9 +268,11 @@ fn logical_imm_inst_64(
 // ── Compare immediate selection ──────────────────────────────────────────────
 
 pub(super) fn cmp_imm_inst(width: MachineIntWidth, lhs: Arm64Reg, rhs: u64) -> Option<u32> {
-    match width {
-        MachineIntWidth::I32 => try_imm12_u32(rhs as u32).map(|imm12| enc::cmp_imm_32(lhs, imm12)),
-        MachineIntWidth::I64 => try_imm12_u64(rhs).map(|imm12| enc::cmp_imm_64(lhs, imm12)),
+    let w64 = width == MachineIntWidth::I64;
+    match add_sub_imm_split(width, false, rhs)? {
+        (sub, hi, 0) if hi != 0 => Some(enc::compare_imm_lsl12(w64, sub, lhs, hi)),
+        (sub, 0, lo) => Some(enc::compare_imm(w64, sub, lhs, lo)),
+        _ => None,
     }
 }
 
@@ -278,14 +292,6 @@ pub(super) fn cond_tests_nonzero(cond: &MachineBranchCond, reg: MachineReg) -> b
         ),
         _ => false,
     }
-}
-
-pub(super) fn try_imm12_u32(value: u32) -> Option<u32> {
-    (value < 4096).then_some(value)
-}
-
-pub(super) fn try_imm12_u64(value: u64) -> Option<u32> {
-    (value < 4096).then_some(value as u32)
 }
 
 // ── Zero-store pair fusion ───────────────────────────────────────────────────

@@ -878,6 +878,20 @@ pub(crate) fn movsxd_r64_r32(e: &mut TextEmitter, dst: X86Reg, src: X86Reg) {
     emit_modrm_rr(e, dst, src);
 }
 
+pub(crate) fn movsxd_load_scaled(e: &mut TextEmitter, dst: X86Reg, base: X86Reg, index: X86Reg) {
+    const TIMES_FOUR: u8 = 0b10;
+    emit_rex_idx(e, true, dst.needs_rex_ext(), index, base);
+    e.emit_u8(0x63);
+    emit_modrm_mem_idx_scaled(e, dst.idx3(), base, index, TIMES_FOUR, 0);
+}
+
+pub(crate) fn lea_rip(e: &mut TextEmitter, dst: X86Reg) -> usize {
+    e.emit_u8(rex(true, dst.needs_rex_ext(), false, false));
+    e.emit_u8(0x8D);
+    e.emit_u8(modrm(0b00, dst.idx3(), 0b101));
+    e.emit_u32(0)
+}
+
 /// MOVSX r32, r/m8 (sign-extend byte to 32-bit): 0F BE
 pub(crate) fn movsx_r32_r8(e: &mut TextEmitter, dst: X86Reg, src: X86Reg) {
     // Must emit REX for src idx 4-7 to access low byte (SPL/BPL/SIL/DIL).

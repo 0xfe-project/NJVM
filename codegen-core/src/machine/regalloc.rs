@@ -250,17 +250,24 @@ fn build_machine_env(
         .unwrap_or(gp_total);
     let gp_vol = usize::from(config.gp_volatile_dynamic).min(gp_cap);
 
+    let link = run_cfg
+        .native_abi
+        .link_register
+        .and_then(|link| machine_reg_to_preg(link, RegClass::Int, config));
     let mut call_clobbers = PRegSet::empty();
     for i in 0..gp_cap {
         let p = PReg::new(i, RegClass::Int);
-        if i < gp_vol {
-            env.preferred_regs_by_class[RegClass::Int as usize] =
-                env.preferred_regs_by_class[RegClass::Int as usize].with(p);
+        let survives_calls = i >= gp_vol;
+        if !survives_calls {
             call_clobbers = call_clobbers.with(p);
-        } else {
-            env.non_preferred_regs_by_class[RegClass::Int as usize] =
-                env.non_preferred_regs_by_class[RegClass::Int as usize].with(p);
         }
+        let has_a_cost_to_save = survives_calls || link == Some(p);
+        let by_class = if has_a_cost_to_save {
+            &mut env.non_preferred_regs_by_class
+        } else {
+            &mut env.preferred_regs_by_class
+        };
+        by_class[RegClass::Int as usize] = by_class[RegClass::Int as usize].with(p);
     }
 
     let fp_total = usize::from(config.allocatable_fp_dynamic_budget());

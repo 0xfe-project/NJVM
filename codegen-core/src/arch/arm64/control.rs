@@ -25,6 +25,7 @@ use crate::arch::common::types::{LocalPtrPatch, PendingLocalPtrPatch};
 const MAX_DIRECT_JUMP_TABLE_RUNS: usize = 2;
 const MAX_DIRECT_JUMP_TABLE_CASES: usize = 4096;
 const MIN_DIRECT_JUMP_TABLE_SAVINGS: usize = 32;
+const MAX_COMPARED_TABLE_CASES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DirectJumpTableRun {
@@ -1268,27 +1269,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             return Ok(());
         }
         if self.core.native_ctx.is_some() {
-            let index_reg = prepare_gp(
-                self.core.compiled.backend(),
-                &self.core.fp_reg_widths,
-                &mut self.core.text,
-                &self.gp_scratch,
-                index,
-            )?
-            .detach();
-            let s0 = self.gp_scratch.scoped_alloc().detach();
-            let default_idx = entries.len() - 1;
-            for (case_idx, entry) in entries[..default_idx].iter().enumerate() {
-                let label = self.core.emit_edge(entry.target, &entry.args)?;
-                self.materialize_u64(*s0, case_idx as u64);
-                self.core.text.emit_u32(enc::cmp_reg_32(*index_reg, *s0));
-                self.lower_b_cond(enc::Cond::Eq, label);
-            }
-            let default_label = self
-                .core
-                .emit_edge(entries[default_idx].target, &entries[default_idx].args)?;
-            self.lower_b(default_label);
-            return Ok(());
+            return self.lower_position_independent_jump_table(index, entries, in_range);
         }
         if let Some(plan) = plan_direct_jump_table(entries) {
             return self.lower_direct_jump_table(index, entries, &plan);
@@ -1346,6 +1327,69 @@ impl<'a> super::backend::Arm64Backend<'a> {
             });
         }
         Ok(())
+    }
+
+    fn lower_position_independent_jump_table(
+        &mut self,
+        index: MachineValue,
+        entries: &[MachineEdge],
+        in_range: bool,
+    ) -> Result<(), WasmError> {
+        let index = prepare_gp(
+            self.core.compiled.backend(),
+            &self.core.fp_reg_widths,
+            &mut self.core.text,
+            &self.gp_scratch,
+            index,
+        )?
+        .detach();
+        let labels = entries
+            .iter()
+            .map(|entry| self.core.emit_edge(entry.target, &entry.args))
+            .collect::<Result<collections::Vec<_>, _>>()?;
+        let (&default, cases) = labels
+            .split_last()
+            .ok_or_else(|| WasmError::internal("arm64 jump table has no default entry"))?;
+        let scratch = self.gp_scratch.scoped_alloc().detach();
+
+        if cases.len() <= MAX_COMPARED_TABLE_CASES {
+            for (case, &label) in cases.iter().enumerate() {
+                self.core
+                    .text
+                    .emit_u32(enc::cmp_imm_32(*index, case as u32));
+                self.lower_b_cond(enc::Cond::Eq, label);
+            }
+            self.lower_b(default);
+            return Ok(());
+        }
+
+        if !in_range {
+            self.compare_with_imm_32(*index, cases.len() as u32, *scratch);
+            self.lower_b_cond(enc::Cond::Hs, default);
+        }
+        let target = self.gp_scratch.scoped_alloc().detach();
+        const INSTRUCTIONS_UP_TO_THE_TABLE: i32 = 4;
+        self.core
+            .text
+            .emit_u32(enc::adr(*scratch, INSTRUCTIONS_UP_TO_THE_TABLE * 4));
+        self.core
+            .text
+            .emit_u32(enc::ldrsw_reg_uxtw_scaled(*target, *scratch, *index));
+        self.core
+            .text
+            .emit_u32(enc::add_reg_64(*target, *scratch, *target));
+        self.core.text.emit_u32(enc::br(*target));
+        self.core.emit_table_of_offsets(&labels);
+        Ok(())
+    }
+
+    fn compare_with_imm_32(&mut self, reg: Arm64Reg, value: u32, scratch: Arm64Reg) {
+        if value < 1 << 12 {
+            self.core.text.emit_u32(enc::cmp_imm_32(reg, value));
+        } else {
+            self.materialize_u64(scratch, u64::from(value));
+            self.core.text.emit_u32(enc::cmp_reg_32(reg, scratch));
+        }
     }
 
     fn lower_direct_jump_table(
