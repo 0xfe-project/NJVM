@@ -355,7 +355,7 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
             .count() as u8;
         let nf = pieces.len() as u8 - ng;
         let force_stack = darwin_arm && sig.fixed_args.is_some_and(|n| i >= n as usize);
-        if arm && ng > 0 && align == 16 && !indirect && !force_stack {
+        if arm && !darwin_arm && ng > 0 && align == 16 && !indirect && !force_stack {
             gp = (gp + 1) & !1
         }
         if !force_stack && !pieces.is_empty() && gp + ng <= if arm { 8 } else { 6 } && fp + nf <= 8
@@ -384,6 +384,11 @@ pub fn classify(abi: TargetAbi, ls: &[AbiStructLayout], sig: &CallCSig) -> Resul
                 && !force_stack
                 && !indirect
                 && (in_fp_registers || !matches!(t, Struct(_)));
+            let align = if darwin_arm && in_fp_registers {
+                pieces[0].bytes
+            } else {
+                align
+            };
             let slot = if packs_tightly { align } else { align.max(8) };
             stack = round(stack, if indirect { 8 } else { slot });
             pieces = vec![Piece {
