@@ -16,6 +16,7 @@ mod liveness;
 pub mod local;
 pub mod loops;
 mod noreturn;
+mod tail_call;
 mod thread_locals;
 pub mod vectorize;
 
@@ -70,11 +71,10 @@ pub fn optimize_module(m: &mut Module, level: Level) -> bool {
     changed |= noreturn::module(m);
     changed |= inline::module(m, level.inline());
     let thread_locals = m.extern_tls_globals.clone();
-    changed
-        | each_function(m, &|f, externs| {
-            optimize_with_frame(f, level, externs)
-                | thread_locals::share_addresses(f, &thread_locals)
-        })
+    changed |= each_function(m, &|f, externs| {
+        optimize_with_frame(f, level, externs) | thread_locals::share_addresses(f, &thread_locals)
+    });
+    changed | tail_call::module(m)
 }
 
 #[derive(Clone, Copy, Default)]
