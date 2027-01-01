@@ -35,9 +35,9 @@
 | `wnjr-core` | `wnjr_core` | L3 (Wasm) | Wasm 解析/校验、`wasm -> SIR -> codegen_core` 前端、Wasm Store/Instance/Memory/GC | `codegen-core`, `jit-core`（可选 feature: `aot-core`） | **`njvm-ir`, `njvm-link`, `njvm`（严禁污染）** |
 | `njvm` | `njvm` | L3 (Native) | `njvm-ir v2 -> codegen_core` 直通前端、宿主 libc JIT 运行器（feature `jit`）、原生 AOT 驱动（feature `aot`） | `njvm-ir`, `njvm-io`, `codegen-core`, 可选 `jit-core` / `aot-core` | **`wnjr-core`, `wnjr-wasi`（严禁污染）** |
 | `njvm` (feature `wasm`) | `njvm::wasm` | L3 (Wasm32 Emit) | 第一方 Wasm32 target（原 `njvm-link` 已内化，提供 `erase`、`stackify`、`encode`、`call_c`） | `njvm-ir`, `wasm-encoder`（仅 `wasm` feature） | `codegen-core` 严禁引入 `wasm-encoder` |
-| `njvm-cli` | `njvm_cli` | L4 (CLI) | 命令行入口：`run`（原生 JIT 或 Wasm）、`emit-wasm`、`emit-obj` | `njvm`, `njvm-link`, `njvm-io`（按子命令 feature 门控） | — |
+| `njvm` (bin `njvm`, feature `cli`) | `njvm` | L4 (CLI) | 统一命令行入口：`--target native|wasm|gpu` | `njvm`（含 `wasm` / `gpu` / `jit` features） | — |
 
-> **说明**：`njvm-ir` 在 T3 可作为独立 crate 拆出并由 `njvm-link` 重新导出（`pub use njvm_ir::*;`），以保持现有下游引用平滑过渡，同时确保 `njvm` 与 `njvm-io` 不需要依赖 `wasm-encoder`。
+> **说明**：`njvm-ir` 为独立 `no_std` IR crate；`njvm-link` 已在 Stage 6 移除并内化为 `njvm::wasm`（`wasm` feature），确保 `njvm-io` 与 `codegen-core` 不引入 `wasm-encoder`。
 
 ### 2.2 依赖有向无环图（DAG）
 
@@ -50,8 +50,7 @@ graph TD
     aot_core["aot-core (L2, ELF/Mach-O .o)"]
     aot_rt["aot-rt (L2, libaot_rt.a)"]
     wnjr_core["wnjr-core (L3, Wasm 引擎)"]
-    njvm["njvm (L3, NJVM 原生引擎)"]
-    njvm_link["njvm-link (L3, Wasm32 编码)"]
+    njvm["njvm (L3, NJVM 统一引擎: native / wasm / gpu)"]
 
     njvm_io --> njvm_ir
     jit_core --> codegen_core
@@ -65,8 +64,6 @@ graph TD
     njvm --> codegen_core
     njvm -. feature:jit .-> jit_core
     njvm -. feature:aot .-> aot_core
-
-    njvm_link --> njvm_ir
 ```
 
 ### 2.3 自动化依赖守卫（CI 校验规则）

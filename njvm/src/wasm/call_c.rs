@@ -25,7 +25,7 @@ use njvm_ir::types::{AbiType, BinaryOp, ConstVal, MemType, Type};
 /// Error returned by [`lower_module`] when lowering `CallC` / `CallCIndirect` to Wasm32.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallCLowerError {
-    /// `njvm-link` only supports Wasm32 modules (`ptr_bytes == 4`).
+    /// `njvm::wasm` only supports Wasm32 modules (`ptr_bytes == 4`).
     Wasm32TargetRequired,
     /// `CallC` references an out-of-range `Module::extern_funcs` index.
     ExternFuncOutOfRange {

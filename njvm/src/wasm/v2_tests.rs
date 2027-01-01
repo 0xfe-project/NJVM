@@ -966,3 +966,23 @@ fn a_narrow_volatile_load_lowers_to_a_wasm_local() {
         );
     }
 }
+
+#[test]
+fn wasm32_rejects_op_alloca() {
+    let mut fb = FunctionBuilder::new(vec![Type::I32], vec![Type::Ptr], vec![Type::Ptr]);
+    fb.push_op(Op::Alloca {
+        size: Expr::LocalGet(0),
+        align: 16,
+        dst: 1,
+    });
+    fb.push_op(Op::Return {
+        vals: vec![Expr::LocalGet(1)],
+    });
+    let mut mb = ModuleBuilder::new();
+    mb.add_function(fb.build());
+    let err = emit(&mb.build()).expect_err("wasm32 lowering must reject Op::Alloca");
+    assert!(
+        err.contains("alloca"),
+        "expected alloca rejection error, got: {err}"
+    );
+}
