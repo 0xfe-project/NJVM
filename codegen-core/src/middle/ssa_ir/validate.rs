@@ -955,10 +955,13 @@ fn validate_block_id(block: &SsaBlock, index: usize) -> Result<(), WasmError> {
 }
 
 fn validate_params(params: &[SsaValue]) -> Result<(), WasmError> {
-    for (index, value) in params.iter().enumerate() {
-        if params[..index].contains(value) {
-            return Err(WasmError::internal("SSA-IR block contains duplicate param"));
-        }
+    if params.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        return Ok(());
+    }
+    let mut sorted: collections::Vec<u32> = params.iter().map(|param| param.0).collect();
+    sorted.sort_unstable();
+    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(WasmError::internal("SSA-IR block contains duplicate param"));
     }
     Ok(())
 }
@@ -1032,4 +1035,22 @@ fn validate_binding_type(program: &Program, binding: &SsaBinding) -> Result<(), 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_params, SsaValue};
+
+    #[test]
+    fn a_repeated_block_param_is_refused_wherever_it_stands() {
+        let check = |params: &[u32]| {
+            let params: crate::collections::Vec<_> = params.iter().copied().map(SsaValue).collect();
+            validate_params(&params).is_ok()
+        };
+        assert!(check(&[]));
+        assert!(check(&[1, 2, 9]));
+        assert!(check(&[9, 1, 2]));
+        assert!(!check(&[3, 3]));
+        assert!(!check(&[9, 1, 2, 9]));
+    }
 }
