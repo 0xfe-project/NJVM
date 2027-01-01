@@ -566,11 +566,11 @@ impl Rewriter<'_> {
             return None;
         };
         match op {
-            BinaryOp::And => {
+            BinaryOp::And if is_pure(lhs) => {
                 let mask = constant_bits(rhs, *ty)?;
                 (mask & !self.always_set_bits(lhs) == 0).then(|| (**rhs).clone())
             }
-            BinaryOp::Eq | BinaryOp::Ne if constant_bits(rhs, *ty)? == 0 => {
+            BinaryOp::Eq | BinaryOp::Ne if is_pure(lhs) && constant_bits(rhs, *ty)? == 0 => {
                 let Expr::Binary {
                     op: BinaryOp::And,
                     lhs: tested,
@@ -1071,5 +1071,24 @@ mod tests {
             Type::I64,
         );
         assert!(matches!(asked, Expr::Binary { .. }), "{asked:?}");
+    }
+
+    #[test]
+    fn a_decided_tag_keeps_the_call_it_is_made_from() {
+        let called = Expr::Call {
+            func_idx: 0,
+            args: vec![],
+        };
+        let tested = binary(
+            BinaryOp::And,
+            binary(BinaryOp::Or, called, 1, Type::U64),
+            1,
+            Type::U64,
+        );
+        let mut f = Function::new(vec![], vec![Type::U64], vec![]);
+        f.body = vec![Op::Return { vals: vec![tested] }];
+        let before = f.body.clone();
+        simplify(&mut f, true);
+        assert_eq!(f.body, before);
     }
 }
