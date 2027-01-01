@@ -351,8 +351,6 @@ fn any_bit_set(
 
 // ── Pattern 3: TST ───────────────────────────────────────────────────────────
 
-/// Match `And(src, mask) + IntCompare(and_result, 0, Eq/Ne)`, or a compare
-/// against `mask` itself when `mask` is a single bit.
 fn try_fuse_test_bits(
     first: &MachineInst,
     second: &MachineInst,

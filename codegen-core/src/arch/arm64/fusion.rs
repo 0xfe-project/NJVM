@@ -1,9 +1,3 @@
-//! ARM64 codegen fusion patterns: immediate selection and zero-store pair
-//! fusion.
-//!
-//! These are pure functions — they inspect MachineIR and return optional
-//! instruction encodings. No compiler state is accessed.
-
 use crate::machine::machine_ir::{
     MachineAddr, MachineBranchCond, MachineCompareKind, MachineConvertOp, MachineIndexExtend,
     MachineInst, MachineInstKind, MachineIntBinaryOp, MachineIntWidth, MachineLoadExtension,
