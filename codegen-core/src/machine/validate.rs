@@ -414,6 +414,7 @@ impl MachineProgram {
                     MachineIntUnaryOp::Clz
                         | MachineIntUnaryOp::Ctz
                         | MachineIntUnaryOp::Popcnt
+                        | MachineIntUnaryOp::ByteSwap
                         | MachineIntUnaryOp::Extend8S
                         | MachineIntUnaryOp::Extend16S
                         | MachineIntUnaryOp::Extend32S

@@ -8,6 +8,7 @@
 
 mod block_lists;
 mod call_abi;
+mod frame_addresses;
 mod gp32;
 mod layout;
 #[cfg(any())]

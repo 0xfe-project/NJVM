@@ -94,10 +94,12 @@ macro_rules! for_each_primitive_op {
             I32Clz => (1, 1),
             I32Ctz => (1, 1),
             I32Popcnt => (1, 1),
+            I32ByteSwap => (1, 1),
             I64Eqz => (1, 1),
             I64Clz => (1, 1),
             I64Ctz => (1, 1),
             I64Popcnt => (1, 1),
+            I64ByteSwap => (1, 1),
             F32Abs => (1, 1),
             F32Neg => (1, 1),
             F32Ceil => (1, 1),
@@ -495,14 +497,16 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
         | PrimitiveOpKind::I64Eqz => ValueType::I32,
 
         // i32 unary
-        PrimitiveOpKind::I32Clz | PrimitiveOpKind::I32Ctz | PrimitiveOpKind::I32Popcnt => {
-            ValueType::I32
-        }
+        PrimitiveOpKind::I32Clz
+        | PrimitiveOpKind::I32Ctz
+        | PrimitiveOpKind::I32Popcnt
+        | PrimitiveOpKind::I32ByteSwap => ValueType::I32,
 
         // i64 unary
-        PrimitiveOpKind::I64Clz | PrimitiveOpKind::I64Ctz | PrimitiveOpKind::I64Popcnt => {
-            ValueType::I64
-        }
+        PrimitiveOpKind::I64Clz
+        | PrimitiveOpKind::I64Ctz
+        | PrimitiveOpKind::I64Popcnt
+        | PrimitiveOpKind::I64ByteSwap => ValueType::I64,
 
         // f32 unary
         PrimitiveOpKind::F32Abs

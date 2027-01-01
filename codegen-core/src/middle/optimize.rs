@@ -73,6 +73,7 @@ fn optimize_program_inner(
             changed |= super::truth::branch_where_the_truth_is_known(program);
             changed |= super::ssa_passes::fold_compare_inversions(program);
             changed |= super::divide::divide_by_constants(program);
+            changed |= super::byte_swap::recognize_byte_swaps(program);
         }
         if schedule.supports(crate::Pass::LocalCse) {
             changed |= local_cse(program);
@@ -184,9 +185,20 @@ fn local_cse(program: &mut SsaProgram) -> bool {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Meaning {
+pub(super) enum Meaning {
     Constant(u64),
     Operand(SsaOperand),
+}
+
+impl Meaning {
+    pub(super) fn of(operand: SsaOperand, const_pool: &[u64]) -> Self {
+        match operand.decode() {
+            crate::middle::ssa_ir::ir::DecodedOperand::Const(idx) => {
+                Meaning::Constant(const_pool[idx as usize])
+            }
+            _ => Meaning::Operand(operand),
+        }
+    }
 }
 
 fn find_repeats(
@@ -195,12 +207,7 @@ fn find_repeats(
     const_pool: &[u64],
     aliases: &mut [Option<SsaValue>],
 ) {
-    let meaning = |operand: SsaOperand| match operand.decode() {
-        crate::middle::ssa_ir::ir::DecodedOperand::Const(idx) => {
-            Meaning::Constant(const_pool[idx as usize])
-        }
-        _ => Meaning::Operand(operand),
-    };
+    let meaning = |operand: SsaOperand| Meaning::of(operand, const_pool);
     let mut seen: BTreeMap<(SsaOp, [Meaning; 2]), SsaValue> = BTreeMap::new();
     block.ops.retain_mut(|inst| {
         rewrite_operand(&mut inst.args[0], aliases);
@@ -842,10 +849,12 @@ fn can_accept_const_operand(kind: &PrimitiveOpKind) -> bool {
             | P::I32Clz
             | P::I32Ctz
             | P::I32Popcnt
+            | P::I32ByteSwap
             | P::I64Eqz
             | P::I64Clz
             | P::I64Ctz
             | P::I64Popcnt
+            | P::I64ByteSwap
             | P::I32Extend8S
             | P::I32Extend16S
             | P::I64Extend8S
@@ -1062,9 +1071,11 @@ fn try_eval(kind: &PrimitiveOpKind, args: &[u64]) -> Option<(u64, PrimitiveOpKin
         P::I32Clz => (args[0] as u32).leading_zeros() as u64,
         P::I32Ctz => (args[0] as u32).trailing_zeros() as u64,
         P::I32Popcnt => (args[0] as u32).count_ones() as u64,
+        P::I32ByteSwap => (args[0] as u32).swap_bytes() as u64,
         P::I64Clz => args[0].leading_zeros() as u64,
         P::I64Ctz => args[0].trailing_zeros() as u64,
         P::I64Popcnt => args[0].count_ones() as u64,
+        P::I64ByteSwap => args[0].swap_bytes(),
         P::F32Abs => f32::from_bits(args[0] as u32).abs().to_bits() as u64,
         P::F32Neg => (-f32::from_bits(args[0] as u32)).to_bits() as u64,
         P::F32Ceil => soft_f32_ceil(args[0] as u32) as u64,

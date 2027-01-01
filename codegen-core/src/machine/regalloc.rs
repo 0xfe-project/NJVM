@@ -22,6 +22,7 @@ use regalloc2::{
 };
 
 use crate::backend::BackendConfig;
+use crate::machine::frame_addresses::{recompute_instead_of_reloading, Step};
 use crate::machine::machine_ir::{
     is_fp_reg, MachineAddr, MachineArgSrc, MachineBlock, MachineBlockId, MachineBlockParam,
     MachineBranchCond, MachineCallArgs, MachineCallLaneArg, MachineCallResults, MachineCallTarget,
@@ -1432,6 +1433,19 @@ fn try_allocate_whole_function(
     let mut num_spills = 0usize;
     let mut num_reloads = 0usize;
 
+    let mut rpo_of_inst = vec![0usize; adapter.num_insts()];
+    for (rpo, range) in adapter.block_ranges.iter().enumerate() {
+        rpo_of_inst[range.first().index()..range.last().index() + 1].fill(rpo);
+    }
+    let kind_of = |inst: Inst| match inst_origins[inst.index()] {
+        InstOrigin::RealOp(op_idx) => {
+            let block = &program.blocks[rpo_to_orig[rpo_of_inst[inst.index()]]];
+            Some(&block.ops[op_idx].kind)
+        }
+        _ => None,
+    };
+    let steps = recompute_instead_of_reloading(&adapter, &out, kind_of);
+
     let mut new_blocks: Vec<Option<MachineBlock>> = vec![None; nblocks];
     let mut new_entry_params: Vec<MachineBlockParam> = Vec::new();
     let mut entry_param_spills: Vec<Option<u32>> = vec![None; entry_param_vregs.len()];
@@ -1441,8 +1455,13 @@ fn try_allocate_whole_function(
         let mut new_ops: Vec<MachineInst> = Vec::new();
         let mut new_term = orig_block.terminator.clone();
 
-        for item in out.block_insts_and_edits(&adapter, Block::new(bi)) {
+        for (at, item) in out
+            .block_insts_and_edits(&adapter, Block::new(bi))
+            .enumerate()
+        {
+            let step = steps.as_ref().map_or(Step::Keep, |steps| steps[bi][at]);
             match item {
+                _ if step == Step::Drop => {}
                 InstOrEdit::Edit(Edit::Move { from, to }) => {
                     if from == to {
                         continue;
@@ -1478,6 +1497,12 @@ fn try_allocate_whole_function(
                             num_reloads += 1;
                             let slot = from.as_stack().ok_or("reload_from_not_stack")?;
                             let dst_m = preg_to_machine_reg(dst_p, config);
+                            if let Step::Recompute(offset) = step {
+                                new_ops.push(MachineInst {
+                                    kind: MachineInstKind::NativeFrameAddr { dst: dst_m, offset },
+                                });
+                                continue;
+                            }
                             let offset = (spill_base + (slot.index() as u32) * 16) as i32;
                             emit_reload_inst(&mut new_ops, dst_p.class(), dst_m, offset);
                         }

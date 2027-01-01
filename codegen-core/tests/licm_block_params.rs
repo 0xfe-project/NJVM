@@ -221,3 +221,81 @@ fn hoisting_from_twice_as_many_loops_does_not_take_eight_times_the_memory() {
     );
     assert!(large < 4 * small, "{small} bytes grew to {large}");
 }
+
+#[test]
+fn a_value_computed_in_two_arms_of_a_loop_is_hoisted_once() {
+    let pointer = SsaType::Ptr {
+        address_space: codegen_core::middle::ssa_ir::core::AddressSpace::Native,
+        bits: 64,
+    };
+    let mut b = SsaBuilder::new();
+    b.set_result_types(vec![SsaType::I32]);
+    let (entry, base) = b.create_block(&[pointer]);
+    let (header, in_header) = b.create_block(&[pointer]);
+    let (arms, in_arms): (Vec<_>, Vec<_>) = (0..2).map(|_| b.create_block(&[pointer])).unzip();
+    let (exit, exit_params) = b.create_block(&[SsaType::I32]);
+
+    b.switch_to(entry).unwrap();
+    b.set_terminator(SsaTerminator::Goto(SsaBuilder::edge(
+        header, &base, &in_header,
+    )))
+    .unwrap();
+
+    let load_at = |b: &mut SsaBuilder, base: SsaValue, offset: u64| {
+        let address = b.value(pointer);
+        let add = b.add_primitive(P::NativePtrAdd).unwrap();
+        let args = [SsaOperand::value(base), b.constant(offset)];
+        b.append_inst(SsaInst::primitive(add, address, args, 0))
+            .unwrap();
+        let load = P::NativeLoadI32 { offset: 0 };
+        compute(b, load, SsaType::I32, address, None)
+    };
+    let hoisted_in_one_round = 8;
+    b.switch_to(header).unwrap();
+    let mut polled = load_at(&mut b, in_header[0], 64);
+    for field in 2..=hoisted_in_one_round {
+        let loaded = load_at(&mut b, in_header[0], 64 * field);
+        polled = compute(&mut b, P::I32Add, SsaType::I32, polled, loaded);
+    }
+    b.set_terminator(SsaTerminator::Branch {
+        cond: polled,
+        then_edge: SsaBuilder::edge(arms[0], &in_header, &in_arms[0]),
+        else_edge: SsaBuilder::edge(arms[1], &in_header, &in_arms[1]),
+    })
+    .unwrap();
+
+    for (arm, params) in arms.into_iter().zip(&in_arms) {
+        b.switch_to(arm).unwrap();
+        let polled = load_at(&mut b, params[0], 32);
+        b.set_terminator(SsaTerminator::Branch {
+            cond: polled,
+            then_edge: SsaBuilder::edge(header, params, &in_header),
+            else_edge: SsaBuilder::edge(exit, &[polled], &exit_params),
+        })
+        .unwrap();
+    }
+
+    b.switch_to(exit).unwrap();
+    b.set_terminator(return_value(exit_params[0])).unwrap();
+    let mut program = b.finish().unwrap();
+
+    optimize_ssa_program(&mut program, OptimizationLevel::O2);
+    validate_program(&program).unwrap();
+    let sums = program.blocks.iter().flat_map(|block| {
+        let is_sum = |inst: &&SsaInst| {
+            matches!(
+                inst.view(&program, block),
+                SsaInstView::Value {
+                    op: P::NativePtrAdd,
+                    ..
+                }
+            )
+        };
+        block.ops.iter().filter(is_sum)
+    });
+    assert_eq!(
+        sums.count() as u64,
+        hoisted_in_one_round + 1,
+        "{program:#?}"
+    );
+}

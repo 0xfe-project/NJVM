@@ -2072,6 +2072,7 @@ impl<'a> Riscv64Backend<'a> {
             (_, MachineIntUnaryOp::Clz) => self.emit_clz(width, dst),
             (_, MachineIntUnaryOp::Ctz) => self.emit_ctz(width, dst),
             (_, MachineIntUnaryOp::Popcnt) => self.emit_popcnt(width, dst),
+            (_, MachineIntUnaryOp::ByteSwap) => self.emit_byte_swap(width, dst),
         }
         Ok(())
     }
@@ -2143,6 +2144,32 @@ impl<'a> Riscv64Backend<'a> {
         self.core.bind_label(zero);
         self.emit_addi(dst, abi::zero_reg(), total_bits as i32);
         self.core.bind_label(done);
+    }
+
+    fn emit_byte_swap(&mut self, width: MachineIntWidth, dst: RiscvReg) {
+        let high = self.gp_scratch.scoped_alloc().detach();
+        let mask = self.gp_scratch.scoped_alloc().detach();
+        self.materialize_u64(*mask, 0x00ff_00ff_00ff_00ff);
+        self.core.text.emit_u32(enc::srli(*high, dst, 8));
+        self.core.text.emit_u32(enc::and(*high, *high, *mask));
+        self.core.text.emit_u32(enc::and(dst, dst, *mask));
+        self.core.text.emit_u32(enc::slli(dst, dst, 8));
+        self.core.text.emit_u32(enc::or(dst, dst, *high));
+
+        self.materialize_u64(*mask, 0x0000_ffff_0000_ffff);
+        self.core.text.emit_u32(enc::srli(*high, dst, 16));
+        self.core.text.emit_u32(enc::and(*high, *high, *mask));
+        self.core.text.emit_u32(enc::and(dst, dst, *mask));
+        self.core.text.emit_u32(enc::slli(dst, dst, 16));
+        self.core.text.emit_u32(enc::or(dst, dst, *high));
+
+        if width == MachineIntWidth::I64 {
+            self.core.text.emit_u32(enc::srli(*high, dst, 32));
+            self.core.text.emit_u32(enc::slli(dst, dst, 32));
+            self.core.text.emit_u32(enc::or(dst, dst, *high));
+        } else {
+            self.zext_w(dst, dst);
+        }
     }
 
     fn emit_popcnt(&mut self, width: MachineIntWidth, dst: RiscvReg) {

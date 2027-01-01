@@ -21,6 +21,7 @@ pub(crate) mod wasm_types;
 
 mod bits;
 mod budget;
+mod byte_swap;
 mod cfg;
 mod cleanup;
 mod counter_forward;
