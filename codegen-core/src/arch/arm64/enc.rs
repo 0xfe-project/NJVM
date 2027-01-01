@@ -547,6 +547,21 @@ pub(crate) fn cmp_imm_64(rn: Arm64Reg, imm12: u32) -> u32 {
     add_sub_imm(1, 1, 1, abi::zero_reg(), rn, imm12)
 }
 
+pub(crate) fn compare_imm(w64: bool, sub: bool, rn: Arm64Reg, imm12: u32) -> u32 {
+    add_sub_imm(
+        u32::from(w64),
+        u32::from(sub),
+        1,
+        abi::zero_reg(),
+        rn,
+        imm12,
+    )
+}
+
+pub(crate) fn compare_imm_lsl12(w64: bool, sub: bool, rn: Arm64Reg, imm12: u32) -> u32 {
+    compare_imm(w64, sub, rn, imm12) | (1 << 22)
+}
+
 pub(crate) fn cset_32(rd: Arm64Reg, cond: Cond) -> u32 {
     cond_select(0, 0b01, rd, abi::zero_reg(), abi::zero_reg(), cond.invert())
 }
