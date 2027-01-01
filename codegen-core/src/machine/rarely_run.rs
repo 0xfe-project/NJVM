@@ -140,6 +140,7 @@ mod tests {
                     args: Vec::new(),
                     result: Vec::new(),
                     frame: 0,
+                    align: crate::native::STACK_ALIGN,
                     xmm: None,
                 },
                 sig_idx: NATIVE_CALL_WITHOUT_C_SIGNATURE,
