@@ -13,7 +13,7 @@
 //! materialization (register-to-register moves, cycle-broken parallel moves,
 //! and spill/reload against dedicated 16-byte aligned spill slots).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 use regalloc2::{
@@ -705,16 +705,29 @@ fn split_critical_edges_in_place(program: &mut MachineProgram) {
                 }
             }
             MachineTerminator::JumpTable { entries, .. } => {
-                // Always split every JumpTable entry into its own trampoline block so that
-                // duplicate targets and critical edges are impossible for regalloc2.
+                let mut split: BTreeMap<u32, Vec<(MachineEdge, MachineEdge)>> = BTreeMap::new();
                 for e in entries.iter_mut() {
+                    let same_target = split.entry(e.target.0).or_default();
+                    if let Some((_, shared)) = same_target.iter().find(|(edge, _)| edge == e) {
+                        *e = shared.clone();
+                        continue;
+                    }
+                    let edge = e.clone();
                     make_trampoline(e, &mut next_id, &mut new_trampolines);
+                    same_target.push((edge, e.clone()));
                 }
             }
             _ => {}
         }
     }
     program.blocks.extend(new_trampolines);
+}
+
+fn edges_to_distinct_blocks(entries: &[MachineEdge]) -> impl Iterator<Item = &MachineEdge> {
+    let mut seen = BTreeSet::new();
+    entries
+        .iter()
+        .filter(move |edge| seen.insert(edge.target.0))
 }
 
 fn try_allocate_whole_function(
@@ -781,9 +794,9 @@ fn try_allocate_whole_function(
                 else_edge,
                 ..
             } => vec![then_edge.target.as_usize(), else_edge.target.as_usize()],
-            MachineTerminator::JumpTable { entries, .. } => {
-                entries.iter().map(|e| e.target.as_usize()).collect()
-            }
+            MachineTerminator::JumpTable { entries, .. } => edges_to_distinct_blocks(entries)
+                .map(|e| e.target.as_usize())
+                .collect(),
             _ => Vec::new(),
         };
         for t in targets {
@@ -1269,7 +1282,7 @@ fn try_allocate_whole_function(
                 inst_origins.push(InstOrigin::Term);
             }
             MachineTerminator::JumpTable { index, entries, .. } => {
-                for (edge_idx, edge) in entries.iter().enumerate() {
+                for (edge_idx, edge) in edges_to_distinct_blocks(entries).enumerate() {
                     let mut edge_vregs = Vec::with_capacity(edge.args.len());
                     for (ai, arg) in edge.args.iter().enumerate() {
                         match *arg {

@@ -358,3 +358,80 @@ int main(void) {
         }
     }
 }
+
+fn table_with_holes(layout: TargetLayout, stride: u32) -> Module {
+    const CASES: u32 = 40;
+    let mut body = selecting_body(get(0), CASES, 1);
+    let holes = (0..CASES * stride).map(|index| {
+        if index % stride == 0 {
+            index / stride
+        } else {
+            JOIN_LABEL
+        }
+    });
+    body[0] = Op::BrTable {
+        index: get(0),
+        targets: holes.collect(),
+        default: JOIN_LABEL,
+    };
+    let (carried, result) = (1, 2);
+    body.insert(0, set(result, get(carried)));
+    let mut module = Module::with_target_layout(layout);
+    export(
+        &mut module,
+        "select".into(),
+        vec![I32, I32],
+        vec![I32],
+        body,
+    );
+    verify_module(&module).expect("a valid module");
+    module
+}
+
+#[test]
+fn entries_that_share_a_target_reach_it() {
+    let driver = "
+int select(unsigned, int);
+int main(void) {
+  for (unsigned index = 0; index < 300; index++) {
+    unsigned at = index / 5, mixed = (41u * 0x01234567u) ^ 0x76543210u;
+    int want = index % 5 || at >= 40 ? 41 : at % 2 ? (int)(mixed + at) : 1000 + (int)at;
+    if (select(index, 41) != want) return 1;
+  }
+  return select(-1, 41) != 41 || select(1u << 31, 41) != 41;
+}
+";
+    for runner in Runner::available() {
+        let module = table_with_holes(runner.layout(), 5);
+        for level in LEVELS {
+            runner.run("holes", &module, level, driver);
+        }
+    }
+}
+
+#[test]
+fn an_entry_that_shares_a_target_costs_only_its_offset() {
+    for (layout, target) in [
+        (
+            TargetLayout::linux_x86_64(),
+            TargetSpec::linux_x86_64_native(),
+        ),
+        (
+            TargetLayout::linux_arm64(),
+            TargetSpec::linux_arm64_native(),
+        ),
+    ] {
+        for level in LEVELS {
+            let size = |stride| {
+                let module = table_with_holes(layout, stride);
+                let object = njvm::compile_with_optimization(target, &module, level).unwrap();
+                object.sections[0].bytes.len()
+            };
+            let (few, many) = (size(2), size(12));
+            assert!(
+                many - few <= 40 * 10 * 4 + 64,
+                "{target:?} {level:?}: {few} {many}"
+            );
+        }
+    }
+}

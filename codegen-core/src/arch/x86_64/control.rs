@@ -972,10 +972,7 @@ impl<'a> X86_64Backend<'a> {
     ) -> Result<(), WasmError> {
         let index_scratch = self.gp_scratch.scoped_alloc().detach();
         let index = self.materialize_value(*index_scratch, index)?;
-        let entry_labels = entries
-            .iter()
-            .map(|entry| self.core.emit_edge(entry.target, &entry.args))
-            .collect::<Result<collections::Vec<_>, _>>()?;
+        let entry_labels = self.core.emit_table_edges(entries)?;
         let (&default, cases) = entry_labels
             .split_last()
             .ok_or_else(|| WasmError::internal("x86_64 jump table has no default entry"))?;
