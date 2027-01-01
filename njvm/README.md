@@ -37,7 +37,7 @@ The existing `njvm` Wasm emitter is unchanged. Run from the repository root:
 
 ~~~sh
 make -C njvm-cc wcc
-njvm-cc/wcc --target=native hello.c -o hello.njvm
+njvm-cc/wcc --target=njvm hello.c -o hello.njvm
 cargo run -p njvm --features jit --bin njvm-jit -- hello.njvm
 cargo test -p njvm --features jit --test jit
 ~~~
