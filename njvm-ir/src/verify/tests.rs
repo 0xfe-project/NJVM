@@ -1711,3 +1711,19 @@ fn return_call_c_forwards_only_an_aggregate_of_the_same_layout() {
         );
     }
 }
+
+#[test]
+fn a_hint_for_a_function_that_does_not_exist_is_refused() {
+    let with = |hinted: Option<u32>, cold: Option<u32>| {
+        let mut m = Module::new();
+        m.functions.push(func(vec![], vec![], vec![], vec![]));
+        m.inline_hints
+            .extend(hinted.map(|f| (f, crate::module::InlineHint::Never)));
+        m.cold_functions.extend(cold);
+        verify_module(&m).map_err(|e| e.kind)
+    };
+    let refused = Err(VerifyErrorKind::FuncOutOfRange { idx: 1, count: 1 });
+    assert_eq!(with(Some(0), Some(0)), Ok(()));
+    assert_eq!(with(Some(1), None), refused);
+    assert_eq!(with(None, Some(1)), refused);
+}

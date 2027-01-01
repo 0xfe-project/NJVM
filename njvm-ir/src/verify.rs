@@ -248,6 +248,7 @@ pub fn verify_module(module: &Module) -> Result<(), VerifyError> {
         });
     }
     let env = Env::new(module);
+    verify_function_hints(module, env.imported_funcs).map_err(mod_err)?;
     for (i, func) in module.functions.iter().enumerate() {
         let idx = env.imported_funcs + i as u32;
         verify_function(&env, idx, func).map_err(|(at, kind)| VerifyError {
@@ -257,6 +258,18 @@ pub fn verify_module(module: &Module) -> Result<(), VerifyError> {
         })?;
     }
     Ok(())
+}
+
+fn verify_function_hints(module: &Module, imported_funcs: u32) -> Result<(), VerifyErrorKind> {
+    let count = imported_funcs + module.functions.len() as u32;
+    let hinted = module.inline_hints.iter().map(|(func_idx, _)| *func_idx);
+    match hinted
+        .chain(module.cold_functions.iter().copied())
+        .find(|func_idx| *func_idx >= count)
+    {
+        Some(idx) => Err(VerifyErrorKind::FuncOutOfRange { idx, count }),
+        None => Ok(()),
+    }
 }
 
 fn verify_target_layout(layout: &TargetLayout) -> Result<(), VerifyErrorKind> {

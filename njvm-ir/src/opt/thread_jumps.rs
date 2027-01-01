@@ -15,6 +15,7 @@ use crate::types::{BinaryOp, ConstVal, Type};
 
 use super::cfg::{self, Jumps};
 use super::fold;
+use super::frame::type_of;
 use super::inline::highest_label;
 use super::local;
 
@@ -183,21 +184,21 @@ impl Known {
         }
     }
 
-    fn branched(&mut self, condition: &Expr, holds: bool) {
+    fn branched(&mut self, condition: &Expr, holds: bool, locals: &[Type]) {
         if !(local::is_pure(condition) && local::is_memory_free(condition)) {
             return;
         }
-        let (condition, holds) = match condition {
-            e if is_comparison(e) => (e.clone(), holds),
-            e => (
-                Expr::Binary {
-                    op: BinaryOp::Ne,
-                    lhs: Box::new(e.clone()),
-                    rhs: Box::new(truth(false)),
-                    ty: Type::I32,
-                },
-                holds,
-            ),
+        let condition = if is_comparison(condition) {
+            condition.clone()
+        } else if type_of(condition, locals) == Some(Type::I32) {
+            Expr::Binary {
+                op: BinaryOp::Ne,
+                lhs: Box::new(condition.clone()),
+                rhs: Box::new(truth(false)),
+                ty: Type::I32,
+            }
+        } else {
+            return;
         };
         let opposite = negated(&condition);
         let held = if holds {
@@ -355,7 +356,7 @@ impl Change {
     }
 }
 
-fn changes(graph: &Graph) -> Vec<(usize, Change)> {
+fn changes(graph: &Graph, locals: &[Type]) -> Vec<(usize, Change)> {
     let mut changes = Vec::new();
     let mut carried: Vec<Option<Known>> = vec![None; graph.ops.len()];
     let mut known = Known::default();
@@ -392,8 +393,8 @@ fn changes(graph: &Graph) -> Vec<(usize, Change)> {
                     continue;
                 }
                 let mut when_taken = known.clone();
-                when_taken.branched(cond, true);
-                known.branched(cond, false);
+                when_taken.branched(cond, true, locals);
+                known.branched(cond, false, locals);
                 let detour = graph
                     .position(*target)
                     .and_then(|from| graph.detour(from, when_taken.clone()));
@@ -423,7 +424,8 @@ pub(crate) fn body(f: &mut Function) -> bool {
     {
         return false;
     }
-    let changes = changes(&Graph::of(&f.body));
+    let locals: Vec<Type> = f.params.iter().chain(f.locals.iter()).copied().collect();
+    let changes = changes(&Graph::of(&f.body), &locals);
     if changes.is_empty() {
         return false;
     }
@@ -505,6 +507,7 @@ pub(crate) fn body(f: &mut Function) -> bool {
     }
     out.extend(outlined);
     f.body = out;
+    cfg::simplify(&mut f.body);
     true
 }
 
@@ -567,10 +570,7 @@ mod tests {
     fn run(ops: Vec<Op>) -> Option<Vec<Op>> {
         let mut f = Function::new(vec![Type::I32; 2], vec![Type::I32], vec![Type::I32; 2]);
         f.body = ops;
-        body(&mut f).then(|| {
-            cfg::simplify(&mut f.body);
-            f.body
-        })
+        body(&mut f).then_some(f.body)
     }
 
     fn result(ops: &[Op], flag: i32, other: i32) -> i32 {
@@ -651,6 +651,38 @@ mod tests {
             },
         ]);
         assert_eq!(branches(&after), 1, "{after:#?}");
+    }
+
+    #[test]
+    fn nothing_is_left_behind_a_jump_that_is_now_always_taken() {
+        let after = agrees(vec![
+            set(OUT, i32c(9)),
+            branch(compare(BinaryOp::Ge, OUT, 8), 1),
+            set(FLAG, i32c(3)),
+            set(OUT, i32c(11)),
+            label(1),
+            Op::Return {
+                vals: vec![Expr::LocalGet(FLAG)],
+            },
+        ]);
+        assert!(!after.contains(&set(FLAG, i32c(3))), "{after:#?}");
+    }
+
+    #[test]
+    fn a_wide_condition_never_becomes_a_narrow_constant() {
+        let mut f = Function::new(vec![Type::I64], vec![Type::I64], vec![]);
+        f.body = vec![
+            branch(Expr::LocalGet(0), 1),
+            branch(compare(BinaryOp::Eq, 0, 5), 1),
+            Op::Return {
+                vals: vec![Expr::LocalGet(0)],
+            },
+            label(1),
+            Op::Return {
+                vals: vec![Expr::LocalGet(0)],
+            },
+        ];
+        assert!(!body(&mut f), "{:#?}", f.body);
     }
 
     #[test]

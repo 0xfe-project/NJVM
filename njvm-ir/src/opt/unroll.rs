@@ -103,6 +103,12 @@ fn counted_loop(ops: &[Op], jumps: &Jumps, head: usize) -> Option<CountedLoop> {
         return None;
     }
     let body = &ops[head + 2..latch - 1];
+    if body
+        .iter()
+        .any(|o| matches!(o, Op::Label { id, .. } if id == exit))
+    {
+        return None;
+    }
     let entered_only_inside = |o: &Op| match o {
         Op::Label { id, params } => {
             params.is_empty()
@@ -157,6 +163,10 @@ fn unrolled(ops: &[Op], found: &CountedLoop, next_label: &mut LabelId) -> Vec<Op
         .collect();
     let mut out = Vec::with_capacity(body.len() * found.trips.len() + 2);
     for value in &found.trips {
+        out.push(Op::LocalSet {
+            idx: found.counter,
+            val: value.clone(),
+        });
         let base = *next_label;
         *next_label += inside.len() as LabelId;
         let renamed = |label: LabelId| match inside.iter().position(|l| *l == label) {
@@ -330,6 +340,37 @@ mod tests {
             .filter(|o| matches!(o, Op::JmpIf { target: 2, .. }))
             .count();
         assert_eq!(leaves, 2, "{ops:#?}");
+    }
+
+    #[test]
+    fn a_trip_that_leaves_early_has_set_its_counter() {
+        let leave = Op::JmpIf {
+            cond: Expr::LocalGet(SUM),
+            target: 2,
+        };
+        let ops = run(counting(5, 7, 1, vec![leave, call()])).unwrap();
+        let counted: Vec<&Op> = ops
+            .iter()
+            .filter(|o| !matches!(o, Op::CallC { .. }))
+            .take(4)
+            .collect();
+        assert_eq!(counted[1], &set(COUNTER, i64c(5)), "{ops:#?}");
+        assert!(matches!(counted[2], Op::JmpIf { .. }), "{ops:#?}");
+        assert_eq!(counted[3], &set(COUNTER, i64c(6)), "{ops:#?}");
+    }
+
+    #[test]
+    fn a_loop_whose_condition_skips_within_its_body_stays() {
+        let leave = Op::JmpIf {
+            cond: Expr::LocalGet(SUM),
+            target: 2,
+        };
+        let mut ops = counting(0, 4, 1, vec![call(), label(3), leave]);
+        let Op::JmpIf { target, .. } = &mut ops[2] else {
+            unreachable!()
+        };
+        *target = 3;
+        assert!(run(ops).is_none());
     }
 
     #[test]
