@@ -108,7 +108,7 @@ fn optimize_program_inner(
 
 /// Record uses whose defining instruction is in a different block. Edge arguments
 /// count as uses in their predecessor; the successor defines its own parameters.
-fn cross_block_uses(program: &SsaProgram) -> collections::Vec<bool> {
+pub(super) fn cross_block_uses(program: &SsaProgram) -> collections::Vec<bool> {
     let mut result = collections::vec![false; program.value_types.len()];
     let mut owner = collections::vec![None; result.len()];
     for (index, block) in program.blocks.iter().enumerate() {

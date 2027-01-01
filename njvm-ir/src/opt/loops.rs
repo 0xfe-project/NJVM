@@ -237,37 +237,34 @@ fn must_run(dom: &[Vec<u64>], exits: &[usize], block: usize) -> bool {
     exits.iter().all(|e| has(&dom[*e], block))
 }
 
-/// Do all reads of `local` inside these blocks come after its write at `def_op`?
-fn uses_under(
-    ops: &[Op],
-    blocks: &[Block],
-    members: &[usize],
-    dom: &[Vec<u64>],
-    local: u32,
-    def: usize,
-    def_op: usize,
-) -> bool {
-    let mut ok = true;
-    for m in members.iter() {
-        for k in blocks[*m].start..blocks[*m].end {
-            let o = &ops[k];
-            let follows_def = if *m == def {
-                k > def_op
-            } else {
-                has(&dom[*m], def)
-            };
+#[derive(Clone, Copy)]
+struct Position {
+    block: usize,
+    op: usize,
+}
+
+fn reads_by_local(ops: &[Op], blocks: &[Block], locals: usize) -> Vec<Vec<Position>> {
+    let mut reads = vec![Vec::new(); locals];
+    for (block, range) in blocks.iter().enumerate() {
+        for (op, o) in ops.iter().enumerate().take(range.end).skip(range.start) {
             for_each_expr(o, &mut |e| {
                 visit_expr(e, &mut |x| {
                     if let Expr::LocalGet(i) = x {
-                        if *i == local && !follows_def {
-                            ok = false;
-                        }
+                        reads[*i as usize].push(Position { block, op });
                     }
                 })
             });
         }
     }
-    ok
+    reads
+}
+
+fn follows(dom: &[Vec<u64>], read: Position, def: Position) -> bool {
+    if read.block == def.block {
+        read.op > def.op
+    } else {
+        has(&dom[read.block], def.block)
+    }
 }
 
 pub(super) fn loop_body(header: usize, latch: usize, predecessors: &[Vec<usize>]) -> Vec<bool> {
@@ -316,7 +313,10 @@ pub(crate) fn body(f: &mut Function) -> bool {
         }
     }
 
-    let everywhere: Vec<usize> = (0..n).collect();
+    if loops.is_empty() {
+        return false;
+    }
+    let reads = reads_by_local(ops, &blocks, f.params.len() + f.locals.len());
     let mut hoists: Vec<(usize, Vec<Op>)> = Vec::new();
     let mut moved = vec![false; ops.len()];
     for (header, members) in loops.iter() {
@@ -368,14 +368,14 @@ pub(crate) fn body(f: &mut Function) -> bool {
                 if written.iter().filter(|w| **w == *idx).count() != 1 {
                     continue;
                 }
-                let read_scope = if runs_whenever_the_loop_does {
-                    members
-                } else if cannot_trap(val) {
-                    &everywhere
-                } else {
+                if !runs_whenever_the_loop_does && !cannot_trap(val) {
                     continue;
-                };
-                if !uses_under(ops, &blocks, read_scope, &dom, *idx, *m, k) {
+                }
+                let def = Position { block: *m, op: k };
+                let mut reads_that_matter = reads[*idx as usize]
+                    .iter()
+                    .filter(|read| !runs_whenever_the_loop_does || inloop[read.block]);
+                if !reads_that_matter.all(|read| follows(&dom, *read, def)) {
                     continue;
                 }
                 candidates.push((*idx, val, *m, k));

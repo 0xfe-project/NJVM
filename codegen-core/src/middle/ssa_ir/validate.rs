@@ -970,6 +970,14 @@ fn validate_edge(program: &Program, edge: &SsaEdge) -> Result<(), WasmError> {
         ));
     };
 
+    let bound = edge.bindings.iter().map(|binding| &binding.param);
+    if bound.eq(&target.params) {
+        return edge
+            .bindings
+            .iter()
+            .try_for_each(|binding| validate_binding_type(program, binding));
+    }
+
     let mut seen_params = collections::Vec::with_capacity(edge.bindings.len());
     for binding in &edge.bindings {
         validate_binding(program, binding, target)?;
@@ -1008,6 +1016,10 @@ fn validate_binding(
             "SSA-IR edge binds unknown target param",
         ));
     }
+    validate_binding_type(program, binding)
+}
+
+fn validate_binding_type(program: &Program, binding: &SsaBinding) -> Result<(), WasmError> {
     if !program.value_types.is_empty() {
         let param_ty = program.value_types.get(binding.param.0 as usize).copied();
         let value_ty = program.value_types.get(binding.value.0 as usize).copied();

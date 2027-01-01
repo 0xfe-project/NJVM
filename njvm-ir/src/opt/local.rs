@@ -55,7 +55,7 @@ struct Facts<'a> {
     types: &'a [Type],
     known: Vec<Option<Fact>>,
     mentioned_by: Vec<Vec<u32>>,
-    holders: BTreeMap<u64, Vec<u32>>,
+    holders: Option<BTreeMap<u64, Vec<u32>>>,
     recorded: Vec<u32>,
     memory: Vec<MemoryFact>,
 }
@@ -118,12 +118,19 @@ impl MemoryFact {
 }
 
 impl<'a> Facts<'a> {
-    fn new(types: &'a [Type]) -> Self {
+    fn for_rewriting(types: &'a [Type]) -> Self {
+        Facts {
+            holders: Some(BTreeMap::new()),
+            ..Self::for_tracing(types)
+        }
+    }
+
+    fn for_tracing(types: &'a [Type]) -> Self {
         Facts {
             types,
             known: vec![None; types.len()],
             mentioned_by: vec![Vec::new(); types.len()],
-            holders: BTreeMap::new(),
+            holders: None,
             recorded: Vec::new(),
             memory: Vec::new(),
         }
@@ -141,7 +148,9 @@ impl<'a> Facts<'a> {
                 Some(Fact::Const(_)) | None => {}
             }
         }
-        self.holders.clear();
+        if let Some(holders) = &mut self.holders {
+            holders.clear();
+        }
         self.memory.clear();
     }
 
@@ -210,7 +219,9 @@ impl<'a> Facts<'a> {
                         self.mentioned_by[*i as usize].push(local);
                     }
                 });
-                self.holders.entry(hash_of(e)).or_default().push(local);
+                if let Some(holders) = &mut self.holders {
+                    holders.entry(hash_of(e)).or_default().push(local);
+                }
             }
         }
         self.known[local as usize] = Some(fact);
@@ -220,7 +231,8 @@ impl<'a> Facts<'a> {
     fn holder_of(&self, e: &Expr) -> Option<u32> {
         let holds =
             |local: &&u32| matches!(self.get(**local), Some(Fact::Computed(held)) if **held == *e);
-        self.holders.get(&hash_of(e))?.iter().find(holds).copied()
+        let holders = self.holders.as_ref()?;
+        holders.get(&hash_of(e))?.iter().find(holds).copied()
     }
 
     fn value_in_memory(&self, ty: MemType, ptr: &Expr, offset: u32) -> Option<&Expr> {
@@ -559,7 +571,7 @@ fn rewrite_op(o: &mut Op, facts: &mut Facts, reuse: bool) -> bool {
 }
 
 fn run_nested(ops: &mut Vec<Op>, types: &[Type], reuse: bool) -> bool {
-    let mut facts = Facts::new(types);
+    let mut facts = Facts::for_rewriting(types);
     let mut changed = false;
     for o in ops.iter_mut() {
         if matches!(o, Op::Label { .. }) {
@@ -619,7 +631,7 @@ fn run_flat(f: &mut Function, types: &[Type], reuse: bool) -> bool {
         locals: Vec::new(),
         memory: Vec::new(),
     });
-    let mut facts = Facts::new(types);
+    let mut facts = Facts::for_tracing(types);
     let mut stale = vec![false; blocks.len()];
     stale[0] = true;
     while stale.contains(&true) {
@@ -641,6 +653,7 @@ fn run_flat(f: &mut Function, types: &[Type], reuse: bool) -> bool {
             }
         }
     }
+    let mut facts = Facts::for_rewriting(types);
     let mut changed = false;
     for (block, known) in blocks.iter().zip(entry.iter()) {
         let Some(known) = known else { continue };
