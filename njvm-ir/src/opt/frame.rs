@@ -10,6 +10,7 @@ pub(crate) struct FrameBinding {
     pub local: u32,
     pub global: u32,
     pub size: u32,
+    pub align: u32,
 }
 
 pub(crate) fn frame_binding(f: &Function, globals: &[ExternGlobal]) -> Option<FrameBinding> {
@@ -26,6 +27,7 @@ pub(crate) fn frame_binding(f: &Function, globals: &[ExternGlobal]) -> Option<Fr
         local: *idx,
         global: *global,
         size,
+        align: g.align,
     })
 }
 
