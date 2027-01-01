@@ -172,9 +172,10 @@ fn every_index_reaches_its_own_entry_or_the_default() {
 fn dispatch_does_not_compare_the_index_with_every_case() {
     const JE_REL32: [u8; 2] = [0x0f, 0x84];
     let count_arm64 = |text: &[u8]| {
-        let words = text.chunks_exact(4);
+        let (words, _) = text.as_chunks();
         words
-            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
             .filter(|word| word & 0xff00_001f == 0x5400_0000)
             .count()
     };

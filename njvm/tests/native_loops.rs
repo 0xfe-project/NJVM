@@ -176,10 +176,8 @@ fn fibonacci(layout: TargetLayout) -> Module {
 fn arm64_words(module: &Module) -> std::vec::Vec<u32> {
     let target = TargetSpec::linux_arm64_native();
     let object = njvm::compile_with_optimization(target, module, OptimizationLevel::O2).unwrap();
-    let words = object.sections[0].bytes.chunks_exact(4);
-    words
-        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
-        .collect()
+    let (words, _) = object.sections[0].bytes.as_chunks();
+    words.iter().map(|word| u32::from_le_bytes(*word)).collect()
 }
 
 #[test]
