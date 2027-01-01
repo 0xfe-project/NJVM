@@ -185,9 +185,20 @@ fn local_cse(program: &mut SsaProgram) -> bool {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Meaning {
+pub(super) enum Meaning {
     Constant(u64),
     Operand(SsaOperand),
+}
+
+impl Meaning {
+    pub(super) fn of(operand: SsaOperand, const_pool: &[u64]) -> Self {
+        match operand.decode() {
+            crate::middle::ssa_ir::ir::DecodedOperand::Const(idx) => {
+                Meaning::Constant(const_pool[idx as usize])
+            }
+            _ => Meaning::Operand(operand),
+        }
+    }
 }
 
 fn find_repeats(
@@ -196,12 +207,7 @@ fn find_repeats(
     const_pool: &[u64],
     aliases: &mut [Option<SsaValue>],
 ) {
-    let meaning = |operand: SsaOperand| match operand.decode() {
-        crate::middle::ssa_ir::ir::DecodedOperand::Const(idx) => {
-            Meaning::Constant(const_pool[idx as usize])
-        }
-        _ => Meaning::Operand(operand),
-    };
+    let meaning = |operand: SsaOperand| Meaning::of(operand, const_pool);
     let mut seen: BTreeMap<(SsaOp, [Meaning; 2]), SsaValue> = BTreeMap::new();
     block.ops.retain_mut(|inst| {
         rewrite_operand(&mut inst.args[0], aliases);

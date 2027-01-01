@@ -33,7 +33,7 @@
 use alloc::collections::BTreeMap;
 
 use crate::collections::{vec, Vec};
-use crate::middle::optimize::{cross_block_uses, rewrite_uses_in_block};
+use crate::middle::optimize::{cross_block_uses, rewrite_uses_in_block, Meaning};
 use crate::middle::ssa_ir::core::{AliasClass, Effect};
 use crate::middle::ssa_ir::ir::{
     DecodedOperand, SsaBinding, SsaBlock, SsaCallArgs, SsaCallOp, SsaCallOperandLoc, SsaEdge,
@@ -1744,9 +1744,11 @@ pub(crate) fn licm(program: &mut SsaProgram) -> bool {
                         continue;
                     }
                     let orig_res = inst.result;
+                    let meaning =
+                        |args: [SsaOperand; 2]| args.map(|a| Meaning::of(a, &program.const_pool));
                     if let Some((existing_inst, orig_list)) = hoisted
                         .iter_mut()
-                        .find(|(h, _)| h.op == inst.op && h.args == new_args)
+                        .find(|(h, _)| h.op == inst.op && meaning(h.args) == meaning(new_args))
                     {
                         let existing_pre = existing_inst.result;
                         orig_list.push(orig_res);
