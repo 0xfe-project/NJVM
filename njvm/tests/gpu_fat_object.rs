@@ -274,3 +274,63 @@ fn pure_cpu_module_has_zero_gpu_sections() {
         .iter()
         .any(|s| s.name.as_str().contains("__njvm_gpu_")));
 }
+
+#[test]
+fn host_ref_to_gpu_desc_has_no_duplicate_extern_symbol() {
+    let mut m = build_hybrid_module();
+    m.extern_globals.push(njvm_ir::ExternGlobal {
+        name: "__njvm_gpu_desc_saxpy".into(),
+        ty: Type::Ptr,
+        mutable: false,
+        size: 40,
+        align: 8,
+    });
+    // Host function returns the address of __njvm_gpu_desc_saxpy.
+    let mut get_desc = Function::new(vec![], vec![Type::Ptr], vec![]);
+    get_desc.body = vec![Op::Return {
+        vals: vec![Expr::ExternGlobalAddr(0)],
+    }];
+    let fn_idx = m.functions.len() as u32;
+    m.functions.push(get_desc);
+    m.exports.push(Export {
+        name: "get_saxpy_desc".into(),
+        kind: ExportKind::Function,
+        index: fn_idx,
+    });
+
+    for (target, kind) in [
+        (TargetSpec::linux_x86_64_native(), 0u8),
+        (TargetSpec::windows_x86_64_aot(), 1u8),
+        (TargetSpec::darwin_arm64_aot(), 2u8),
+    ] {
+        let art = njvm::compile_artifact_with_options(
+            target,
+            &m,
+            OptimizationLevel::O1,
+            Default::default(),
+            false,
+        )
+        .expect("compile fat object with desc ref");
+
+        assert!(
+            !art.object
+                .extern_symbols
+                .iter()
+                .any(|e| e.name.as_str() == "__njvm_gpu_desc_saxpy"),
+            "resolved __njvm_gpu_desc_saxpy must be removed from extern_symbols"
+        );
+        assert!(
+            art.object
+                .symbols
+                .iter()
+                .any(|s| s.name.as_str() == "__njvm_gpu_desc_saxpy"),
+            "__njvm_gpu_desc_saxpy must be defined as a Global symbol"
+        );
+        let obj = match kind {
+            0 => aot_core::emit_elf(&art.object).expect("emit ELF"),
+            1 => aot_core::emit_coff(&art.object).expect("emit COFF"),
+            _ => aot_core::emit_macho(&art.object).expect("emit Mach-O"),
+        };
+        assert!(obj.len() > 64);
+    }
+}

@@ -223,7 +223,6 @@ version = "0.9.3"
 dependencies = [
  "njvm-ir",
  "njvm-link",
- "njvm-metal",
 ]
 
 [[package]]

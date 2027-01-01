@@ -148,10 +148,20 @@ struct SaxpyParams {
     _pad1: u32,
 }
 
+fn require_gpu_or_skip(test_name: &str) -> bool {
+    if njvm_gpu_available() != 0 {
+        return true;
+    }
+    if std::env::var("NJVM_REQUIRE_GPU_RT").as_deref() == Ok("1") {
+        panic!("{test_name}: NJVM_REQUIRE_GPU_RT=1 is set but njvm_gpu_available() == 0");
+    }
+    eprintln!("skipping {test_name}: no Vulkan 1.2 BDA / Metal 3 device available");
+    false
+}
+
 #[test]
 fn e2e_saxpy_dispatch_and_pipeline_cache() {
-    if njvm_gpu_available() == 0 {
-        eprintln!("skipping e2e_saxpy_dispatch_and_pipeline_cache: no Vulkan 1.2 BDA / Metal 3 device available");
+    if !require_gpu_or_skip("e2e_saxpy_dispatch_and_pipeline_cache") {
         return;
     }
 
@@ -261,6 +271,176 @@ fn e2e_saxpy_dispatch_and_pipeline_cache() {
 
         njvm_gpu_buf_free(&mut bx);
         njvm_gpu_buf_free(&mut by);
+        njvm_gpu_buf_free(&mut bout);
+    }
+}
+
+#[test]
+fn e2e_large_params_over_128b_bda_fallback() {
+    // 18 x u64 (144 bytes > 128B Vulkan push constant limit):
+    // param 0..16 = 16 u64 addends, param 16 = out_ptr (Ptr), param 17 = n (U32)
+    // Writes sum(params[0..16]) + gid to out[gid].
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    let mut params_ty = vec![Type::U64; 16];
+    params_ty.push(Type::Ptr); // idx 16: out_ptr
+    params_ty.push(Type::U32); // idx 17: n
+    let mut f = Function::new(params_ty, vec![], vec![Type::U32, Type::U64, Type::Ptr]);
+    let mut sum_expr = Expr::LocalGet(0);
+    for i in 1..16u32 {
+        sum_expr = Expr::binary(BinaryOp::Add, sum_expr, Expr::LocalGet(i), Type::U64);
+    }
+    f.body = vec![
+        Op::LocalSet {
+            idx: 18,
+            val: Expr::GpuBuiltin(GpuBuiltin::GlobalInvocationIdX),
+        },
+        Op::If {
+            cond: Expr::binary(
+                BinaryOp::Ge,
+                Expr::LocalGet(18),
+                Expr::LocalGet(17),
+                Type::U32,
+            ),
+            then_body: vec![Op::Return { vals: vec![] }],
+            else_body: vec![],
+        },
+        Op::LocalSet {
+            idx: 19,
+            val: Expr::binary(
+                BinaryOp::Add,
+                sum_expr,
+                Expr::Convert {
+                    from: Type::U32,
+                    to: Type::U64,
+                    val: Box::new(Expr::LocalGet(18)),
+                },
+                Type::U64,
+            ),
+        },
+        Op::LocalSet {
+            idx: 20,
+            val: Expr::Convert {
+                from: Type::U32,
+                to: Type::Ptr,
+                val: Box::new(Expr::binary(
+                    BinaryOp::Mul,
+                    Expr::LocalGet(18),
+                    Expr::Const {
+                        ty: Type::U32,
+                        val: ConstVal::I32(8),
+                    },
+                    Type::U32,
+                )),
+            },
+        },
+        Op::Store {
+            ty: MemType::I64,
+            ptr: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(16),
+                Expr::LocalGet(20),
+                Type::Ptr,
+            ),
+            val: Expr::LocalGet(19),
+            offset: 0,
+            align: 8,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(f);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "large_params".into(),
+        workgroup_size: [64, 1, 1],
+    });
+
+    // Always verify shader emission succeeds even without a GPU device.
+    #[cfg(target_os = "macos")]
+    let (format, blob): (u32, Vec<u8>) = {
+        let msl = njvm::metal::compile_module_to_metal(&m, Some("large_params"))
+            .expect("compile msl large_params");
+        (NJVM_GPU_FORMAT_MSL, msl.into_bytes())
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (format, blob): (u32, Vec<u8>) = {
+        let spv = njvm::spirv::compile_module_to_spirv(&m, Some("large_params"))
+            .expect("compile spirv large_params");
+        (NJVM_GPU_FORMAT_SPIRV, spv)
+    };
+    assert!(!blob.is_empty());
+
+    if !require_gpu_or_skip("e2e_large_params_over_128b_bda_fallback") {
+        return;
+    }
+
+    #[repr(C)]
+    struct LargeParams {
+        vals: [u64; 16],
+        out_ptr: u64,
+        n: u32,
+        _pad: u32,
+    }
+    assert!(std::mem::size_of::<LargeParams>() > 128);
+
+    let desc_size = std::mem::size_of::<njvm_gpu_desc_t>();
+    let mut backing = vec![0u8; desc_size + blob.len()];
+    let desc = njvm_gpu_desc_t {
+        magic: NJVM_GPU_DESC_MAGIC,
+        format,
+        blob_len: blob.len() as u64,
+        blob_offset: desc_size as i64,
+        wg_x: 64,
+        wg_y: 1,
+        wg_z: 1,
+        param_size: std::mem::size_of::<LargeParams>() as u32,
+    };
+    unsafe {
+        ptr::copy_nonoverlapping(
+            &desc as *const _ as *const u8,
+            backing.as_mut_ptr(),
+            desc_size,
+        );
+        ptr::copy_nonoverlapping(
+            blob.as_ptr(),
+            backing.as_mut_ptr().add(desc_size),
+            blob.len(),
+        );
+    }
+    let desc_ptr = backing.as_ptr() as *const njvm_gpu_desc_t;
+
+    const N: usize = 64;
+    let bytes = (N * std::mem::size_of::<u64>()) as u64;
+    let mut out_host = vec![0u64; N];
+    let vals: [u64; 16] = std::array::from_fn(|i| (i as u64) + 1);
+    let base_sum: u64 = vals.iter().sum();
+
+    unsafe {
+        let mut bout = njvm_gpu_buf_t::default();
+        assert_eq!(njvm_gpu_buf_alloc(bytes, &mut bout), NJVM_GPU_OK);
+        let params = LargeParams {
+            vals,
+            out_ptr: bout.device_addr,
+            n: N as u32,
+            _pad: 0,
+        };
+        assert_eq!(
+            njvm_gpu_dispatch(
+                desc_ptr,
+                1,
+                1,
+                1,
+                &params as *const _ as *const c_void,
+                std::mem::size_of::<LargeParams>() as u32,
+            ),
+            NJVM_GPU_OK
+        );
+        assert_eq!(
+            njvm_gpu_buf_download(&bout, out_host.as_mut_ptr() as *mut c_void, bytes, 0),
+            NJVM_GPU_OK
+        );
+        for (i, &got) in out_host.iter().enumerate() {
+            assert_eq!(got, base_sum + i as u64, "mismatch at {i}");
+        }
         njvm_gpu_buf_free(&mut bout);
     }
 }

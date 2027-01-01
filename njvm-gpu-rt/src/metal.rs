@@ -21,6 +21,9 @@ type Class = *mut c_void;
 type NSUInteger = usize;
 
 const MTL_RESOURCE_STORAGE_MODE_SHARED: NSUInteger = 0;
+const MTL_RESOURCE_USAGE_READ_WRITE: NSUInteger = 1 | 2;
+const MTL_LANGUAGE_VERSION_3_0: NSUInteger = 0x30000;
+const MTL_COMMAND_BUFFER_STATUS_ERROR: NSUInteger = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -43,6 +46,8 @@ extern "C" {
     fn objc_getClass(name: *const c_char) -> Class;
     fn sel_registerName(name: *const c_char) -> Sel;
     fn objc_msgSend();
+    fn objc_autoreleasePoolPush() -> *mut c_void;
+    fn objc_autoreleasePoolPop(pool: *mut c_void);
 }
 
 #[inline(always)]
@@ -70,6 +75,13 @@ unsafe fn msg0_u64(obj: Id, s: Sel) -> u64 {
 }
 
 #[inline(always)]
+unsafe fn msg0_usize(obj: Id, s: Sel) -> NSUInteger {
+    let f: unsafe extern "C" fn(Id, Sel) -> NSUInteger =
+        std::mem::transmute(objc_msgSend as *const c_void);
+    f(obj, s)
+}
+
+#[inline(always)]
 unsafe fn msg1_id(obj: Id, s: Sel, a1: Id) -> Id {
     let f: unsafe extern "C" fn(Id, Sel, Id) -> Id =
         std::mem::transmute(objc_msgSend as *const c_void);
@@ -79,6 +91,20 @@ unsafe fn msg1_id(obj: Id, s: Sel, a1: Id) -> Id {
 #[inline(always)]
 unsafe fn msg1_id_void(obj: Id, s: Sel, a1: Id) {
     let f: unsafe extern "C" fn(Id, Sel, Id) = std::mem::transmute(objc_msgSend as *const c_void);
+    f(obj, s, a1);
+}
+
+#[inline(always)]
+unsafe fn msg1_usize(obj: Id, s: Sel, a1: NSUInteger) -> Id {
+    let f: unsafe extern "C" fn(Id, Sel, NSUInteger) -> Id =
+        std::mem::transmute(objc_msgSend as *const c_void);
+    f(obj, s, a1)
+}
+
+#[inline(always)]
+unsafe fn msg1_usize_void(obj: Id, s: Sel, a1: NSUInteger) {
+    let f: unsafe extern "C" fn(Id, Sel, NSUInteger) =
+        std::mem::transmute(objc_msgSend as *const c_void);
     f(obj, s, a1);
 }
 
@@ -97,10 +123,27 @@ unsafe fn nsstring_from_bytes(bytes: &[u8]) -> Id {
     )
 }
 
+struct AutoreleasePool(*mut c_void);
+
+impl AutoreleasePool {
+    unsafe fn new() -> Self {
+        Self(objc_autoreleasePoolPush())
+    }
+}
+
+impl Drop for AutoreleasePool {
+    fn drop(&mut self) {
+        unsafe {
+            objc_autoreleasePoolPop(self.0);
+        }
+    }
+}
+
 struct MetalContext {
     device: Id,
     queue: Id,
     pipelines: HashMap<usize, Id>,
+    live_buffers: Vec<Id>,
 }
 
 unsafe impl Send for MetalContext {}
@@ -121,6 +164,7 @@ unsafe fn create_context() -> Result<MetalContext, i32> {
         device,
         queue,
         pipelines: HashMap::new(),
+        live_buffers: Vec::new(),
     })
 }
 
@@ -160,7 +204,7 @@ pub fn buf_alloc(size: u64, out: &mut njvm_gpu_buf_t) -> i32 {
             Err(e) => return e,
         }
     }
-    let ctx = guard.as_ref().unwrap();
+    let ctx = guard.as_mut().unwrap();
     unsafe {
         let f: unsafe extern "C" fn(Id, Sel, NSUInteger, NSUInteger) -> Id =
             std::mem::transmute(objc_msgSend as *const c_void);
@@ -175,6 +219,7 @@ pub fn buf_alloc(size: u64, out: &mut njvm_gpu_buf_t) -> i32 {
         }
         let host_ptr = msg0(mtl_buf, sel(b"contents\0"));
         let device_addr = msg0_u64(mtl_buf, sel(b"gpuAddress\0"));
+        ctx.live_buffers.push(mtl_buf);
         *out = njvm_gpu_buf_t {
             host_ptr,
             device_addr,
@@ -186,6 +231,10 @@ pub fn buf_alloc(size: u64, out: &mut njvm_gpu_buf_t) -> i32 {
 }
 
 pub fn buf_free(buf: &mut njvm_gpu_buf_t) {
+    let mut guard = STATE.lock().unwrap();
+    if let Some(ctx) = guard.as_mut() {
+        ctx.live_buffers.retain(|&b| b != buf.handle);
+    }
     unsafe {
         if !buf.handle.is_null() {
             msg0_void(buf.handle, sel(b"release\0"));
@@ -194,6 +243,7 @@ pub fn buf_free(buf: &mut njvm_gpu_buf_t) {
 }
 
 pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u8]) -> i32 {
+    let _pool = AutoreleasePool::new();
     let d = &*desc;
     if d.format != NJVM_GPU_FORMAT_MSL {
         return NJVM_GPU_ERR_FORMAT;
@@ -218,6 +268,15 @@ pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u
         if src_ns.is_null() {
             return NJVM_GPU_ERR_COMPILE;
         }
+        let opts_cls = objc_getClass(b"MTLCompileOptions\0".as_ptr() as *const c_char);
+        let opts = msg0(opts_cls, sel(b"new\0"));
+        if !opts.is_null() {
+            msg1_usize_void(
+                opts,
+                sel(b"setLanguageVersion:\0"),
+                MTL_LANGUAGE_VERSION_3_0,
+            );
+        }
         let mut err: Id = ptr::null_mut();
         let new_lib: unsafe extern "C" fn(Id, Sel, Id, Id, *mut Id) -> Id =
             std::mem::transmute(objc_msgSend as *const c_void);
@@ -225,16 +284,33 @@ pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u
             ctx.device,
             sel(b"newLibraryWithSource:options:error:\0"),
             src_ns,
-            ptr::null_mut(),
+            opts,
             &mut err,
         );
+        if !opts.is_null() {
+            msg0_void(opts, sel(b"release\0"));
+        }
         msg0_void(src_ns, sel(b"release\0"));
         if lib.is_null() {
             return NJVM_GPU_ERR_COMPILE;
         }
-        let entry_ns = nsstring_from_bytes(b"main");
+
+        // Query [lib functionNames] and use the first entry point (fallback to "main").
+        let fn_names = msg0(lib, sel(b"functionNames\0"));
+        let fn_count = if fn_names.is_null() {
+            0
+        } else {
+            msg0_usize(fn_names, sel(b"count\0"))
+        };
+        let (entry_ns, owned_entry) = if fn_count > 0 {
+            (msg1_usize(fn_names, sel(b"objectAtIndex:\0"), 0), false)
+        } else {
+            (nsstring_from_bytes(b"main"), true)
+        };
         let func = msg1_id(lib, sel(b"newFunctionWithName:\0"), entry_ns);
-        msg0_void(entry_ns, sel(b"release\0"));
+        if owned_entry {
+            msg0_void(entry_ns, sel(b"release\0"));
+        }
         msg0_void(lib, sel(b"release\0"));
         if func.is_null() {
             return NJVM_GPU_ERR_COMPILE;
@@ -264,6 +340,14 @@ pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u
         return NJVM_GPU_ERR_DISPATCH;
     }
     msg1_id_void(enc, sel(b"setComputePipelineState:\0"), pso);
+
+    // Make all live GPU buffers resident for 64-bit raw pointer (gpuAddress) access.
+    let use_res: unsafe extern "C" fn(Id, Sel, Id, NSUInteger) =
+        std::mem::transmute(objc_msgSend as *const c_void);
+    let use_res_sel = sel(b"useResource:usage:\0");
+    for &mtl_buf in &ctx.live_buffers {
+        use_res(enc, use_res_sel, mtl_buf, MTL_RESOURCE_USAGE_READ_WRITE);
+    }
 
     let mut staging_buf: Id = ptr::null_mut();
     if !params.is_empty() {
@@ -324,8 +408,13 @@ pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u
     msg0_void(cmd_buf, sel(b"commit\0"));
     msg0_void(cmd_buf, sel(b"waitUntilCompleted\0"));
 
+    let status = msg0_usize(cmd_buf, sel(b"status\0"));
     if !staging_buf.is_null() {
         msg0_void(staging_buf, sel(b"release\0"));
     }
-    NJVM_GPU_OK
+    if status == MTL_COMMAND_BUFFER_STATUS_ERROR {
+        NJVM_GPU_ERR_DISPATCH
+    } else {
+        NJVM_GPU_OK
+    }
 }

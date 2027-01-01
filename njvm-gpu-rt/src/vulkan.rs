@@ -60,6 +60,8 @@ const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO: u32 = 1000060000;
 const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES: u32 = 1000257000;
 const VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO: u32 = 1000257001;
 const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: u32 = 1000059000;
+const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES: u32 = 1000082000;
+const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES: u32 = 1000180000;
 
 const VK_QUEUE_COMPUTE_BIT: VkFlags = 0x0000_0002;
 const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: VkFlags = 0x0000_0020;
@@ -110,17 +112,37 @@ struct VkPhysicalDeviceProperties {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct VkPhysicalDeviceFeatures {
     features: [u32; 55],
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct VkPhysicalDeviceBufferDeviceAddressFeatures {
     sType: u32,
     pNext: *mut c_void,
     bufferDeviceAddress: VkBool32,
     bufferDeviceAddressCaptureReplay: VkBool32,
     bufferDeviceAddressMultiDevice: VkBool32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VkPhysicalDeviceShaderFloat16Int8Features {
+    sType: u32,
+    pNext: *mut c_void,
+    shaderFloat16: VkBool32,
+    shaderInt8: VkBool32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VkPhysicalDeviceShaderAtomicInt64Features {
+    sType: u32,
+    pNext: *mut c_void,
+    shaderBufferInt64Atomics: VkBool32,
+    shaderSharedInt64Atomics: VkBool32,
 }
 
 #[repr(C)]
@@ -648,16 +670,35 @@ unsafe fn create_context() -> Result<VkContext, i32> {
     }
 
     // Pick first physical device with BDA + compute queue (prefer discrete GPU).
-    let mut chosen: Option<(VkPhysicalDevice, u32, bool)> = None;
+    let mut chosen: Option<(
+        VkPhysicalDevice,
+        u32,
+        bool,
+        VkPhysicalDeviceFeatures,
+        VkPhysicalDeviceShaderFloat16Int8Features,
+        VkPhysicalDeviceShaderAtomicInt64Features,
+    )> = None;
     for dev in devs {
         let mut props: VkPhysicalDeviceProperties = std::mem::zeroed();
         get_props(dev, &mut props);
         if props.apiVersion < VK_API_VERSION_1_2 {
             continue;
         }
+        let mut atomic64 = VkPhysicalDeviceShaderAtomicInt64Features {
+            sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES,
+            pNext: ptr::null_mut(),
+            shaderBufferInt64Atomics: 0,
+            shaderSharedInt64Atomics: 0,
+        };
+        let mut f16i8 = VkPhysicalDeviceShaderFloat16Int8Features {
+            sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+            pNext: &mut atomic64 as *mut _ as *mut c_void,
+            shaderFloat16: 0,
+            shaderInt8: 0,
+        };
         let mut bda = VkPhysicalDeviceBufferDeviceAddressFeatures {
             sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
-            pNext: ptr::null_mut(),
+            pNext: &mut f16i8 as *mut _ as *mut c_void,
             bufferDeviceAddress: 0,
             bufferDeviceAddressCaptureReplay: 0,
             bufferDeviceAddressMultiDevice: 0,
@@ -684,12 +725,12 @@ unsafe fn create_context() -> Result<VkContext, i32> {
         };
 
         let is_discrete = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-        if chosen.is_none() || (is_discrete && !chosen.unwrap().2) {
-            chosen = Some((dev, qidx as u32, is_discrete));
+        if chosen.is_none() || (is_discrete && !chosen.as_ref().unwrap().2) {
+            chosen = Some((dev, qidx as u32, is_discrete, f2.features, f16i8, atomic64));
         }
     }
 
-    let Some((phys, q_family, _)) = chosen else {
+    let Some((phys, q_family, _, core_feats, supported_f16i8, supported_atomic64)) = chosen else {
         destroy_instance(instance, ptr::null());
         dynlib::close(lib);
         return Err(NJVM_GPU_ERR_NO_DEVICE);
@@ -707,9 +748,21 @@ unsafe fn create_context() -> Result<VkContext, i32> {
         queueCount: 1,
         pQueuePriorities: &prio,
     };
+    let mut atomic64_enable = VkPhysicalDeviceShaderAtomicInt64Features {
+        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES,
+        pNext: ptr::null_mut(),
+        shaderBufferInt64Atomics: supported_atomic64.shaderBufferInt64Atomics,
+        shaderSharedInt64Atomics: supported_atomic64.shaderSharedInt64Atomics,
+    };
+    let mut f16i8_enable = VkPhysicalDeviceShaderFloat16Int8Features {
+        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+        pNext: &mut atomic64_enable as *mut _ as *mut c_void,
+        shaderFloat16: supported_f16i8.shaderFloat16,
+        shaderInt8: supported_f16i8.shaderInt8,
+    };
     let mut bda_enable = VkPhysicalDeviceBufferDeviceAddressFeatures {
         sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
-        pNext: ptr::null_mut(),
+        pNext: &mut f16i8_enable as *mut _ as *mut c_void,
         bufferDeviceAddress: 1,
         bufferDeviceAddressCaptureReplay: 0,
         bufferDeviceAddressMultiDevice: 0,
@@ -724,7 +777,7 @@ unsafe fn create_context() -> Result<VkContext, i32> {
         ppEnabledLayerNames: ptr::null(),
         enabledExtensionCount: 0,
         ppEnabledExtensionNames: ptr::null(),
-        pEnabledFeatures: ptr::null(),
+        pEnabledFeatures: &core_feats,
     };
     let mut device: VkDevice = ptr::null_mut();
     if create_device(phys, &dci, ptr::null(), &mut device) != VK_SUCCESS {
@@ -876,6 +929,37 @@ unsafe fn create_context() -> Result<VkContext, i32> {
         fns,
         pipelines: HashMap::new(),
     })
+}
+
+/// Extract the first OpEntryPoint (opcode 15) name from a SPIR-V word stream,
+/// returning a NUL-terminated UTF-8 byte vector (defaulting to `"main\0"`).
+fn extract_spirv_entry_point(words: &[u32]) -> Vec<u8> {
+    let mut i = 5usize; // skip 5-word SPIR-V header
+    while i < words.len() {
+        let word0 = words[i];
+        let count = (word0 >> 16) as usize;
+        let opcode = word0 & 0xFFFF;
+        if count == 0 || i + count > words.len() {
+            break;
+        }
+        if opcode == 15 && count >= 4 {
+            let mut name = Vec::new();
+            'outer: for &w in &words[i + 3..i + count] {
+                for b in w.to_le_bytes() {
+                    if b == 0 {
+                        break 'outer;
+                    }
+                    name.push(b);
+                }
+            }
+            if !name.is_empty() {
+                name.push(0);
+                return name;
+            }
+        }
+        i += count;
+    }
+    b"main\0".to_vec()
 }
 
 fn find_mem_type(
@@ -1054,7 +1138,8 @@ pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u
     let ctx = guard.as_mut().unwrap();
 
     // If params > 128 bytes, stage into a PhysicalStorageBuffer64 buffer and push its 8-byte BDA.
-    let use_bda_fallback = params.len() > NJVM_GPU_MAX_PUSH_CONSTANTS;
+    let use_bda_fallback = params.len() > NJVM_GPU_MAX_PUSH_CONSTANTS
+        || (d.param_size as usize) > NJVM_GPU_MAX_PUSH_CONSTANTS;
     let effective_push_size: u32 = if use_bda_fallback {
         8
     } else {
@@ -1101,6 +1186,7 @@ pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u
             (ctx.fns.destroy_shader)(ctx.device, shader, ptr::null());
             return NJVM_GPU_ERR_COMPILE;
         }
+        let entry_name = extract_spirv_entry_point(&words);
         let cpci = VkComputePipelineCreateInfo {
             sType: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
             pNext: ptr::null(),
@@ -1111,7 +1197,7 @@ pub unsafe fn dispatch(desc: *const njvm_gpu_desc_t, grid: [u32; 3], params: &[u
                 flags: 0,
                 stage: VK_SHADER_STAGE_COMPUTE_BIT,
                 module: shader,
-                pName: b"main\0".as_ptr() as *const c_char,
+                pName: entry_name.as_ptr() as *const c_char,
                 pSpecializationInfo: ptr::null(),
             },
             layout,

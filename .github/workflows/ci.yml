@@ -103,6 +103,8 @@ jobs:
           ref: master
           path: _wcc
       - name: Run workspace tests (including njvm-gpu-rt on lavapipe)
+        env:
+          NJVM_REQUIRE_GPU_RT: "1"
         run: cargo test --workspace
       - name: Verify pure CPU dead-stripping with libnjvm_gpu_rt.a
         run: |

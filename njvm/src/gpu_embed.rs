@@ -101,69 +101,219 @@ pub fn compile_gpu_kernels_for_target(
     Ok(out)
 }
 
-fn expr_uses_gpu(expr: &Expr) -> bool {
+fn scan_expr_gpu(expr: &Expr, callees: &mut Vec<u32>) -> bool {
     match expr {
         Expr::GpuBuiltin(_) | Expr::GpuSharedAddr(_) => true,
+        Expr::Const { .. }
+        | Expr::LocalGet(_)
+        | Expr::GlobalGet(_)
+        | Expr::MemorySize
+        | Expr::LabelAddr(_)
+        | Expr::ExternGlobalAddr(_)
+        | Expr::FuncAddr(_) => false,
         Expr::Unary { val, .. }
         | Expr::Convert { val, .. }
         | Expr::Bitcast { val, .. }
-        | Expr::Load { ptr: val, .. } => expr_uses_gpu(val),
-        Expr::Binary { lhs, rhs, .. } => expr_uses_gpu(lhs) || expr_uses_gpu(rhs),
+        | Expr::Load { ptr: val, .. }
+        | Expr::LocalTee { val, .. }
+        | Expr::MemoryGrow { delta: val }
+        | Expr::SimdUnary { val, .. }
+        | Expr::SimdSplat { val, .. }
+        | Expr::SimdExtractLane { vec: val, .. }
+        | Expr::SimdLoadExt { ptr: val, .. } => scan_expr_gpu(val, callees),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::SimdBinary { lhs, rhs, .. }
+        | Expr::SimdShift {
+            vec: lhs,
+            shift: rhs,
+            ..
+        }
+        | Expr::SimdReplaceLane {
+            vec: lhs, val: rhs, ..
+        }
+        | Expr::SimdShuffle { lhs, rhs, .. }
+        | Expr::SimdLoadLane {
+            ptr: lhs, vec: rhs, ..
+        } => scan_expr_gpu(lhs, callees) | scan_expr_gpu(rhs, callees),
         Expr::Select {
-            cond,
-            then_val,
-            else_val,
-        } => expr_uses_gpu(cond) || expr_uses_gpu(then_val) || expr_uses_gpu(else_val),
-        _ => false,
+            cond: a,
+            then_val: b,
+            else_val: c,
+        }
+        | Expr::SimdTernary { a, b, c, .. } => {
+            scan_expr_gpu(a, callees) | scan_expr_gpu(b, callees) | scan_expr_gpu(c, callees)
+        }
+        Expr::Call { func_idx, args } | Expr::CallC { func_idx, args, .. } => {
+            callees.push(*func_idx);
+            let mut hit = false;
+            for a in args {
+                hit |= scan_expr_gpu(a, callees);
+            }
+            hit
+        }
+        Expr::CallIndirect { callee, args, .. } | Expr::CallCIndirect { callee, args, .. } => {
+            let mut hit = scan_expr_gpu(callee, callees);
+            for a in args {
+                hit |= scan_expr_gpu(a, callees);
+            }
+            hit
+        }
     }
 }
 
-fn ops_use_gpu(ops: &[Op]) -> bool {
+fn scan_ops_gpu(ops: &[Op], callees: &mut Vec<u32>) -> bool {
+    let mut hit = false;
     for op in ops {
         match op {
-            Op::GpuBarrier { .. } => return true,
-            Op::LocalSet { val, .. }
-            | Op::GlobalSet { val, .. }
-            | Op::JmpIf { cond: val, .. }
+            Op::GpuBarrier { .. } => hit = true,
+            Op::Label { .. }
+            | Op::Jmp { .. }
+            | Op::StackSave { .. }
+            | Op::Unreachable
+            | Op::DataDrop { .. }
+            | Op::MemorySize
+            | Op::Const { .. }
+            | Op::Nop => {}
+            Op::JmpIf { cond: val, .. }
             | Op::BrTable { index: val, .. }
-            | Op::GotoIndirect { target: val } => {
-                if expr_uses_gpu(val) {
-                    return true;
-                }
+            | Op::GotoIndirect { target: val }
+            | Op::VolatileLoad { ptr: val, .. }
+            | Op::Alloca { size: val, .. }
+            | Op::StackRestore { ptr: val }
+            | Op::Setjmp { buf: val, .. }
+            | Op::Yield { val }
+            | Op::LocalSet { val, .. }
+            | Op::GlobalSet { val, .. }
+            | Op::MemoryGrow { delta: val }
+            | Op::Drop { val } => {
+                hit |= scan_expr_gpu(val, callees);
             }
-            Op::Store { ptr, val, .. } | Op::VolatileStore { ptr, val, .. } => {
-                if expr_uses_gpu(ptr) || expr_uses_gpu(val) {
-                    return true;
-                }
+            Op::Store { ptr: a, val: b, .. }
+            | Op::VolatileStore { ptr: a, val: b, .. }
+            | Op::SimdStoreLane { ptr: a, vec: b, .. }
+            | Op::OverflowArith { lhs: a, rhs: b, .. }
+            | Op::Longjmp { buf: a, val: b } => {
+                hit |= scan_expr_gpu(a, callees) | scan_expr_gpu(b, callees);
             }
-            Op::VolatileLoad { ptr, .. } => {
-                if expr_uses_gpu(ptr) {
-                    return true;
-                }
+            Op::MemoryCopy {
+                dest: a,
+                src: b,
+                len: c,
             }
-            Op::Return { vals } => {
-                if vals.iter().any(expr_uses_gpu) {
-                    return true;
-                }
+            | Op::MemoryFill {
+                dest: a,
+                val: b,
+                len: c,
+            }
+            | Op::MemoryInit {
+                dest: a,
+                src: b,
+                len: c,
+                ..
+            } => {
+                hit |= scan_expr_gpu(a, callees)
+                    | scan_expr_gpu(b, callees)
+                    | scan_expr_gpu(c, callees);
+            }
+            Op::Block { body } | Op::Loop { body } | Op::TryTable { body, .. } => {
+                hit |= scan_ops_gpu(body, callees);
             }
             Op::If {
                 cond,
                 then_body,
                 else_body,
             } => {
-                if expr_uses_gpu(cond) || ops_use_gpu(then_body) || ops_use_gpu(else_body) {
-                    return true;
+                hit |= scan_expr_gpu(cond, callees)
+                    | scan_ops_gpu(then_body, callees)
+                    | scan_ops_gpu(else_body, callees);
+            }
+            Op::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => {
+                hit |= scan_expr_gpu(scrutinee, callees);
+                for (_, body) in cases {
+                    hit |= scan_ops_gpu(body, callees);
+                }
+                hit |= scan_ops_gpu(default, callees);
+            }
+            Op::TypeSwitch { scrutinee, cases } => {
+                hit |= scan_expr_gpu(scrutinee, callees);
+                for (_, body) in cases {
+                    hit |= scan_ops_gpu(body, callees);
                 }
             }
-            Op::Block { body, .. } | Op::Loop { body, .. } => {
-                if ops_use_gpu(body) {
-                    return true;
+            Op::Await { channel, fallback } => {
+                hit |= scan_expr_gpu(channel, callees) | scan_ops_gpu(fallback, callees);
+            }
+            Op::Return { vals } | Op::Throw { args: vals, .. } => {
+                for v in vals {
+                    hit |= scan_expr_gpu(v, callees);
                 }
             }
-            _ => {}
+            Op::Call { func_idx, args }
+            | Op::ReturnCall { func_idx, args }
+            | Op::ReturnCallC { func_idx, args } => {
+                callees.push(*func_idx);
+                for a in args {
+                    hit |= scan_expr_gpu(a, callees);
+                }
+            }
+            Op::CallC {
+                func_idx,
+                args,
+                sret_dst,
+                ..
+            } => {
+                callees.push(*func_idx);
+                for a in args {
+                    hit |= scan_expr_gpu(a, callees);
+                }
+                if let Some(s) = sret_dst {
+                    hit |= scan_expr_gpu(s, callees);
+                }
+            }
+            Op::CallIndirect { callee, args, .. }
+            | Op::ReturnCallCIndirect { callee, args, .. } => {
+                hit |= scan_expr_gpu(callee, callees);
+                for a in args {
+                    hit |= scan_expr_gpu(a, callees);
+                }
+            }
+            Op::CallCIndirect {
+                callee,
+                args,
+                sret_dst,
+                ..
+            } => {
+                hit |= scan_expr_gpu(callee, callees);
+                for a in args {
+                    hit |= scan_expr_gpu(a, callees);
+                }
+                if let Some(s) = sret_dst {
+                    hit |= scan_expr_gpu(s, callees);
+                }
+            }
+            Op::Atomic {
+                ptr,
+                val,
+                replacement,
+                ..
+            } => {
+                if let Some(e) = ptr {
+                    hit |= scan_expr_gpu(e, callees);
+                }
+                if let Some(e) = val {
+                    hit |= scan_expr_gpu(e, callees);
+                }
+                if let Some(e) = replacement {
+                    hit |= scan_expr_gpu(e, callees);
+                }
+            }
         }
     }
-    false
+    hit
 }
 
 /// Produce a Host-only copy of `module` by clearing `gpu_kernels` / `gpu_shared_vars`
@@ -173,7 +323,29 @@ pub fn slice_host_module(module: &Module) -> Module {
         return module.clone();
     }
 
-    let kernel_funcs: HashSet<u32> = module.gpu_kernels.iter().map(|k| k.func_idx).collect();
+    let mut device_funcs: HashSet<u32> = module.gpu_kernels.iter().map(|k| k.func_idx).collect();
+    let mut call_graph: Vec<Vec<u32>> = Vec::with_capacity(module.functions.len());
+    for (idx, f) in module.functions.iter().enumerate() {
+        let mut callees = Vec::new();
+        if scan_ops_gpu(&f.body, &mut callees) {
+            device_funcs.insert(idx as u32);
+        }
+        call_graph.push(callees);
+    }
+
+    // Transitively mark any function that calls a device-only function as device-only.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (idx, callees) in call_graph.iter().enumerate() {
+            let idx_u32 = idx as u32;
+            if !device_funcs.contains(&idx_u32) && callees.iter().any(|c| device_funcs.contains(c))
+            {
+                device_funcs.insert(idx_u32);
+                changed = true;
+            }
+        }
+    }
 
     let mut host = module.clone();
     host.gpu_kernels.clear();
@@ -181,7 +353,7 @@ pub fn slice_host_module(module: &Module) -> Module {
 
     for (idx, f) in host.functions.iter_mut().enumerate() {
         let idx_u32 = idx as u32;
-        if kernel_funcs.contains(&idx_u32) || ops_use_gpu(&f.body) {
+        if device_funcs.contains(&idx_u32) {
             f.body.clear();
             f.body.push(Op::Unreachable);
         }
@@ -276,13 +448,17 @@ pub fn attach_gpu_kernels(artifact: &mut CompiledArtifact, kernels: &[EmbeddedGp
             kind: SymbolKind::Data,
         });
 
-        for ext in &artifact.object.extern_symbols {
+        artifact.object.extern_symbols.retain(|ext| {
             if ext.name.as_str() == desc_sym_name {
                 ext_rewrites.push((ext.id.0, RelocTarget::LocalSymbol(desc_sym_id)));
+                false
             } else if ext.name.as_str() == blob_sym_name {
                 ext_rewrites.push((ext.id.0, RelocTarget::LocalSymbol(blob_sym_id)));
+                false
+            } else {
+                true
             }
-        }
+        });
     }
 
     if !ext_rewrites.is_empty() {
