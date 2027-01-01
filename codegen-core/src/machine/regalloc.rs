@@ -11,7 +11,7 @@
 //! bank) values, multi-block CFGs with block parameters, call clobbers
 //! (`NativeCallC`, `CallRuntime`, `MachineTerminator::Call`), and full edit
 //! materialization (register-to-register moves, cycle-broken parallel moves,
-//! and spill/reload against dedicated 16-byte aligned spill slots).
+//! and spill/reload against dedicated spill slots).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
@@ -59,13 +59,16 @@ pub struct FunctionRegallocRecord {
     pub whole_function_reject: Option<&'static str>,
 }
 
+const SPILL_SLOT_BYTES: u32 = 8;
+
 /// Spill-slot layout descriptor for materializing regalloc2 stack edits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpillArea {
     /// No spill area available (e.g. frozen Wasm frame where spills are not legal).
     #[default]
     None,
-    /// Native64 frame: 16-byte aligned slots placed at `MACHINE_FP_REG + base_offset + slot * 16`.
+    /// Native64 frame: slots placed at `MACHINE_FP_REG + base_offset + slot * 8`, a vector in two
+    /// that are 16-byte aligned together.
     NativeFrame { base_offset: u32 },
 }
 
@@ -476,9 +479,11 @@ impl RegallocFunction for MachineRegallocAdapter {
     fn num_vregs(&self) -> usize {
         self.vreg_kinds.len()
     }
-    fn spillslot_size(&self, _regclass: RegClass) -> usize {
-        // Every spill slot in our unified frame is 16 bytes (holds GP, FP, or V128).
-        1
+    fn spillslot_size(&self, regclass: RegClass) -> usize {
+        match regclass {
+            RegClass::Int | RegClass::Float => 1,
+            RegClass::Vector => 2,
+        }
     }
     fn is_block_cold(&self, block: Block) -> bool {
         self.block_cold.get(block.index()).copied().unwrap_or(false)
@@ -1559,7 +1564,8 @@ fn try_allocate_whole_function(
                             num_spills += 1;
                             let slot = to.as_stack().ok_or("spill_to_not_stack")?;
                             let src_m = preg_to_machine_reg(src_p, config);
-                            let offset = (spill_base + (slot.index() as u32) * 16) as i32;
+                            let offset =
+                                (spill_base + (slot.index() as u32) * SPILL_SLOT_BYTES) as i32;
                             emit_spill_inst(&mut new_ops, src_p.class(), src_m, offset);
                         }
                         (None, Some(dst_p)) => {
@@ -1572,7 +1578,8 @@ fn try_allocate_whole_function(
                                 });
                                 continue;
                             }
-                            let offset = (spill_base + (slot.index() as u32) * 16) as i32;
+                            let offset =
+                                (spill_base + (slot.index() as u32) * SPILL_SLOT_BYTES) as i32;
                             emit_reload_inst(&mut new_ops, dst_p.class(), dst_m, offset);
                         }
                         (None, None) => return Err("stack_to_stack_edit"),
@@ -1593,7 +1600,7 @@ fn try_allocate_whole_function(
                                         owner: orig_p.owner,
                                     });
                                 } else if let Some(slot) = alloc.as_stack() {
-                                    let off = spill_base + (slot.index() as u32) * 16;
+                                    let off = spill_base + (slot.index() as u32) * SPILL_SLOT_BYTES;
                                     entry_param_spills[pi] = Some(off);
                                 } else {
                                     return Err("entry_alloc_none");
@@ -1642,8 +1649,8 @@ fn try_allocate_whole_function(
                                                         p, config,
                                                     ));
                                                 } else if let Some(slot) = alloc.as_stack() {
-                                                    let off =
-                                                        spill_base + (slot.index() as u32) * 16;
+                                                    let off = spill_base
+                                                        + (slot.index() as u32) * SPILL_SLOT_BYTES;
                                                     *arg = crate::machine::machine_ir::NativeCallCArg::FrameOffset(off);
                                                 } else {
                                                     return Err("callc_arg_alloc_none");
@@ -1814,7 +1821,7 @@ fn try_allocate_whole_function(
         }
     }
 
-    let spill_frame_bytes = ((out.num_spillslots as u32) * 16 + 15) & !15;
+    let spill_frame_bytes = ((out.num_spillslots as u32) * SPILL_SLOT_BYTES).next_multiple_of(16);
 
     Ok(RegallocOutcome {
         record: FunctionRegallocRecord {

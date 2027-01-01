@@ -713,13 +713,22 @@ impl<'a> X86_64Backend<'a> {
             for i in 0..ir_param_count {
                 let stage_off = (i as i32) * 16;
                 if let Some(spill_off) = ctx.meta.param_spill_offsets.get(i).copied().flatten() {
+                    let is_vector = i.checked_sub(ir_base).is_some_and(|arg| {
+                        ctx.meta
+                            .c_abi_param_buf_offsets
+                            .get(arg)
+                            .copied()
+                            .flatten()
+                            .is_none()
+                            && ctx.meta.abi_plan.args[arg].size == 16
+                    });
                     emit_mem_copy(
                         &mut self.core.text,
                         X86Reg::RSP,
                         stage_off,
                         fp,
                         spill_off as i32,
-                        16,
+                        if is_vector { 16 } else { 8 },
                         X86Reg::RAX,
                     );
                 } else if let Some(mparam) = ctx.entry_params.get(param_cursor) {
