@@ -1,3 +1,6 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
 use codegen_core::middle::frame::{FrameSlot, FrameSpan};
 use codegen_core::middle::optimize_ssa_program;
 use codegen_core::middle::ssa_ir::ir::{DecodedOperand, SsaInstView};
@@ -7,6 +10,26 @@ use codegen_core::middle::ssa_ir::{
 };
 use codegen_core::sir::primitive_op::PrimitiveOpKind as P;
 use codegen_core::OptimizationLevel;
+
+struct CountingAllocator;
+
+thread_local! {
+    static ALLOCATED_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ALLOCATED_BYTES.try_with(|bytes| bytes.set(bytes.get() + layout.size()));
+        System.alloc(layout)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 fn compute(
     b: &mut SsaBuilder,
@@ -119,4 +142,82 @@ fn a_value_hoisted_from_a_loop_that_carries_nothing_enters_it_as_a_param() {
     assert!(computes(&program, &program.blocks[0], takes_address));
     assert!(!computes(&program, &program.blocks[1], takes_address));
     assert_values_cross_blocks_only_as_params(&program);
+}
+
+fn loops_in_a_row(count: u32) -> SsaProgram {
+    const I32: SsaType = SsaType::I32;
+    let mut b = SsaBuilder::new();
+    b.set_result_types(vec![I32]);
+    let (mut before, mut carried) = b.create_block(&[I32, I32, I32]);
+    for factor in 3..count + 3 {
+        let (header, in_header) = b.create_block(&[I32; 4]);
+        let (body, in_body) = b.create_block(&[I32; 4]);
+        let (after, in_after) = b.create_block(&[I32; 3]);
+
+        b.switch_to(before).unwrap();
+        let zero = compute(&mut b, P::I32Const { value: 0 }, I32, None, None);
+        let start = [zero, carried[0], carried[1], carried[2]];
+        b.set_terminator(SsaTerminator::Goto(SsaBuilder::edge(
+            header, &start, &in_header,
+        )))
+        .unwrap();
+
+        b.switch_to(header).unwrap();
+        let more = compute(&mut b, P::I32LtS, I32, in_header[0], in_header[2]);
+        b.set_terminator(SsaTerminator::Branch {
+            cond: more,
+            then_edge: SsaBuilder::edge(body, &in_header, &in_body),
+            else_edge: SsaBuilder::edge(after, &in_header[1..], &in_after),
+        })
+        .unwrap();
+
+        b.switch_to(body).unwrap();
+        let [i, sum, limit, seed] = in_body[..] else {
+            unreachable!()
+        };
+        let factor = compute(&mut b, P::I32Const { value: factor }, I32, None, None);
+        let scaled = compute(&mut b, P::I32Mul, I32, seed, factor);
+        let sum = compute(&mut b, P::I32Add, I32, sum, scaled);
+        let one = compute(&mut b, P::I32Const { value: 1 }, I32, None, None);
+        let i = compute(&mut b, P::I32Add, I32, i, one);
+        b.set_terminator(SsaTerminator::Goto(SsaBuilder::edge(
+            header,
+            &[i, sum, limit, seed],
+            &in_header,
+        )))
+        .unwrap();
+        (before, carried) = (after, in_after);
+    }
+    b.switch_to(before).unwrap();
+    b.set_terminator(return_value(carried[0])).unwrap();
+    b.finish().unwrap()
+}
+
+fn bytes_allocated_to_optimize(loops: u32) -> usize {
+    let mut program = loops_in_a_row(loops);
+    let before = ALLOCATED_BYTES.get();
+    optimize_ssa_program(&mut program, OptimizationLevel::O2);
+    let allocated = ALLOCATED_BYTES.get() - before;
+
+    validate_program(&program).unwrap();
+    assert_values_cross_blocks_only_as_params(&program);
+    let hoisted = |block: &&SsaBlock| {
+        computes(&program, block, |op| *op == P::I32Mul)
+            && matches!(block.terminator, SsaTerminator::Goto(_))
+            && !computes(&program, block, |op| *op == P::I32Add)
+    };
+    assert_eq!(
+        program.blocks.iter().filter(hoisted).count(),
+        loops as usize
+    );
+    allocated
+}
+
+#[test]
+fn hoisting_from_twice_as_many_loops_does_not_take_eight_times_the_memory() {
+    let (small, large) = (
+        bytes_allocated_to_optimize(64),
+        bytes_allocated_to_optimize(128),
+    );
+    assert!(large < 4 * small, "{small} bytes grew to {large}");
 }
