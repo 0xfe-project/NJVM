@@ -37,6 +37,7 @@ const VOLATILE_GP: [u8; 17] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
 const VOLATILE_GP_BYTES: u32 = 144;
 const VOLATILE_FP_BYTES: u32 = 512;
 const PAIR_OFFSET_LIMIT: u32 = 504;
+const SINGLE_OFFSET_LIMIT: u32 = 255;
 
 fn round16(n: u32) -> u32 {
     (n + 15) & !15
@@ -74,6 +75,35 @@ impl SaveUnit {
             (Self::FpPair(a, b), true) => enc::ldp_d(a, b, sp, scaled as i32),
             (Self::Fp(a), false) => enc::str_d(a, sp, scaled),
             (Self::Fp(a), true) => enc::ldr_d(a, sp, scaled),
+        });
+    }
+
+    fn adjusts_by_at_most(self) -> u32 {
+        match self {
+            Self::GpPair(..) | Self::FpPair(..) => PAIR_OFFSET_LIMIT,
+            Self::Gp(_) | Self::Fp(_) => SINGLE_OFFSET_LIMIT,
+        }
+    }
+
+    fn push(self, text: &mut TextEmitter, frame_bytes: u32) {
+        let sp = abi::stack_reg();
+        let down = -(frame_bytes as i32);
+        text.emit_u32(match self {
+            Self::GpPair(a, b) => enc::stp_64_pre_index(a, b, sp, down),
+            Self::Gp(a) => enc::str_64_pre_index(a, sp, down),
+            Self::FpPair(a, b) => enc::stp_d_pre_index(a, b, sp, down),
+            Self::Fp(a) => enc::str_d_pre_index(a, sp, down),
+        });
+    }
+
+    fn pop(self, text: &mut TextEmitter, frame_bytes: u32) {
+        let sp = abi::stack_reg();
+        let up = frame_bytes as i32;
+        text.emit_u32(match self {
+            Self::GpPair(a, b) => enc::ldp_64_post_index(a, b, sp, up),
+            Self::Gp(a) => enc::ldr_64_post_index(a, sp, up),
+            Self::FpPair(a, b) => enc::ldp_d_post_index(a, b, sp, up),
+            Self::Fp(a) => enc::ldr_d_post_index(a, sp, up),
         });
     }
 }
@@ -119,50 +149,59 @@ impl NativeFrame {
         self.save_bytes + self.local_bytes
     }
 
-    fn is_one_adjustment(&self) -> bool {
-        self.total_bytes() <= PAIR_OFFSET_LIMIT
+    fn adjusted_with_the_saves(&self) -> u32 {
+        let total = self.total_bytes();
+        match self.saves.first() {
+            Some(first) if total <= first.adjusts_by_at_most() => total,
+            _ => self.save_bytes,
+        }
     }
 
-    fn emit_saves(&self, text: &mut TextEmitter, load: bool, base_offset: u32) {
-        let mut offset = base_offset;
-        for unit in &self.saves {
-            unit.emit(text, load, offset);
+    fn adjusted_separately(&self) -> u32 {
+        self.total_bytes() - self.adjusted_with_the_saves()
+    }
+
+    fn locals_above_the_saves(&self) -> u32 {
+        if self.adjusted_separately() == 0 {
+            self.save_bytes
+        } else {
+            0
+        }
+    }
+
+    fn emit_later_saves(&self, text: &mut TextEmitter, load: bool) {
+        let mut offset = 0;
+        for (at, unit) in self.saves.iter().enumerate() {
+            if at > 0 {
+                unit.emit(text, load, offset);
+            }
             offset += unit.bytes();
         }
     }
 
     fn enter(&self, text: &mut TextEmitter) {
         let sp = abi::stack_reg();
-        if self.is_one_adjustment() {
-            if self.total_bytes() > 0 {
-                emit_add_sub_imm64(text, sp, sp, self.total_bytes(), true);
-            }
-            self.emit_saves(text, false, self.local_bytes);
-        } else {
-            if self.save_bytes > 0 {
-                emit_add_sub_imm64(text, sp, sp, self.save_bytes, true);
-            }
-            self.emit_saves(text, false, 0);
-            emit_add_sub_imm64(text, sp, sp, self.local_bytes, true);
+        if let Some(first) = self.saves.first() {
+            first.push(text, self.adjusted_with_the_saves());
+        }
+        self.emit_later_saves(text, false);
+        if self.adjusted_separately() > 0 {
+            emit_add_sub_imm64(text, sp, sp, self.adjusted_separately(), true);
         }
     }
 
     fn leave(&self, text: &mut TextEmitter) {
         let sp = abi::stack_reg();
         if self.has_alloca {
-            emit_add_sub_imm64(text, sp, FRAME_BASE, 0, false);
+            let locals = self.locals_above_the_saves();
+            emit_add_sub_imm64(text, sp, FRAME_BASE, locals, true);
         }
-        if self.is_one_adjustment() {
-            self.emit_saves(text, true, self.local_bytes);
-            if self.total_bytes() > 0 {
-                emit_add_sub_imm64(text, sp, sp, self.total_bytes(), false);
-            }
-        } else {
-            emit_add_sub_imm64(text, sp, sp, self.local_bytes, false);
-            self.emit_saves(text, true, 0);
-            if self.save_bytes > 0 {
-                emit_add_sub_imm64(text, sp, sp, self.save_bytes, false);
-            }
+        if self.adjusted_separately() > 0 {
+            emit_add_sub_imm64(text, sp, sp, self.adjusted_separately(), false);
+        }
+        self.emit_later_saves(text, true);
+        if let Some(first) = self.saves.first() {
+            first.pop(text, self.adjusted_with_the_saves());
         }
     }
 }
@@ -364,7 +403,8 @@ impl<'a> Arm64Backend<'a> {
         let text = &mut self.core.text;
         self.native_frame.enter(text);
         if self.native_frame.local_bytes > 0 || self.native_frame.has_alloca {
-            emit_add_sub_imm64(text, FRAME_BASE, abi::stack_reg(), 0, false);
+            let locals = self.native_frame.locals_above_the_saves();
+            emit_add_sub_imm64(text, FRAME_BASE, abi::stack_reg(), locals, false);
         }
     }
 

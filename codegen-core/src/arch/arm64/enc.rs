@@ -1001,6 +1001,35 @@ pub(crate) fn b(imm26: i32) -> u32 {
 /// `bl #imm` — branch with link, populates LR with the address of the
 /// instruction after the BL. `imm26` is signed and counted in 4-byte
 /// instruction units (so the actual reach is ±128MB).
+pub(crate) fn stp_d_pre_index(rt: Arm64FpReg, rt2: Arm64FpReg, rn: Arm64Reg, imm: i32) -> u32 {
+    stp_d(rt, rt2, rn, imm / 8) | (1 << 23)
+}
+
+pub(crate) fn ldp_d_post_index(rt: Arm64FpReg, rt2: Arm64FpReg, rn: Arm64Reg, imm: i32) -> u32 {
+    ldp_d(rt, rt2, rn, imm / 8) ^ (0b11 << 23)
+}
+
+pub(crate) fn str_64_pre_index(rt: Arm64Reg, rn: Arm64Reg, imm: i32) -> u32 {
+    0xf800_0c00 | unscaled_offset(imm) | (rn.index() << 5) | rt.index()
+}
+
+pub(crate) fn ldr_64_post_index(rt: Arm64Reg, rn: Arm64Reg, imm: i32) -> u32 {
+    0xf840_0400 | unscaled_offset(imm) | (rn.index() << 5) | rt.index()
+}
+
+pub(crate) fn str_d_pre_index(rt: Arm64FpReg, rn: Arm64Reg, imm: i32) -> u32 {
+    0xfc00_0c00 | unscaled_offset(imm) | (rn.index() << 5) | rt.index()
+}
+
+pub(crate) fn ldr_d_post_index(rt: Arm64FpReg, rn: Arm64Reg, imm: i32) -> u32 {
+    0xfc40_0400 | unscaled_offset(imm) | (rn.index() << 5) | rt.index()
+}
+
+fn unscaled_offset(imm: i32) -> u32 {
+    debug_assert!((-256..256).contains(&imm));
+    ((imm as u32) & 0x1ff) << 12
+}
+
 pub(crate) fn bl(imm26: i32) -> u32 {
     let imm26_bits = (imm26 as u32) & 0x03FF_FFFF;
     (0b100101 << 26) | imm26_bits
