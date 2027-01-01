@@ -52,6 +52,12 @@ impl InitExpr {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InlineHint {
+    Never,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SegmentMode {
     Active { index: u32, offset: InitExpr },
     Passive,
@@ -270,6 +276,7 @@ pub struct Module {
     pub func_c_abi_sigs: Vec<(u32, u32)>,
     /// Indices into `extern_globals` that refer to ELF/native thread-local (`STT_TLS`) symbols.
     pub extern_tls_globals: Vec<u32>,
+    pub inline_hints: Vec<(u32, InlineHint)>,
     /// Optional native thread-local initialized data (`.tdata`) bytes.
     pub tls_data: Vec<u8>,
     /// Optional native thread-local zero-initialized size (`.tbss`) in bytes.
@@ -324,6 +331,7 @@ impl Module {
             weak_exports: Vec::new(),
             func_c_abi_sigs: Vec::new(),
             extern_tls_globals: Vec::new(),
+            inline_hints: Vec::new(),
             tls_data: Vec::new(),
             tls_bss_size: 0,
             gpu_kernels: Vec::new(),

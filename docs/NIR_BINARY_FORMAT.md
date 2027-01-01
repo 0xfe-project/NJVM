@@ -47,7 +47,7 @@ Readers MUST validate `word_offset + word_len <= total_words` and skip unknown `
 | ID | Name | Required | Contents |
 | ---: | --- | :---: | --- |
 | 1 | `STRTAB` | Yes | Deduplicated UTF-8 strings: `count: u32`, followed by `count` entries of `(byte_len: u32, utf8_bytes..., 0..3 zero pad bytes to 4-byte boundary)`. `StringId = 0..count-1`. |
-| 2 | `MODULE_META` | Yes | `TargetLayout`, `start`, `stack_pointer`, `tls_base`, `tls_bss_size`, and counts/tables for `types`, `imports`, `tables`, `memories`, `globals`, `tags`, `exports`, `elements`, `weak_exports`, `func_c_abi_sigs`, `extern_tls_globals`. |
+| 2 | `MODULE_META` | Yes | `TargetLayout`, `start`, `stack_pointer`, `tls_base`, `tls_bss_size`, and counts/tables for `types`, `imports`, `tables`, `memories`, `globals`, `tags`, `exports`, `elements`, `weak_exports`, `func_c_abi_sigs`, `extern_tls_globals`, and optionally `inline_hints` (function index, `0` never / `1` always). |
 | 3 | `ABI_INFO` | No | `abi_structs`, `call_c_sigs`, `extern_funcs` (`name: StringId`, `sig: u32`, `flags: u32` where bit 0 = `EXTERN_FUNC_NORETURN`), `extern_globals`. |
 | 4 | `DATA` | No | `data: Vec<DataSegment>` and `tls_data: Vec<u8>`, each storing raw `byte_len: u32` + raw bytes padded to 4-byte alignment. |
 | 5 | `DATA_META` | No | `data_label_fixups`, `data_relocs`, `data_symbols`. |

@@ -481,6 +481,18 @@ pub(crate) fn decode_module_meta(
     let n = r.read_u32()? as usize;
     module.extern_tls_globals = r.read_slice(n)?.to_vec();
 
+    if r.is_empty() {
+        return Ok(());
+    }
+    let n = r.read_u32()? as usize;
+    for _ in 0..n {
+        let func_idx = r.read_u32()?;
+        let word = r.read_u32()?;
+        let hint =
+            decode_inline_hint(word).ok_or_else(|| err(format!("invalid InlineHint: {word}")))?;
+        module.inline_hints.push((func_idx, hint));
+    }
+
     Ok(())
 }
 

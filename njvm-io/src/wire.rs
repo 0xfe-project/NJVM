@@ -4,9 +4,9 @@
 //! All numeric IDs here are mirrored in `WCC/wcc/njvm.h` and verified by tests.
 
 use njvm_ir::{
-    AbiType, AtomicOp, BinaryOp, Endian, ExportKind, GpuBarrierKind, GpuBuiltin, GpuScope, MemType,
-    OverflowOp, SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp, SimdTernaryOp, SimdUnaryOp,
-    TargetKind, Type, UnaryOp,
+    AbiType, AtomicOp, BinaryOp, Endian, ExportKind, GpuBarrierKind, GpuBuiltin, GpuScope,
+    InlineHint, MemType, OverflowOp, SimdBinaryOp, SimdLaneShape, SimdLoadKind, SimdShiftOp,
+    SimdTernaryOp, SimdUnaryOp, TargetKind, Type, UnaryOp,
 };
 
 /// File magic: ASCII `"NJIR"` in little-endian (`0x52494E4A`).
@@ -436,6 +436,21 @@ pub const fn decode_export_kind(v: u32) -> Option<ExportKind> {
         2 => Some(ExportKind::Memory),
         3 => Some(ExportKind::Global),
         4 => Some(ExportKind::Tag),
+        _ => None,
+    }
+}
+
+pub const fn encode_inline_hint(hint: InlineHint) -> u32 {
+    match hint {
+        InlineHint::Never => 0,
+        InlineHint::Always => 1,
+    }
+}
+
+pub const fn decode_inline_hint(word: u32) -> Option<InlineHint> {
+    match word {
+        0 => Some(InlineHint::Never),
+        1 => Some(InlineHint::Always),
         _ => None,
     }
 }

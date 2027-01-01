@@ -30,7 +30,7 @@ pub use module::{
     AbiField, AbiStructLayout, CallCSig, DataLabelFixup, DataReloc, DataRelocTarget, DataSegment,
     DataSymbol, ElementSegment, Export, ExportKind, ExternFunc, ExternGlobal, Function,
     FunctionType, Global, GlobalType, GpuKernel, GpuSharedVar, Import, ImportKind, InitExpr,
-    MemoryType, Module, SegmentMode, TableType, Tag,
+    InlineHint, MemoryType, Module, SegmentMode, TableType, Tag,
 };
 pub use op::{Catch, LabelId, Op};
 pub use types::{

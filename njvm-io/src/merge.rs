@@ -1512,6 +1512,14 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             }
         }
 
+        for &(fi, hint) in &p.meta.inline_hints {
+            if live_funcs[m][fi as usize] {
+                merged
+                    .inline_hints
+                    .push((new_func_id[m][fi as usize], hint));
+            }
+        }
+
         for elem in &p.meta.elements {
             let funcs: Vec<u32> = elem
                 .funcs
