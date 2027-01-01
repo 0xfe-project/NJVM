@@ -2136,6 +2136,9 @@ fn is_rewritable_inst(kind: &MachineInstKind) -> bool {
             | MachineInstKind::VolatileStore { .. }
             | MachineInstKind::SimdVolatileLoad { .. }
             | MachineInstKind::SimdVolatileStore { .. }
+            | MachineInstKind::NativeAlloca { .. }
+            | MachineInstKind::NativeStackSave { .. }
+            | MachineInstKind::NativeStackRestore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
             | MachineInstKind::AtomicFence
@@ -2263,6 +2266,13 @@ fn rewrite_dynamic_uses(
         MachineInstKind::TrapIf { cond, .. } => {
             rewrite_branch_cond_dynamic_uses(cond, config, f);
         }
+        MachineInstKind::NativeAlloca { size, .. } => {
+            rewrite_val_dyn(size, config, &mut f);
+        }
+        MachineInstKind::NativeStackSave { .. } => {}
+        MachineInstKind::NativeStackRestore { src } => {
+            rewrite_val_dyn(src, config, &mut f);
+        }
         MachineInstKind::AtomicLoad { addr, .. }
         | MachineInstKind::VolatileLoad { addr, .. }
         | MachineInstKind::SimdVolatileLoad { addr, .. } => {
@@ -2351,6 +2361,8 @@ fn rewrite_dynamic_defs(
         | MachineInstKind::NativeExternGlobalAddr { dst, .. }
         | MachineInstKind::NativeThreadLocalLookup { dst, .. }
         | MachineInstKind::NativeLocalFuncAddr { dst, .. }
+        | MachineInstKind::NativeAlloca { dst, .. }
+        | MachineInstKind::NativeStackSave { dst }
         | MachineInstKind::AtomicLoad { dst, .. }
         | MachineInstKind::VolatileLoad { dst, .. }
         | MachineInstKind::SimdVolatileLoad { dst, .. }

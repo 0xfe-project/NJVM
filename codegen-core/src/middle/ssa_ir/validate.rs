@@ -581,6 +581,65 @@ fn validate_value_dominance(
                                     ));
                                 }
                             }
+                            P::NativeAlloca { align } => {
+                                if !align.is_power_of_two() {
+                                    return Err(WasmError::invalid(
+                                        "SSA block instruction native alloca alignment must be power of two",
+                                    ));
+                                }
+                                let mut operands = args.iter();
+                                let size_ty = operands
+                                    .next()
+                                    .and_then(|a| a.as_value())
+                                    .and_then(|v| program.value_types.get(v.0 as usize));
+                                let res_ty = program.value_types.get(result.0 as usize);
+                                let is_native_ptr = matches!(
+                                    res_ty,
+                                    Some(Type::Ptr {
+                                        address_space: super::core::AddressSpace::Native,
+                                        bits: 32 | 64
+                                    })
+                                );
+                                if args.len() != 1 || size_ty != Some(&Type::I64) || !is_native_ptr {
+                                    return Err(WasmError::invalid(
+                                        "SSA block instruction native alloca expects (i64) -> native ptr",
+                                    ));
+                                }
+                            }
+                            P::NativeStackSave => {
+                                let res_ty = program.value_types.get(result.0 as usize);
+                                let is_native_ptr = matches!(
+                                    res_ty,
+                                    Some(Type::Ptr {
+                                        address_space: super::core::AddressSpace::Native,
+                                        bits: 32 | 64
+                                    })
+                                );
+                                if args.len() != 0 || !is_native_ptr {
+                                    return Err(WasmError::invalid(
+                                        "SSA block instruction native stack save expects () -> native ptr",
+                                    ));
+                                }
+                            }
+                            P::NativeStackRestore => {
+                                let mut operands = args.iter();
+                                let ptr_ty = operands
+                                    .next()
+                                    .and_then(|a| a.as_value())
+                                    .and_then(|v| program.value_types.get(v.0 as usize));
+                                let is_native_ptr = matches!(
+                                    ptr_ty,
+                                    Some(Type::Ptr {
+                                        address_space: super::core::AddressSpace::Native,
+                                        bits: 32 | 64
+                                    })
+                                );
+                                if args.len() != 1 || !is_native_ptr {
+                                    return Err(WasmError::invalid(
+                                        "SSA block instruction native stack restore expects (native ptr) -> ()",
+                                    ));
+                                }
+                            }
                             P::I32Load { memidx, .. } | P::I32Store { memidx, .. } => {
                                 // The Wasm address is an integer offset; native pointers are not offsets.
                                 if let Some(address) =

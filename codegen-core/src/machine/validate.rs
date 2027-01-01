@@ -829,6 +829,23 @@ impl MachineProgram {
                 self.validate_value(*init_val, config)?;
                 self.validate_value(*delta, config)?;
             }
+            MachineInstKind::NativeAlloca { dst, size, align } => {
+                if !align.is_power_of_two() {
+                    return Err(WasmError::invalid(
+                        "machine NativeAlloca alignment must be power of two",
+                    ));
+                }
+                self.validate_reg(*dst, config)?;
+                self.validate_reg_storage_type(*dst, MachineStorageType::GpI64, config)?;
+                self.validate_value(*size, config)?;
+            }
+            MachineInstKind::NativeStackSave { dst } => {
+                self.validate_reg(*dst, config)?;
+                self.validate_reg_storage_type(*dst, MachineStorageType::GpI64, config)?;
+            }
+            MachineInstKind::NativeStackRestore { src } => {
+                self.validate_value(*src, config)?;
+            }
             MachineInstKind::VolatileLoad { ty, dst, addr, .. } => {
                 self.validate_reg(*dst, config)?;
                 self.validate_addr(*addr, config)?;

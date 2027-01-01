@@ -56,6 +56,22 @@ pub enum Op {
         ty: MemType,
         val: Expr,
     },
+    /// Dynamic native stack allocation: allocates `size` bytes aligned to `align`
+    /// (power of two, >= 1; native backend enforces at least 16-byte ABI stack alignment)
+    /// and stores the resulting pointer in `dst`.
+    Alloca {
+        size: Expr,
+        align: u32,
+        dst: u32,
+    },
+    /// Save the current native stack pointer into `dst` (for scoped VLA reclamation).
+    StackSave {
+        dst: u32,
+    },
+    /// Restore the native stack pointer to a value previously saved by `StackSave`.
+    StackRestore {
+        ptr: Expr,
+    },
     SimdStoreLane {
         width_bits: u8,
         lane: u8,
@@ -218,7 +234,9 @@ impl Op {
             Op::Setjmp { dest, .. } => [Some(*dest), None],
             Op::CallC { ret_local, .. } | Op::CallCIndirect { ret_local, .. } => [*ret_local, None],
             Op::Atomic { dest, .. } => [*dest, None],
-            Op::VolatileLoad { dst, .. } => [Some(*dst), None],
+            Op::VolatileLoad { dst, .. } | Op::Alloca { dst, .. } | Op::StackSave { dst } => {
+                [Some(*dst), None]
+            }
             Op::OverflowArith {
                 value, overflowed, ..
             } => [Some(*value), Some(*overflowed)],
@@ -234,7 +252,9 @@ impl Op {
                 [ret_local.as_mut(), None]
             }
             Op::Atomic { dest, .. } => [dest.as_mut(), None],
-            Op::VolatileLoad { dst, .. } => [Some(dst), None],
+            Op::VolatileLoad { dst, .. } | Op::Alloca { dst, .. } | Op::StackSave { dst } => {
+                [Some(dst), None]
+            }
             Op::OverflowArith {
                 value, overflowed, ..
             } => [Some(value), Some(overflowed)],

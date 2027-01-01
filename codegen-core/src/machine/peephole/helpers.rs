@@ -352,6 +352,9 @@ pub fn visit_source_values(kind: &MachineInstKind, mut f: impl FnMut(&MachineVal
                 f(value_hi);
             }
         }
+        MachineInstKind::NativeAlloca { size, .. } => f(size),
+        MachineInstKind::NativeStackSave { .. } => {}
+        MachineInstKind::NativeStackRestore { src } => f(src),
         MachineInstKind::AtomicLoad { addr, .. }
         | MachineInstKind::VolatileLoad { addr, .. }
         | MachineInstKind::SimdVolatileLoad { addr, .. } => {

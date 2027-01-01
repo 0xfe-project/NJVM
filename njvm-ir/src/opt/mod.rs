@@ -1401,4 +1401,85 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn alloca_prevents_inlining_and_tail_call() {
+        let mut m = Module::default();
+        m.target_layout = crate::TargetLayout::linux_x86_64();
+        m.functions.push(Function {
+            params: vec![Type::I64],
+            results: vec![Type::I64],
+            locals: vec![Type::Ptr],
+            body: vec![
+                Op::Alloca {
+                    size: Expr::LocalGet(0),
+                    align: 16,
+                    dst: 1,
+                },
+                Op::Store {
+                    ptr: Expr::LocalGet(1),
+                    ty: MemType::I64,
+                    val: Expr::LocalGet(0),
+                    offset: 0,
+                    align: 8,
+                },
+                Op::Return {
+                    vals: vec![Expr::Load {
+                        ptr: Box::new(Expr::LocalGet(1)),
+                        ty: MemType::I64,
+                        offset: 0,
+                        align: 8,
+                    }],
+                },
+            ],
+        });
+        m.functions.push(Function {
+            params: vec![Type::I64],
+            results: vec![Type::I64],
+            locals: vec![],
+            body: vec![Op::Return {
+                vals: vec![Expr::Call {
+                    func_idx: 0,
+                    args: vec![Expr::LocalGet(0)],
+                }],
+            }],
+        });
+        m.functions.push(Function {
+            params: vec![Type::I64],
+            results: vec![Type::I64],
+            locals: vec![Type::Ptr],
+            body: vec![
+                Op::Alloca {
+                    size: Expr::LocalGet(0),
+                    align: 16,
+                    dst: 1,
+                },
+                Op::Return {
+                    vals: vec![Expr::Call {
+                        func_idx: 1,
+                        args: vec![Expr::LocalGet(0)],
+                    }],
+                },
+            ],
+        });
+
+        crate::verify_module(&m).expect("verify");
+        let _ = optimize_module(&mut m, Level::O2);
+        crate::verify_module(&m).expect("verify after opt");
+
+        assert!(
+            !m.functions[1]
+                .body
+                .iter()
+                .any(|op| matches!(op, Op::Alloca { .. })),
+            "function containing Op::Alloca must not be inlined"
+        );
+        assert!(
+            !m.functions[2]
+                .body
+                .iter()
+                .any(|op| matches!(op, Op::ReturnCall { .. })),
+            "function containing Op::Alloca must not undergo tail-call optimization"
+        );
+    }
 }

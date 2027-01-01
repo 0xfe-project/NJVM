@@ -47,6 +47,10 @@ pub enum VerifyErrorKind {
         expected: Vec<Type>,
         got: Type,
     },
+    /// `Op::Alloca` alignment must be a non-zero power of two.
+    InvalidAllocaAlign {
+        align: u32,
+    },
     /// A constant's value does not fit its declared type.
     ConstMismatch {
         ty: Type,
@@ -1283,6 +1287,33 @@ impl FnCx<'_, '_> {
                 self.expect(ptr, self.env.mem_addr_types())?;
                 self.check_extern_global_writable(ptr)?;
                 self.expect(val, store_types(*ty, layout))?;
+            }
+            Op::Alloca { size, align, dst } => {
+                self.expect(size, &[Type::I32, Type::U32, Type::I64, Type::U64])?;
+                if !align.is_power_of_two() {
+                    return Err(VerifyErrorKind::InvalidAllocaAlign { align: *align });
+                }
+                let got = self.local(*dst)?;
+                let expected = self.env.mem_addr_types();
+                if !expected.contains(&got) {
+                    return Err(VerifyErrorKind::TypeMismatch {
+                        expected: expected.to_vec(),
+                        got,
+                    });
+                }
+            }
+            Op::StackSave { dst } => {
+                let got = self.local(*dst)?;
+                let expected = self.env.mem_addr_types();
+                if !expected.contains(&got) {
+                    return Err(VerifyErrorKind::TypeMismatch {
+                        expected: expected.to_vec(),
+                        got,
+                    });
+                }
+            }
+            Op::StackRestore { ptr } => {
+                self.expect(ptr, self.env.mem_addr_types())?;
             }
             Op::SimdStoreLane {
                 width_bits,

@@ -826,6 +826,20 @@ fn emit_op(op: &Op, exprs: &mut FuncExprStream, out: &mut Vec<u32>) {
             p.push(exprs.emit_expr(val));
             OP_VOLATILE_STORE
         }
+        Op::Alloca { size, align, dst } => {
+            p.push(exprs.emit_expr(size));
+            p.push(*align);
+            p.push(*dst);
+            OP_ALLOCA
+        }
+        Op::StackSave { dst } => {
+            p.push(*dst);
+            OP_STACK_SAVE
+        }
+        Op::StackRestore { ptr } => {
+            p.push(exprs.emit_expr(ptr));
+            OP_STACK_RESTORE
+        }
         Op::SimdStoreLane {
             width_bits,
             lane,

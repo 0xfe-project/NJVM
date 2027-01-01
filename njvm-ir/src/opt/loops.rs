@@ -97,7 +97,9 @@ fn for_each_expr(o: &Op, f: &mut dyn FnMut(&Expr)) {
             f(ptr);
             f(val);
         }
-        Op::VolatileLoad { ptr, .. } => f(ptr),
+        Op::VolatileLoad { ptr, .. } | Op::StackRestore { ptr } => f(ptr),
+        Op::Alloca { size, .. } => f(size),
+        Op::StackSave { .. } => {}
         Op::SimdStoreLane { ptr, vec: v, .. } => {
             f(ptr);
             f(v);

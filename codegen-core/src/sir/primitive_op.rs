@@ -338,6 +338,9 @@ macro_rules! for_each_primitive_op {
             AtomicFence => (0, 0),
             OrderedFence { order: crate::middle::ssa_ir::core::AtomicOrder } => (0, 0),
             Atomic { op: u8, width: u8, offset: u32, memidx: u32 } => (0, 0),
+            NativeAlloca { align: u32 } => (1, 1),
+            NativeStackSave => (0, 1),
+            NativeStackRestore => (1, 0),
         }
     };
 }
@@ -787,5 +790,7 @@ pub(crate) fn result_type(kind: &PrimitiveOpKind) -> Option<ValueType> {
                 _ => return None,
             }
         }
+        PrimitiveOpKind::NativeAlloca { .. } | PrimitiveOpKind::NativeStackSave => ValueType::I64,
+        PrimitiveOpKind::NativeStackRestore => return None,
     })
 }

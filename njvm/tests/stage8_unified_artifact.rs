@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
 
 use aot_core::emit_artifact_elf;
 use codegen_core::{
@@ -39,6 +40,7 @@ fn host_target_and_layout() -> (TargetSpec, TargetLayout) {
     }
 }
 
+static STAGE8_LOCK: Mutex<()> = Mutex::new(());
 static JIT_SIDE_EFFECT_LOG: AtomicI64 = AtomicI64::new(0);
 
 extern "C" fn host_record_side_effect(delta: i64) -> i64 {
@@ -143,6 +145,7 @@ fn build_side_effect_module(layout: TargetLayout) -> Module {
 
 #[test]
 fn same_artifact_jit_load_and_aot_link_match_return_side_effects_and_extern_calls() {
+    let _guard = STAGE8_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (target, layout) = host_target_and_layout();
     let module = build_side_effect_module(layout);
     let init_counter = 100i64.to_le_bytes().to_vec();
@@ -253,6 +256,7 @@ int main(void) {
 
 #[test]
 fn jit_loader_covers_symbol_failure_relocation_error_permissions_and_release() {
+    let _guard = STAGE8_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (target, layout) = host_target_and_layout();
     let module = build_side_effect_module(layout);
     let mut artifact = njvm::compile_artifact(
@@ -363,6 +367,7 @@ fn jit_loader_covers_symbol_failure_relocation_error_permissions_and_release() {
 
 #[test]
 fn wcc_four_benchmarks_run_on_both_njvm_jit_and_aot_with_matching_checksums() {
+    let _guard = STAGE8_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let wcc_root = std::env::var_os("WCC_DIR")
         .map(std::path::PathBuf::from)

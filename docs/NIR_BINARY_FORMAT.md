@@ -174,6 +174,9 @@ Each entry in `FUNC_BODIES` begins with a compact function header:
 - `0x128 OverflowArith` (`overflow_op, ty, lhs_id, rhs_id, value_local, overflowed_local`)
 - `0x129 VolatileLoad` (`mem_ty, ptr_id, dst_local`)
 - `0x12A VolatileStore` (`mem_ty, ptr_id, val_id`)
+- `0x12B Alloca` (`size_id, align, dst_local`)
+- `0x12C StackSave` (`dst_local`)
+- `0x12D StackRestore` (`ptr_id`)
 - `0x130 GpuBarrier` (`barrier_kind, scope`)
 
 #### Tail calls

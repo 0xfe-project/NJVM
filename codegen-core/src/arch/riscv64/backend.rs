@@ -1146,6 +1146,13 @@ impl<'a> Riscv64Backend<'a> {
             | MachineInstKind::VolatileStore {
                 addr, width, src, ..
             } => self.lower_store(*addr, *width, *src),
+            MachineInstKind::NativeAlloca { .. }
+            | MachineInstKind::NativeStackSave { .. }
+            | MachineInstKind::NativeStackRestore { .. } => {
+                return Err(WasmError::internal(
+                    "riscv64 native alloca is not implemented",
+                ));
+            }
             MachineInstKind::SimdVolatileLoad { .. }
             | MachineInstKind::SimdVolatileStore { .. } => {
                 return Err(WasmError::internal(

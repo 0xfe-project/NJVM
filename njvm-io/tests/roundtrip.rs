@@ -128,3 +128,37 @@ fn volatile_load_store_roundtrip_and_dump() {
     assert!(text.contains("volatile.store i32"), "{text}");
     assert!(text.contains("volatile.load i32 -> local.1"), "{text}");
 }
+
+#[test]
+fn roundtrip_and_dump_alloca_stack_ops() {
+    use njvm_link::{Expr, Function, ModuleBuilder, Op, TargetLayout, Type};
+    let mut mb = ModuleBuilder::with_target_layout(TargetLayout::linux_x86_64());
+    let mut f = Function::new(vec![Type::I64], vec![Type::Ptr], vec![Type::Ptr, Type::Ptr]);
+    f.body = vec![
+        Op::StackSave { dst: 1 },
+        Op::Alloca {
+            size: Expr::LocalGet(0),
+            align: 64,
+            dst: 2,
+        },
+        Op::StackRestore {
+            ptr: Expr::LocalGet(1),
+        },
+        Op::Return {
+            vals: vec![Expr::LocalGet(2)],
+        },
+    ];
+    mb.add_function(f);
+    let m = mb.build();
+    njvm_ir::verify_module(&m).expect("verify alloca module");
+
+    let bytes = write_module(&m);
+    let back = read_module(&bytes).expect("read_module");
+    assert_eq!(back, m);
+    njvm_ir::verify_module(&back).expect("verify roundtripped alloca module");
+
+    let text = dump_module(&back, FORMAT_VERSION);
+    assert!(text.contains("stack.save -> local.1"), "{text}");
+    assert!(text.contains("alloca align=64 -> local.2"), "{text}");
+    assert!(text.contains("stack.restore"), "{text}");
+}

@@ -5,8 +5,8 @@ use crate::arch::common::types::{NativeRelocPatch, NativeRelocTarget};
 use crate::collections::Vec;
 use crate::error::WasmError;
 use crate::machine::machine_ir::{
-    MachineFloatWidth, MachineReg, MachineResultSrc, MachineReturnValue, MachineStorageType,
-    MachineValue, NativeCallCArg, NativeCallCTarget, MACHINE_FP_REG,
+    MachineFloatWidth, MachineInstKind, MachineReg, MachineResultSrc, MachineReturnValue,
+    MachineStorageType, MachineValue, NativeCallCArg, NativeCallCTarget, MACHINE_FP_REG,
     NATIVE_CALL_WITHOUT_C_SIGNATURE,
 };
 use crate::native::{Place, Plan};
@@ -309,6 +309,9 @@ impl<'a> X86_64Backend<'a> {
                 |r| mark_reg(r, &mut used_mask),
             );
         }
+        if self.function_uses_alloca() {
+            used_mask |= 1u16 << (map_fixed_reg(MACHINE_FP_REG) as u8);
+        }
         let mut out = Vec::with_capacity(all.len());
         for &r in all {
             if (used_mask & (1u16 << (r as u8))) != 0 {
@@ -316,6 +319,114 @@ impl<'a> X86_64Backend<'a> {
             }
         }
         Ok(out)
+    }
+
+    fn function_uses_alloca(&self) -> bool {
+        let Ok(func) = self.core.mir_function() else {
+            return false;
+        };
+        func.program.blocks.iter().any(|b| {
+            b.ops.iter().any(|inst| {
+                matches!(
+                    inst.kind,
+                    MachineInstKind::NativeAlloca { .. }
+                        | MachineInstKind::NativeStackSave { .. }
+                        | MachineInstKind::NativeStackRestore { .. }
+                )
+            })
+        })
+    }
+
+    pub(super) fn lower_native_alloca_x64(
+        &mut self,
+        dst: MachineReg,
+        size: MachineValue,
+        align: u32,
+    ) -> Result<(), WasmError> {
+        let dst_reg = self.map_gp_reg(dst)?;
+        let eff_align = align.max(16);
+        let is_win64 = self.core.compiled.target().abi == TargetAbi::Win64;
+
+        if is_win64 {
+            let preserve_rax = dst_reg != X86Reg::RAX;
+            if preserve_rax {
+                enc::mov_rr_64(&mut self.core.text, X86Reg::R11, X86Reg::RAX);
+            }
+            match size {
+                MachineValue::Reg(r) => {
+                    let sr = self.map_gp_reg(r)?;
+                    if sr != X86Reg::RAX {
+                        enc::mov_rr_64(&mut self.core.text, X86Reg::RAX, sr);
+                    }
+                }
+                MachineValue::Imm64(v) => enc::mov_ri_64(&mut self.core.text, X86Reg::RAX, v),
+                _ => return Err(WasmError::internal("unsupported alloca size operand")),
+            }
+            // Round up to 16-byte multiple; if eff_align > 16, add extra alignment slack
+            // so __chkstk probes every guard page touched after aligning RSP down.
+            enc::add_ri_64(&mut self.core.text, X86Reg::RAX, 15);
+            enc::and_ri_64(&mut self.core.text, X86Reg::RAX, -16);
+            if eff_align > 16 {
+                enc::add_ri_64(&mut self.core.text, X86Reg::RAX, (eff_align - 16) as i32);
+            }
+            enc::cmp_ri_64(&mut self.core.text, X86Reg::RAX, 4096);
+            let skip_chkstk = enc::jcc_rel32(&mut self.core.text, enc::Cc::B);
+            let call_off = enc::call_rel32(&mut self.core.text);
+            self.core.native_relocs.push(NativeRelocPatch {
+                offset: call_off,
+                kind: RelocKind::X64CallRel32,
+                target: NativeRelocTarget::RuntimeSymbol("__chkstk"),
+                addend: -4,
+            });
+            let after_chkstk = self.core.text.len();
+            enc::patch_rel32(&mut self.core.text, skip_chkstk, after_chkstk);
+
+            enc::sub_rr_64(&mut self.core.text, X86Reg::RSP, X86Reg::RAX);
+            if eff_align > 16 {
+                enc::and_ri_64(&mut self.core.text, X86Reg::RSP, -(eff_align as i32));
+            }
+            if preserve_rax {
+                enc::mov_rr_64(&mut self.core.text, X86Reg::RAX, X86Reg::R11);
+            }
+            enc::mov_rr_64(&mut self.core.text, dst_reg, X86Reg::RSP);
+        } else {
+            match size {
+                MachineValue::Reg(r) => {
+                    let sr = self.map_gp_reg(r)?;
+                    enc::mov_rr_64(&mut self.core.text, X86Reg::R11, sr);
+                }
+                MachineValue::Imm64(v) => enc::mov_ri_64(&mut self.core.text, X86Reg::R11, v),
+                _ => return Err(WasmError::internal("unsupported alloca size operand")),
+            }
+            enc::add_ri_64(&mut self.core.text, X86Reg::R11, 15);
+            enc::and_ri_64(&mut self.core.text, X86Reg::R11, -16);
+            enc::sub_rr_64(&mut self.core.text, X86Reg::RSP, X86Reg::R11);
+            if eff_align > 16 {
+                enc::and_ri_64(&mut self.core.text, X86Reg::RSP, -(eff_align as i32));
+            }
+            enc::mov_rr_64(&mut self.core.text, dst_reg, X86Reg::RSP);
+        }
+        Ok(())
+    }
+
+    pub(super) fn lower_native_stack_save_x64(&mut self, dst: MachineReg) -> Result<(), WasmError> {
+        let dst_reg = self.map_gp_reg(dst)?;
+        enc::mov_rr_64(&mut self.core.text, dst_reg, X86Reg::RSP);
+        Ok(())
+    }
+
+    pub(super) fn lower_native_stack_restore_x64(
+        &mut self,
+        src: MachineValue,
+    ) -> Result<(), WasmError> {
+        match src {
+            MachineValue::Reg(r) => {
+                let sr = self.map_gp_reg(r)?;
+                enc::mov_rr_64(&mut self.core.text, X86Reg::RSP, sr);
+                Ok(())
+            }
+            _ => Err(WasmError::internal("unsupported stack restore operand")),
+        }
     }
 
     pub(super) fn lower_native_prologue_x64(&mut self) -> Result<(), WasmError> {
@@ -758,6 +869,10 @@ impl<'a> X86_64Backend<'a> {
         let target_abi = self.core.compiled.target().abi;
         let saved_gp = self.native_saved_gp_regs(target_abi)?;
         let alloc = native_frame_alloc(target_abi, ctx.meta.total_frame_bytes, saved_gp.len());
+        if self.function_uses_alloca() {
+            let fp = map_fixed_reg(MACHINE_FP_REG);
+            enc::mov_rr_64(&mut self.core.text, X86Reg::RSP, fp);
+        }
         if target_abi == TargetAbi::Win64 {
             let xmm_base = round16(ctx.meta.total_frame_bytes);
             for i in 0..10u8 {

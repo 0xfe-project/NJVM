@@ -417,6 +417,9 @@ fn rewrite_sources(kind: &mut MachineInstKind, aliases: &[Option<MachineReg>]) {
             }
         }
         MachineInstKind::StructNewDefault { .. } => {}
+        MachineInstKind::NativeAlloca { size, .. } => rewrite_value(size, aliases),
+        MachineInstKind::NativeStackSave { .. } => {}
+        MachineInstKind::NativeStackRestore { src } => rewrite_value(src, aliases),
         MachineInstKind::AtomicLoad { addr, .. }
         | MachineInstKind::VolatileLoad { addr, .. }
         | MachineInstKind::SimdVolatileLoad { addr, .. } => rewrite_addr(addr, aliases),

@@ -1119,6 +1119,34 @@ impl<'a> BlockLowerContext<'a> {
                 });
                 LeafLowering::InPlace
             }
+            P::NativeAlloca { align } => {
+                let size_arg = single_arg(args)?;
+                let size = self.lower_operand(size_arg)?;
+                let dst = self.alloc_result_value(single_result(results)?)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::NativeAlloca {
+                        dst,
+                        size,
+                        align: *align,
+                    },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeStackSave => {
+                let dst = self.alloc_result_value(single_result(results)?)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::NativeStackSave { dst },
+                });
+                LeafLowering::InPlace
+            }
+            P::NativeStackRestore => {
+                let ptr_arg = single_arg(args)?;
+                let src = self.lower_operand(ptr_arg)?;
+                self.emit_machine_inst(MachineInst {
+                    kind: MachineInstKind::NativeStackRestore { src },
+                });
+                LeafLowering::InPlace
+            }
             P::NativeVolatileLoadI8S { offset }
             | P::NativeVolatileLoadI8U { offset }
             | P::NativeVolatileLoadI16S { offset }

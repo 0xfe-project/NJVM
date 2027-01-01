@@ -729,6 +729,9 @@ pub fn compile_native_machine_module_to_object_with_options(
                     };
                     RelocTarget::ExternSymbol(intern_extern(name, kind))
                 }
+                NativeRelocTarget::RuntimeSymbol(name) => {
+                    RelocTarget::ExternSymbol(intern_extern(name, ExternSymbolKind::Function))
+                }
             };
             relocations.push(Relocation {
                 section: fn_sec_id,

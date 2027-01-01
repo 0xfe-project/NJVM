@@ -981,3 +981,346 @@ int main(void) {
         );
     });
 }
+
+#[test]
+fn native_alloca_basic_align_and_loop_reclaim() {
+    let c_main = r#"
+#include <stdint.h>
+#include <stdio.h>
+extern int64_t alloca_sum(int64_t n);
+extern int64_t alloca_align64(int64_t n);
+extern int64_t alloca_loop_reclaim(int64_t iters);
+int main(void) {
+    int64_t s1 = alloca_sum(10);
+    if (s1 != 45) return 1;
+    int64_t s2 = alloca_sum(1024);
+    if (s2 != 523776) return 2;
+    int64_t a = alloca_align64(128);
+    if (a != 0) return 3;
+    int64_t r = alloca_loop_reclaim(5000);
+    if (r != 5000) return 4;
+    return 0;
+}
+"#;
+    run_everywhere("native_alloca", c_main, |module| {
+        export(
+            module,
+            "alloca_sum",
+            Function {
+                params: list([Type::I64]),
+                locals: list([Type::Ptr, Type::I64, Type::I64]),
+                results: list([Type::I64]),
+                body: list([
+                    Op::Alloca {
+                        size: Expr::binary(
+                            BinaryOp::Mul,
+                            Expr::LocalGet(0),
+                            Expr::Const {
+                                ty: Type::I64,
+                                val: ConstVal::I64(8),
+                            },
+                            Type::I64,
+                        ),
+                        align: 16,
+                        dst: 1,
+                    },
+                    Op::LocalSet {
+                        idx: 2,
+                        val: Expr::Const {
+                            ty: Type::I64,
+                            val: ConstVal::I64(0),
+                        },
+                    },
+                    Op::LocalSet {
+                        idx: 3,
+                        val: Expr::Const {
+                            ty: Type::I64,
+                            val: ConstVal::I64(0),
+                        },
+                    },
+                    Op::Label {
+                        id: 0,
+                        params: list([]),
+                    },
+                    Op::JmpIf {
+                        cond: Expr::binary(
+                            BinaryOp::Ge,
+                            Expr::LocalGet(2),
+                            Expr::LocalGet(0),
+                            Type::I64,
+                        ),
+                        target: 1,
+                    },
+                    Op::Store {
+                        ptr: Expr::Convert {
+                            from: Type::I64,
+                            to: Type::Ptr,
+                            val: Box::new(Expr::binary(
+                                BinaryOp::Add,
+                                Expr::Convert {
+                                    from: Type::Ptr,
+                                    to: Type::I64,
+                                    val: Box::new(Expr::LocalGet(1)),
+                                },
+                                Expr::binary(
+                                    BinaryOp::Mul,
+                                    Expr::LocalGet(2),
+                                    Expr::Const {
+                                        ty: Type::I64,
+                                        val: ConstVal::I64(8),
+                                    },
+                                    Type::I64,
+                                ),
+                                Type::I64,
+                            )),
+                        },
+                        ty: MemType::I64,
+                        val: Expr::LocalGet(2),
+                        offset: 0,
+                        align: 8,
+                    },
+                    Op::LocalSet {
+                        idx: 3,
+                        val: Expr::binary(
+                            BinaryOp::Add,
+                            Expr::LocalGet(3),
+                            Expr::Load {
+                                ptr: Box::new(Expr::Convert {
+                                    from: Type::I64,
+                                    to: Type::Ptr,
+                                    val: Box::new(Expr::binary(
+                                        BinaryOp::Add,
+                                        Expr::Convert {
+                                            from: Type::Ptr,
+                                            to: Type::I64,
+                                            val: Box::new(Expr::LocalGet(1)),
+                                        },
+                                        Expr::binary(
+                                            BinaryOp::Mul,
+                                            Expr::LocalGet(2),
+                                            Expr::Const {
+                                                ty: Type::I64,
+                                                val: ConstVal::I64(8),
+                                            },
+                                            Type::I64,
+                                        ),
+                                        Type::I64,
+                                    )),
+                                }),
+                                ty: MemType::I64,
+                                offset: 0,
+                                align: 8,
+                            },
+                            Type::I64,
+                        ),
+                    },
+                    Op::LocalSet {
+                        idx: 2,
+                        val: Expr::binary(
+                            BinaryOp::Add,
+                            Expr::LocalGet(2),
+                            Expr::Const {
+                                ty: Type::I64,
+                                val: ConstVal::I64(1),
+                            },
+                            Type::I64,
+                        ),
+                    },
+                    Op::Jmp { target: 0 },
+                    Op::Label {
+                        id: 1,
+                        params: list([]),
+                    },
+                    Op::Return {
+                        vals: list([Expr::LocalGet(3)]),
+                    },
+                ]),
+            },
+        );
+        export(
+            module,
+            "alloca_align64",
+            Function {
+                params: list([Type::I64]),
+                locals: list([Type::Ptr]),
+                results: list([Type::I64]),
+                body: list([
+                    Op::Alloca {
+                        size: Expr::LocalGet(0),
+                        align: 64,
+                        dst: 1,
+                    },
+                    Op::Return {
+                        vals: list([Expr::binary(
+                            BinaryOp::And,
+                            Expr::Convert {
+                                from: Type::Ptr,
+                                to: Type::I64,
+                                val: Box::new(Expr::LocalGet(1)),
+                            },
+                            Expr::Const {
+                                ty: Type::I64,
+                                val: ConstVal::I64(63),
+                            },
+                            Type::I64,
+                        )]),
+                    },
+                ]),
+            },
+        );
+        export(
+            module,
+            "alloca_loop_reclaim",
+            Function {
+                params: list([Type::I64]),
+                locals: list([Type::I64, Type::Ptr, Type::Ptr, Type::I64]),
+                results: list([Type::I64]),
+                body: list([
+                    Op::LocalSet {
+                        idx: 1,
+                        val: Expr::Const {
+                            ty: Type::I64,
+                            val: ConstVal::I64(0),
+                        },
+                    },
+                    Op::LocalSet {
+                        idx: 4,
+                        val: Expr::Const {
+                            ty: Type::I64,
+                            val: ConstVal::I64(0),
+                        },
+                    },
+                    Op::Label {
+                        id: 0,
+                        params: list([]),
+                    },
+                    Op::JmpIf {
+                        cond: Expr::binary(
+                            BinaryOp::Ge,
+                            Expr::LocalGet(1),
+                            Expr::LocalGet(0),
+                            Type::I64,
+                        ),
+                        target: 1,
+                    },
+                    Op::StackSave { dst: 2 },
+                    Op::Alloca {
+                        size: Expr::Const {
+                            ty: Type::I64,
+                            val: ConstVal::I64(4096),
+                        },
+                        align: 16,
+                        dst: 3,
+                    },
+                    Op::Store {
+                        ptr: Expr::LocalGet(3),
+                        ty: MemType::I64,
+                        val: Expr::Const {
+                            ty: Type::I64,
+                            val: ConstVal::I64(1),
+                        },
+                        offset: 0,
+                        align: 8,
+                    },
+                    Op::LocalSet {
+                        idx: 4,
+                        val: Expr::binary(
+                            BinaryOp::Add,
+                            Expr::LocalGet(4),
+                            Expr::Load {
+                                ptr: Box::new(Expr::LocalGet(3)),
+                                ty: MemType::I64,
+                                offset: 0,
+                                align: 8,
+                            },
+                            Type::I64,
+                        ),
+                    },
+                    Op::StackRestore {
+                        ptr: Expr::LocalGet(2),
+                    },
+                    Op::LocalSet {
+                        idx: 1,
+                        val: Expr::binary(
+                            BinaryOp::Add,
+                            Expr::LocalGet(1),
+                            Expr::Const {
+                                ty: Type::I64,
+                                val: ConstVal::I64(1),
+                            },
+                            Type::I64,
+                        ),
+                    },
+                    Op::Jmp { target: 0 },
+                    Op::Label {
+                        id: 1,
+                        params: list([]),
+                    },
+                    Op::Return {
+                        vals: list([Expr::LocalGet(4)]),
+                    },
+                ]),
+            },
+        );
+    });
+}
+
+#[test]
+fn cross_target_alloca_arm64_and_win64_chkstk() {
+    use njvm_ir::{Export, ExportKind, TargetLayout};
+    let make_mod = |layout: TargetLayout| {
+        let mut m = Module::default();
+        m.target_layout = layout;
+        m.functions.push(Function {
+            params: list([Type::I64]),
+            locals: list([Type::Ptr, Type::Ptr]),
+            results: list([Type::Ptr]),
+            body: list([
+                Op::StackSave { dst: 1 },
+                Op::Alloca {
+                    size: Expr::LocalGet(0),
+                    align: 64,
+                    dst: 2,
+                },
+                Op::StackRestore {
+                    ptr: Expr::LocalGet(1),
+                },
+                Op::Return {
+                    vals: list([Expr::LocalGet(2)]),
+                },
+            ]),
+        });
+        m.exports.push(Export {
+            name: "test_alloca".into(),
+            kind: ExportKind::Function,
+            index: 0,
+        });
+        njvm_ir::verify_module(&m).expect("verify");
+        m
+    };
+
+    let arm_mod = make_mod(TargetLayout::linux_arm64());
+    let arm_art = njvm::compile_artifact(
+        codegen_core::TargetSpec::linux_arm64_native(),
+        &arm_mod,
+        njvm::OptimizationLevel::O2,
+        None,
+    )
+    .expect("arm64 alloca compile");
+    let arm_obj = aot_core::emit_artifact_object(&arm_art).expect("arm64 object");
+    assert!(!arm_obj.is_empty());
+
+    let win_mod = make_mod(TargetLayout::windows_x86_64());
+    let win_art = njvm::compile_artifact(
+        codegen_core::TargetSpec::windows_x86_64_aot(),
+        &win_mod,
+        njvm::OptimizationLevel::O2,
+        None,
+    )
+    .expect("win64 alloca compile");
+    let win_obj = aot_core::emit_artifact_object(&win_art).expect("win64 object");
+    assert!(
+        win_obj.windows(b"__chkstk".len()).any(|w| w == b"__chkstk"),
+        "Win64 alloca object must emit __chkstk symbol reference"
+    );
+}

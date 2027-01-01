@@ -174,6 +174,13 @@ impl Effect {
             | P::NativeVolatileStorePtr { .. }
             | P::NativeVolatileStoreV128 { .. } => Self::atomic(AtomicOrder::Relaxed),
             P::OrderedFence { order } => Self::atomic(*order),
+            P::NativeAlloca { .. } | P::NativeStackSave | P::NativeStackRestore => Self {
+                reads_memory: true,
+                writes_memory: true,
+                may_trap: true,
+                atomic: Some(AtomicOrder::SeqCst),
+                may_call: true,
+            },
             P::NativeMemcpy { .. }
             | P::MemoryFill { .. }
             | P::MemoryCopy { .. }

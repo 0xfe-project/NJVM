@@ -1101,6 +1101,13 @@ impl<'a> super::backend::Arm64Backend<'a> {
             | MachineInstKind::AtomicWait64 { .. }
             | MachineInstKind::AtomicNotify { .. } => self.lower_atomic(inst),
             MachineInstKind::EhHelper { .. } => self.lower_eh_helper(inst),
+            MachineInstKind::NativeAlloca { dst, size, align } => {
+                self.lower_native_alloca_arm64(*dst, *size, *align)
+            }
+            MachineInstKind::NativeStackSave { dst } => self.lower_native_stack_save_arm64(*dst),
+            MachineInstKind::NativeStackRestore { src } => {
+                self.lower_native_stack_restore_arm64(*src)
+            }
             MachineInstKind::NativeFrameAddr { dst, offset } => {
                 self.lower_native_frame_addr_arm64(*dst, *offset)
             }

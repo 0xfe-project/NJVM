@@ -797,6 +797,16 @@ impl<'a> FunctionLowerer<'a> {
                         scan_expr(ptr, ub, db, n_locals);
                         mark_def(db, *dst, n_locals);
                     }
+                    Op::Alloca { size, dst, .. } => {
+                        scan_expr(size, ub, db, n_locals);
+                        mark_def(db, *dst, n_locals);
+                    }
+                    Op::StackSave { dst } => {
+                        mark_def(db, *dst, n_locals);
+                    }
+                    Op::StackRestore { ptr } => {
+                        scan_expr(ptr, ub, db, n_locals);
+                    }
                     Op::Call { args, .. } | Op::Throw { args, .. } => {
                         for a in args {
                             scan_expr(a, ub, db, n_locals);
@@ -1247,6 +1257,39 @@ impl<'a> FunctionLowerer<'a> {
                     MemType::V128 => P::NativeStoreV128 { offset: off },
                 };
                 self.emit_prim_void(prim, &[p, v])?;
+                Ok(false)
+            }
+            Op::Alloca { size, align, dst } => {
+                let (sz, sz_ty) = self.lower_expr(size)?;
+                let sz64 = match sz_ty {
+                    SsaType::I64 => sz,
+                    SsaType::I32 => self.emit_prim(P::I64ExtendI32U, &[sz], SsaType::I64)?,
+                    _ => return Err(bad("native alloca size must be integer")),
+                };
+                let ptr = self.emit_prim(
+                    P::NativeAlloca { align: *align },
+                    &[sz64],
+                    native_ptr_type(),
+                )?;
+                let slot = self
+                    .env
+                    .get_mut(*dst as usize)
+                    .ok_or(bad("alloca dst out of range"))?;
+                *slot = ptr;
+                Ok(false)
+            }
+            Op::StackSave { dst } => {
+                let ptr = self.emit_prim(P::NativeStackSave, &[], native_ptr_type())?;
+                let slot = self
+                    .env
+                    .get_mut(*dst as usize)
+                    .ok_or(bad("stack save dst out of range"))?;
+                *slot = ptr;
+                Ok(false)
+            }
+            Op::StackRestore { ptr } => {
+                let (p, _) = self.lower_expr(ptr)?;
+                self.emit_prim_void(P::NativeStackRestore, &[p])?;
                 Ok(false)
             }
             Op::VolatileLoad { ptr, ty, dst } => {

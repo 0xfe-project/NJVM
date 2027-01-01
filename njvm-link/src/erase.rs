@@ -2345,6 +2345,12 @@ impl Cx<'_, '_> {
                 return Err(EraseErrorKind::NeedsStackify)
             }
             Op::GotoIndirect { .. } => return Err(EraseErrorKind::UnloweredComputedGoto),
+            Op::Alloca { .. } | Op::StackSave { .. } | Op::StackRestore { .. } => {
+                return Err(EraseErrorKind::NotImplemented {
+                    op: "alloca",
+                    reason: "wasm32 uses sp_global stack allocation",
+                })
+            }
             Op::VolatileLoad { ptr, ty, dst } => {
                 self.addr(s, ptr)?;
                 let m = memarg(0, 0);

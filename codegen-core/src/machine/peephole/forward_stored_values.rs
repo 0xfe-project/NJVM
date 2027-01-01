@@ -139,6 +139,9 @@ pub(super) fn track_store_effects(
         | MachineInstKind::NativeMemcpy { .. }
         | MachineInstKind::AtomicLoad { .. }
         | MachineInstKind::VolatileLoad { .. }
+        | MachineInstKind::NativeAlloca { .. }
+        | MachineInstKind::NativeStackSave { .. }
+        | MachineInstKind::NativeStackRestore { .. }
         | MachineInstKind::VolatileStore { .. }
         | MachineInstKind::SimdVolatileLoad { .. }
         | MachineInstKind::SimdVolatileStore { .. }
