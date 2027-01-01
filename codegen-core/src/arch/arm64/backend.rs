@@ -66,6 +66,8 @@ pub(super) enum BranchFixupKind {
     BCond(enc::Cond),
     Cbz(Arm64Reg),
     Cbnz(Arm64Reg),
+    Tbz(Arm64Reg, u32),
+    Tbnz(Arm64Reg, u32),
     /// `bl <label>` — branch with link, populates LR.
     Bl,
 }
@@ -121,6 +123,7 @@ pub struct Arm64Backend<'a> {
     pub(super) framed_blocks: FramedBlocks,
     pub(super) fixups: collections::Vec<BranchFixup>,
     pub(super) fixups_since_island: usize,
+    pub(super) pending_bit_branches: collections::Vec<usize>,
     pub(super) last_island_at: usize,
     pub(super) gp_scratch: ScratchPool<Arm64Reg, 2>,
     pub(super) fp_scratch: ScratchPool<Arm64FpReg, 2>,
@@ -727,6 +730,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
             framed_blocks: FramedBlocks::default(),
             fixups: collections::Vec::new(),
             fixups_since_island: 0,
+            pending_bit_branches: collections::Vec::new(),
             last_island_at: 0,
             gp_scratch: abi::new_gp_scratch_pool(),
             fp_scratch: abi::new_fp_scratch_pool(),
@@ -884,6 +888,10 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     /// veneer loads the absolute callee address and tail-branches to it,
     /// preserving the LR produced by the original `bl`.
     fn lower_function_literal_pool(&mut self) -> Result<(), WasmError> {
+        const VENEER_BYTES_AT_MOST: usize = 32;
+        self.keep_bit_branches_in_reach_over(
+            self.pending_direct_calls.len() * VENEER_BYTES_AT_MOST + self.fp_literals.byte_len(),
+        );
         let pending = core::mem::take(&mut self.pending_direct_calls);
         let mut veneers: collections::Vec<DirectCallFallbackVeneer> = collections::Vec::new();
         for call in pending {
@@ -1196,6 +1204,14 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                 BranchFixupKind::Cbnz(_) => (
                     "cbnz",
                     (IMM19_WORD_MIN..=IMM19_WORD_MAX).contains(&delta_words),
+                ),
+                BranchFixupKind::Tbz(..) => (
+                    "tbz",
+                    (IMM14_WORD_MIN..=IMM14_WORD_MAX).contains(&delta_words),
+                ),
+                BranchFixupKind::Tbnz(..) => (
+                    "tbnz",
+                    (IMM14_WORD_MIN..=IMM14_WORD_MAX).contains(&delta_words),
                 ),
             };
             if !in_range {

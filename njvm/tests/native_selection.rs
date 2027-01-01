@@ -1,0 +1,177 @@
+mod support;
+
+use njvm_ir::*;
+use std::fmt::Write;
+use support::{Runner, LEVELS};
+
+fn list<T>(items: impl IntoIterator<Item = T>) -> tracked_alloc::Vec<T> {
+    items.into_iter().collect()
+}
+
+fn get(local: u32) -> Expr {
+    Expr::LocalGet(local)
+}
+
+fn constant(ty: Type, value: i64) -> Expr {
+    let val = match ty {
+        Type::I64 | Type::U64 => ConstVal::I64(value),
+        Type::F64 => ConstVal::F64((value as f64).to_bits()),
+        _ => ConstVal::I32(value as i32),
+    };
+    Expr::Const { ty, val }
+}
+
+fn label(id: u32) -> Op {
+    Op::Label {
+        id,
+        params: list([]),
+    }
+}
+
+fn load(ty: MemType, base: u32, offset: u32) -> Expr {
+    Expr::Load {
+        ty,
+        ptr: Box::new(get(base)),
+        offset,
+        align: 1,
+    }
+}
+
+fn store(ty: MemType, base: u32, offset: u32, val: Expr) -> Op {
+    Op::Store {
+        ty,
+        ptr: get(base),
+        val,
+        offset,
+        align: 1,
+    }
+}
+
+fn run_everywhere(name: &str, driver: &str, functions: &[(String, Function)]) {
+    for runner in Runner::available() {
+        let mut module = Module::with_target_layout(runner.layout());
+        for (name, function) in functions {
+            module.exports.push(Export {
+                name: name.clone(),
+                index: module.functions.len() as u32,
+                kind: ExportKind::Function,
+            });
+            module.functions.push(function.clone());
+        }
+        for level in LEVELS {
+            runner.run(name, &module, level, driver);
+        }
+    }
+}
+
+const WIDE: u32 = 0;
+const NARROW: u32 = 1;
+const TIMES: u32 = 2;
+const SUM: u32 = 3;
+
+fn branches_over(condition: &Expr, statements: usize) -> Function {
+    let filler = || {
+        (0..statements).map(|_| {
+            let sum = load(MemType::F64, SUM, 0);
+            let one = constant(Type::F64, 1);
+            store(
+                MemType::F64,
+                SUM,
+                0,
+                Expr::binary(BinaryOp::Add, sum, one, Type::F64),
+            )
+        })
+    };
+    let jump = |cond, target| Op::JmpIf { cond, target };
+    let is_over = Expr::binary(BinaryOp::Gt, get(TIMES), constant(Type::I32, 2), Type::I32);
+    let mut body = list([jump(condition.clone(), 1)]);
+    body.extend(filler());
+    body.push(label(1));
+    body.push(Op::LocalSet {
+        idx: TIMES,
+        val: Expr::binary(BinaryOp::Add, get(TIMES), constant(Type::I32, 1), Type::I32),
+    });
+    body.extend(filler());
+    body.push(jump(is_over, 2));
+    body.push(jump(condition.clone(), 1));
+    body.push(label(2));
+    body.push(Op::Return {
+        vals: list([get(TIMES)]),
+    });
+    Function {
+        params: list([Type::I64, Type::I32, Type::I32, Type::Ptr]),
+        locals: list([]),
+        results: list([Type::I32]),
+        body,
+    }
+}
+
+fn bit_conditions() -> Vec<(&'static str, Expr)> {
+    use BinaryOp::{And, Eq, Ge, Gt, Lt, Ne};
+    let binary = Expr::binary;
+    let wide = |op, mask, kind, expected| {
+        let masked = binary(op, get(WIDE), constant(Type::I64, mask), Type::I64);
+        binary(kind, masked, constant(Type::I64, expected), Type::I64)
+    };
+    let narrow = |mask| binary(And, get(NARROW), constant(Type::I32, mask), Type::I32);
+    let compared = |kind, local, ty, expected| binary(kind, get(local), constant(ty, expected), ty);
+    vec![
+        ("(x & 1) != 0", wide(And, 1, Ne, 0)),
+        ("(x & 1) == 0", wide(And, 1, Eq, 0)),
+        ("(x & 1) == 1", wide(And, 1, Eq, 1)),
+        ("(x & 1) != 1", wide(And, 1, Ne, 1)),
+        ("(x & 1) == 2", wide(And, 1, Eq, 2)),
+        ("(x & 3) == 1", wide(And, 3, Eq, 1)),
+        ("(x & 3) != 2", wide(And, 3, Ne, 2)),
+        ("(x & 6) != 0", wide(And, 6, Ne, 0)),
+        (
+            "(x & 1LL << 40) == 1LL << 40",
+            wide(And, 1 << 40, Eq, 1 << 40),
+        ),
+        ("(x & 1LL << 40) == 0", wide(And, 1 << 40, Eq, 0)),
+        ("(x & 1LL << 63) != 0", wide(And, i64::MIN, Ne, 0)),
+        ("(x | 1) == 1", wide(BinaryOp::Or, 1, Eq, 1)),
+        ("(w & 0x80000000u) != 0", narrow(i64::from(i32::MIN))),
+        ("(w & 4) != 0", narrow(4)),
+        ("(w & 5) != 0", narrow(5)),
+        ("x < 0", compared(Lt, WIDE, Type::I64, 0)),
+        ("x >= 0", compared(Ge, WIDE, Type::I64, 0)),
+        ("x > 0", compared(Gt, WIDE, Type::I64, 0)),
+        ("x < 1", compared(Lt, WIDE, Type::I64, 1)),
+        ("w < 0", compared(Lt, NARROW, Type::I32, 0)),
+        ("w >= 0", compared(Ge, NARROW, Type::I32, 0)),
+    ]
+}
+
+#[test]
+fn branches_on_bits_and_signs_go_where_c_goes_however_far_it_is() {
+    for statements in [1, 1_000, 3_000] {
+        let mut functions = Vec::new();
+        let mut driver = String::from("static int failures;\n");
+        let mut calls = String::new();
+        for (at, (text, condition)) in bit_conditions().into_iter().enumerate() {
+            writeln!(
+                driver,
+                "int over_{at}(long long, int, int, double *);
+static void check_{at}(long long x, int w) {{
+  int taken = ({text}), times = taken ? 3 : 1;
+  double sum = 0, want = {statements}.0 * (times + !taken);
+  if (over_{at}(x, w, 0, &sum) != times || sum != want) failures++;
+}}"
+            )
+            .unwrap();
+            writeln!(calls, "    check_{at}(values[i], (int)values[j]);").unwrap();
+            functions.push((format!("over_{at}"), branches_over(&condition, statements)));
+        }
+        writeln!(
+            driver,
+            "int main(void) {{
+  long long values[] = {{0, 1, 2, 3, 4, 5, -1, -2, -4, 1LL << 31, 1LL << 32, 1LL << 40, 1LL << 63, (1LL << 40) - 1}};
+  int count = sizeof values / sizeof *values;
+  for (int i = 0; i < count; i++) for (int j = 0; j < count; j++) {{\n{calls}  }}
+  return failures != 0;\n}}"
+        )
+        .unwrap();
+        run_everywhere("bit-branches", &driver, &functions);
+    }
+}

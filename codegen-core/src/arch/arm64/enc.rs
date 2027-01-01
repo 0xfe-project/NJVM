@@ -1080,6 +1080,20 @@ fn data_proc_2src(sf: u32, opcode: u32, rd: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg
 pub(crate) fn udiv_32(rd: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
     data_proc_2src(0, 0b000010, rd, rn, rm)
 }
+pub(crate) fn tbz(rt: Arm64Reg, bit: u32, imm14: i32) -> u32 {
+    (0b011011_0 << 24) | tested_bit_and_target(rt, bit, imm14)
+}
+
+pub(crate) fn tbnz(rt: Arm64Reg, bit: u32, imm14: i32) -> u32 {
+    (0b011011_1 << 24) | tested_bit_and_target(rt, bit, imm14)
+}
+
+fn tested_bit_and_target(rt: Arm64Reg, bit: u32, imm14: i32) -> u32 {
+    debug_assert!(bit < 64);
+    let imm14_bits = (imm14 as u32) & 0x3FFF;
+    ((bit >> 5) << 31) | ((bit & 31) << 19) | (imm14_bits << 5) | rt.index()
+}
+
 
 pub(crate) fn udiv_64(rd: Arm64Reg, rn: Arm64Reg, rm: Arm64Reg) -> u32 {
     data_proc_2src(1, 0b000010, rd, rn, rm)

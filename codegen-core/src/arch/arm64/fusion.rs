@@ -276,6 +276,40 @@ pub(super) fn cmp_imm_inst(width: MachineIntWidth, lhs: Arm64Reg, rhs: u64) -> O
     }
 }
 
+pub(super) fn tested_bit(cond: &MachineBranchCond) -> Option<(MachineReg, u32, bool)> {
+    match *cond {
+        MachineBranchCond::TestBits {
+            width,
+            kind: kind @ (MachineCompareKind::Eq | MachineCompareKind::Ne),
+            src: MachineValue::Reg(src),
+            mask: MachineValue::Imm64(mask),
+        } => {
+            let mask = match width {
+                MachineIntWidth::I32 => u64::from(mask as u32),
+                MachineIntWidth::I64 => mask,
+            };
+            mask.is_power_of_two().then(|| {
+                let taken_when_set = kind == MachineCompareKind::Ne;
+                (src, mask.trailing_zeros(), taken_when_set)
+            })
+        }
+        MachineBranchCond::IntCompare {
+            width,
+            kind: kind @ (MachineCompareKind::Lt | MachineCompareKind::Ge),
+            sign: MachineSign::Signed,
+            lhs: MachineValue::Reg(lhs),
+            rhs: MachineValue::Imm64(0),
+        } => {
+            let sign_bit = match width {
+                MachineIntWidth::I32 => 31,
+                MachineIntWidth::I64 => 63,
+            };
+            Some((lhs, sign_bit, kind == MachineCompareKind::Lt))
+        }
+        _ => None,
+    }
+}
+
 /// Whether a branch or trap condition is `reg != 0` or `reg == 0`.
 pub(super) fn cond_tests_nonzero(cond: &MachineBranchCond, reg: MachineReg) -> bool {
     match *cond {
