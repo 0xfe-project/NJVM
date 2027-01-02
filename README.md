@@ -124,7 +124,7 @@ NJVM-IR / Wasm
 1. **Unified SSA + MachineIR** — `codegen-core` serves both Native64 (C / NJVM-IR) and WebAssembly 3.0 frontends through one shared optimizer, MachineIR, register allocator, and architecture emitter.
 2. **Whole-function register allocation** — `regalloc2` (`Fastalloc` / `Ion`) with direct virtual register lowering and post-regalloc x86_64/ARM64/RV64GC emission.
 3. **JIT and AOT from one artifact** — `CompiledArtifact` decouples compilation from execution: `jit-core` maps and relocates code in memory, while `aot-core` emits standard ELF `.o` objects.
-4. **Binary IR interchange & Wasm32 lowering** — `njvm-ir`, `njvm-io`, and `njvm-link` provide typed NJVM-IR v2, SPIR-V-style 32-bit word stream binary serialization (`.nir`, zero `serde` dependencies), computed-goto / setjmp lowering, type erasure, stackification, and Wasm binary encoding (also buildable for `wasm32-wasip1`).
+4. **Binary IR interchange & Wasm32 target** — `njvm-ir`, `njvm-io`, and `njvm` (`wasm` feature) provide typed NJVM-IR v2, SPIR-V-style 32-bit word stream binary serialization (`.nir`, zero `serde` dependencies), computed-goto / setjmp lowering, type erasure, stackification, and first-party Wasm32 binary encoding.
 
 ## Crates
 
@@ -135,8 +135,7 @@ NJVM-IR / Wasm
 | `aot-core` | Relocatable ELF `.o` object emission from `CompiledArtifact` |
 | `njvm-ir` | NJVM-IR v2 data structures, builder, verifier, `computed_goto` and `setjmp` lowering |
 | `njvm` | Native64 NJVM compilation driver and `njvm-jit` CLI binary |
-| `njvm-link` | NJVM-IR to WebAssembly lowering passes (type erasure, stackify, Wasm encoder) |
-| `njvm-io` | SPIR-V-style 32-bit word stream codec for `.nir` modules and `njvm` (`.nir -> .wasm`) CLI |
+| `njvm-io` | SPIR-V-style 32-bit word stream codec, merger, and `njvm-dump` CLI for `.nir` modules |
 | `tools/tracked-alloc` | Allocation tracking primitives (`njvm-tracked-alloc`) shared across NJVM and WNJR |
 | `tools/memprof-report` | Memory profile report generator |
 | `tools/foldsim` | Instruction folding simulator |
@@ -152,7 +151,7 @@ cargo build --release -p njvm --features jit --bin njvm-jit
 ./target/release/njvm-jit program.nir -O2
 
 # Lower an NJVM-IR .nir module to WebAssembly (.wasm)
-cargo run --release -p njvm-io --bin njvm -- program.nir program.wasm
+cargo run --release -p njvm --bin njvm -- --target wasm program.nir program.wasm
 ```
 
 ## Ecosystem

@@ -16,16 +16,16 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec;
 
-use crate::collections::Vec;
-use crate::expr::Expr;
-use crate::module::{CallCSig, ExportKind, Function, FunctionType, Import, ImportKind, Module};
-use crate::op::{Catch, Op};
-use crate::types::{AbiType, BinaryOp, ConstVal, MemType, Type};
+use super::collections::Vec;
+use njvm_ir::expr::Expr;
+use njvm_ir::module::{CallCSig, ExportKind, Function, FunctionType, Import, ImportKind, Module};
+use njvm_ir::op::{Catch, Op};
+use njvm_ir::types::{AbiType, BinaryOp, ConstVal, MemType, Type};
 
 /// Error returned by [`lower_module`] when lowering `CallC` / `CallCIndirect` to Wasm32.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallCLowerError {
-    /// `njvm-link` only supports Wasm32 modules (`ptr_bytes == 4`).
+    /// `njvm::wasm` only supports Wasm32 modules (`ptr_bytes == 4`).
     Wasm32TargetRequired,
     /// `CallC` references an out-of-range `Module::extern_funcs` index.
     ExternFuncOutOfRange {
@@ -426,7 +426,7 @@ pub fn lower_module(module: &Module) -> Result<Module, CallCLowerError> {
 
 struct FnLowerer<'a> {
     call_c_sigs: &'a [CallCSig],
-    extern_funcs: &'a [crate::module::ExternFunc],
+    extern_funcs: &'a [njvm_ir::module::ExternFunc],
     extern_func_wasm_idx: &'a [u32],
     types: &'a mut Vec<FunctionType>,
     orig_imported_funcs: u32,

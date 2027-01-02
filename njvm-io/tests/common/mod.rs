@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use njvm_link::{
+use njvm_ir::{
     AbiField, AbiStructLayout, AbiType, BinaryOp, CallCSig, ConstVal, DataSegment, ElementSegment,
     Expr, ExternFunc, ExternGlobal, Function, FunctionBuilder, FunctionType, InitExpr, LabelId,
     MemType, Module, ModuleBuilder, Op, OverflowOp, SegmentMode, SimdBinaryOp, SimdLaneShape,
@@ -232,7 +232,7 @@ pub fn showcase() -> Module {
     let body = vec![
         Op::Block {
             body: vec![Op::Store {
-                ty: njvm_link::MemType::F64,
+                ty: njvm_ir::MemType::F64,
                 ptr: Expr::LocalGet(0),
                 val: Expr::binary(BinaryOp::Mul, f64c(1.5), f64c(-0.0), Type::F64),
                 offset: 8,
@@ -255,7 +255,7 @@ pub fn showcase() -> Module {
                 from: Type::F64,
                 to: Type::I32,
                 val: Expr::Load {
-                    ty: njvm_link::MemType::F64,
+                    ty: njvm_ir::MemType::F64,
                     ptr: Expr::LocalGet(0).boxed(),
                     offset: 8,
                     align: 3,

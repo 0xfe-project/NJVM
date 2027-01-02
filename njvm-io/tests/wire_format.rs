@@ -5,7 +5,7 @@ use njvm_io::wire::{
     SEC_DATA_META, SEC_FUNC_BODIES, SEC_FUNC_INDEX, SEC_MODULE_META, SEC_STRTAB,
 };
 use njvm_io::{decode_function, decode_module, decode_module_header, write_module, FORMAT_VERSION};
-use njvm_link::{ConstVal, Expr, Function, ModuleBuilder, Op, Type};
+use njvm_ir::{ConstVal, Expr, Function, ModuleBuilder, Op, Type};
 
 mod common;
 

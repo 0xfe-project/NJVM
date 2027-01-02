@@ -7,18 +7,8 @@ description = "NJVM Binary IR (.nir) 32-bit word stream codec and text dump"
 license = "Apache-2.0"
 
 [[bin]]
-name = "njvm"
-path = "src/bin/njvm.rs"
-
-[[bin]]
 name = "njvm-dump"
 path = "src/bin/njvm-dump.rs"
 
-[[bin]]
-name = "njvm-metal"
-path = "src/bin/njvm-metal.rs"
-
 [dependencies]
 njvm-ir = { version = "0.9.3", path = "../njvm-ir" }
-njvm-link = { version = "0.9.0", path = "../njvm-link" }
-njvm-metal = { path = "../njvm-metal" }

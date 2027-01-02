@@ -14,14 +14,16 @@
 //! - operand stack is empty at every `Label`; cross-edge values go through locals;
 //! - only reducible CFGs are accepted.
 
-extern crate alloc;
-
 /// The containers the passes allocate through, which are the standard ones: the
 /// statistics this crate shares with the engine are about the process heap, not
 /// about wrappers.
 pub(crate) mod collections {
-    pub(crate) use tracked_alloc::{vec, Vec};
+    pub(crate) use alloc::{vec, vec::Vec};
 }
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 pub mod call_c;
 pub mod encode;
@@ -80,8 +82,8 @@ pub fn emit(module: &Module) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::collections::vec;
     use super::*;
-    use crate::collections::vec;
 
     /// Build `fn add(a: i32, b: i32) -> i32 { return a + b; }` as NJVM-IR:
     /// one entry Label, then Return(Binary{Add, LocalGet(0), LocalGet(1)}).

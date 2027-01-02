@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use njvm_gpu_lower::{GpuExpr, GpuKernelFn, GpuMemWidth, GpuModule, GpuScalarType, GpuStmt};
 use njvm_ir::{AtomicOp, BinaryOp, ConstVal, GpuBarrierKind, GpuBuiltin, GpuScope, UnaryOp};
 
-use crate::spirv::*;
+use super::spirv::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpirvError {
@@ -860,21 +860,52 @@ impl<'a> SpirvBuilder<'a> {
             &[self.ty_fn_void, self.ty_void],
         );
 
-        // Push constant block for kernel parameters
+        // Push constant block for kernel parameters.
+        // If total parameter size exceeds 128 bytes (Vulkan minimum maxPushConstantsSize),
+        // push a single u64 PhysicalStorageBuffer64 pointer and load params from it.
+        let param_total_size: u32 = self
+            .kernel
+            .params
+            .iter()
+            .map(|p| {
+                let sz = match p.ty {
+                    GpuScalarType::I64 | GpuScalarType::U64 | GpuScalarType::F64 => 8,
+                    _ => 4,
+                };
+                p.offset + sz
+            })
+            .max()
+            .unwrap_or(0);
+        let use_bda_params = param_total_size > 128;
+
         if !self.kernel.params.is_empty() {
             let pc_struct = self.alloc_id();
-            let mut members = vec![pc_struct];
-            for p in &self.kernel.params {
-                members.push(self.scalar_ty_id(p.ty));
-            }
-            push_inst(&mut self.types_consts_globals, OP_TYPE_STRUCT, &members);
-            push_inst(&mut self.annotations, OP_DECORATE, &[pc_struct, DEC_BLOCK]);
-            for (i, p) in self.kernel.params.iter().enumerate() {
+            if use_bda_params {
+                push_inst(
+                    &mut self.types_consts_globals,
+                    OP_TYPE_STRUCT,
+                    &[pc_struct, self.ty_u64],
+                );
+                push_inst(&mut self.annotations, OP_DECORATE, &[pc_struct, DEC_BLOCK]);
                 push_inst(
                     &mut self.annotations,
                     OP_MEMBER_DECORATE,
-                    &[pc_struct, i as u32, DEC_OFFSET, p.offset],
+                    &[pc_struct, 0, DEC_OFFSET, 0],
                 );
+            } else {
+                let mut members = vec![pc_struct];
+                for p in &self.kernel.params {
+                    members.push(self.scalar_ty_id(p.ty));
+                }
+                push_inst(&mut self.types_consts_globals, OP_TYPE_STRUCT, &members);
+                push_inst(&mut self.annotations, OP_DECORATE, &[pc_struct, DEC_BLOCK]);
+                for (i, p) in self.kernel.params.iter().enumerate() {
+                    push_inst(
+                        &mut self.annotations,
+                        OP_MEMBER_DECORATE,
+                        &[pc_struct, i as u32, DEC_OFFSET, p.offset],
+                    );
+                }
             }
             let ptr_pc = self.ptr_type(SC_PUSH_CONSTANT, pc_struct);
             let pc_var = self.alloc_id();
@@ -1004,20 +1035,91 @@ impl<'a> SpirvBuilder<'a> {
 
         // Preload push-constant parameters and GPU builtins in the entry block so loops reuse SSA values.
         if let Some(pc_var) = self.pc_var {
-            for i in 0..self.kernel.params.len() {
-                let p_ty = self.kernel.params[i].ty;
-                let ty_id = self.scalar_ty_id(p_ty);
-                let ptr_ty = self.ptr_type(SC_PUSH_CONSTANT, ty_id);
-                let member_idx = self.const_u32(i as u32);
-                let ptr = self.alloc_id();
+            if use_bda_params {
+                let ptr_u64_pc = self.ptr_type(SC_PUSH_CONSTANT, self.ty_u64);
+                let zero = self.const_u32(0);
+                let base_ptr_pc = self.alloc_id();
                 push_inst(
                     &mut self.func_body,
                     OP_ACCESS_CHAIN,
-                    &[ptr_ty, ptr, pc_var, member_idx],
+                    &[ptr_u64_pc, base_ptr_pc, pc_var, zero],
                 );
-                let val = self.alloc_id();
-                push_inst(&mut self.func_body, OP_LOAD, &[ty_id, val, ptr]);
-                self.param_vals.push(val);
+                let base_addr = self.alloc_id();
+                push_inst(
+                    &mut self.func_body,
+                    OP_LOAD,
+                    &[self.ty_u64, base_addr, base_ptr_pc],
+                );
+                for i in 0..self.kernel.params.len() {
+                    let p_ty = self.kernel.params[i].ty;
+                    let p_off = self.kernel.params[i].offset;
+                    let addr = if p_off == 0 {
+                        base_addr
+                    } else {
+                        let off_c = self.const_u64(p_off as u64);
+                        let a = self.alloc_id();
+                        push_inst(
+                            &mut self.func_body,
+                            OP_I_ADD,
+                            &[self.ty_u64, a, base_addr, off_c],
+                        );
+                        a
+                    };
+                    let (mem_ty, align) = match p_ty {
+                        GpuScalarType::Bool => (self.ty_u32, 4u32),
+                        GpuScalarType::I64 | GpuScalarType::U64 | GpuScalarType::F64 => {
+                            (self.scalar_ty_id(p_ty), 8u32)
+                        }
+                        _ => (self.scalar_ty_id(p_ty), 4u32),
+                    };
+                    let (_, ptr_st, ptr_el) = self.psb_ro_wrapper(mem_ty);
+                    let st_ptr = self.alloc_id();
+                    push_inst(
+                        &mut self.func_body,
+                        OP_CONVERT_U_TO_PTR,
+                        &[ptr_st, st_ptr, addr],
+                    );
+                    let el_ptr = self.alloc_id();
+                    push_inst(
+                        &mut self.func_body,
+                        OP_ACCESS_CHAIN,
+                        &[ptr_el, el_ptr, st_ptr, zero],
+                    );
+                    let raw = self.alloc_id();
+                    push_inst(
+                        &mut self.func_body,
+                        OP_LOAD,
+                        &[mem_ty, raw, el_ptr, MEM_ACCESS_ALIGNED, align],
+                    );
+                    let val = if p_ty == GpuScalarType::Bool {
+                        let b = self.alloc_id();
+                        push_inst(
+                            &mut self.func_body,
+                            OP_I_NOT_EQUAL,
+                            &[self.ty_bool, b, raw, zero],
+                        );
+                        b
+                    } else {
+                        raw
+                    };
+                    self.param_vals.push(val);
+                }
+            } else {
+                for i in 0..self.kernel.params.len() {
+                    let p_ty = self.kernel.params[i].ty;
+                    let ty_id = self.scalar_ty_id(p_ty);
+                    let ptr_ty = self.ptr_type(SC_PUSH_CONSTANT, ty_id);
+                    let member_idx = self.const_u32(i as u32);
+                    let ptr = self.alloc_id();
+                    push_inst(
+                        &mut self.func_body,
+                        OP_ACCESS_CHAIN,
+                        &[ptr_ty, ptr, pc_var, member_idx],
+                    );
+                    let val = self.alloc_id();
+                    push_inst(&mut self.func_body, OP_LOAD, &[ty_id, val, ptr]);
+                    self.param_vals.push(val);
+                }
             }
         }
         let mut loaded_vec3: HashMap<u32, u32> = HashMap::new();

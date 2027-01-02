@@ -186,9 +186,14 @@ dependencies = [
  "aot-core",
  "codegen-core",
  "jit-core",
+ "njvm-gpu-lower",
  "njvm-io",
  "njvm-ir",
+ "njvm-metal",
  "njvm-tracked-alloc",
+ "wasm-encoder 0.246.2",
+ "wasmparser 0.246.2",
+ "wat",
 ]
 
 [[package]]
@@ -207,12 +212,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "njvm-gpu-rt"
+version = "0.9.3"
+dependencies = [
+ "njvm",
+ "njvm-ir",
+]
+
+[[package]]
 name = "njvm-io"
 version = "0.9.3"
 dependencies = [
  "njvm-ir",
- "njvm-link",
- "njvm-metal",
 ]
 
 [[package]]
@@ -220,18 +231,6 @@ name = "njvm-ir"
 version = "0.9.3"
 dependencies = [
  "njvm-tracked-alloc",
-]
-
-[[package]]
-name = "njvm-link"
-version = "0.9.3"
-dependencies = [
- "njvm-ir",
- "njvm-tracked-alloc",
- "serde",
- "wasm-encoder 0.246.2",
- "wasmparser 0.246.2",
- "wat",
 ]
 
 [[package]]
@@ -246,15 +245,6 @@ name = "njvm-metal"
 version = "0.9.3"
 dependencies = [
  "njvm-gpu-lower",
- "njvm-ir",
-]
-
-[[package]]
-name = "njvm-spirv"
-version = "0.9.3"
-dependencies = [
- "njvm-gpu-lower",
- "njvm-io",
  "njvm-ir",
 ]
 
