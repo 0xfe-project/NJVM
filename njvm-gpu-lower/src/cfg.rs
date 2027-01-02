@@ -961,13 +961,12 @@ pub fn analyze_call_graph(module: &Module, kernel_func_idx: u32) -> KernelCallGr
     let mut has_indirect_calls = false;
     let mut callers_of_indirect: Vec<u32> = Vec::new();
 
-    for elem in &module.elements {
-        for &fid in &elem.funcs {
-            if fid >= imp && ((fid - imp) as usize) < module.functions.len() {
-                addr_taken.insert(fid - imp);
-            }
-        }
-    }
+    // Do not eagerly seed addr_taken from module.elements: in heterogeneous
+    // Wasm32 modules (e.g. WCC + embedded wasi-libc), element segments list
+    // host/libc functions for table 0, which contain host-only ops (MemoryFill,
+    // CallC, etc.) and are unreachable from GPU kernels. Reachable GPU
+    // function-pointer targets are discovered from Expr::FuncAddr nodes below.
+    let _ = &module.elements;
 
     while let Some(fid) = queue.pop() {
         if !visited.insert(fid) {
