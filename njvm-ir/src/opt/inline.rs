@@ -19,10 +19,13 @@ use alloc::format;
 
 use super::cfg;
 use super::frame::{frame_binding, width};
+use super::specialize::{is_worth_inlining, Specialized};
 use crate::collections::{vec, Vec};
 use crate::computed_goto::{for_each_expr, for_each_expr_mut, visit_expr, visit_expr_mut};
 use crate::expr::Expr;
-use crate::module::{AbiStructLayout, CallCSig, ExternGlobal, Function, InlineHint, Module};
+use crate::module::{
+    AbiStructLayout, CallCSig, ExternFunc, ExternGlobal, Function, InlineHint, Module,
+};
 use crate::op::{LabelId, Op};
 use crate::types::{AbiStructId, AbiType, BinaryOp, ConstVal, MemType, Type};
 
@@ -79,10 +82,10 @@ fn intern_frame_global(m: &mut Module, size: u32, align: u32) -> u32 {
 }
 
 #[derive(Clone)]
-struct InlinableCallee {
-    is_required: bool,
+pub(super) struct InlinableCallee {
+    pub(super) is_required: bool,
     aggregates: Option<AggregatePassing>,
-    func: Function,
+    pub(super) func: Function,
     /// Optional leading `__wcc_frame_<size>` binding: `(frame_local_idx, size_bytes)`.
     frame: Option<(u32, u32)>,
     zeroed: Vec<u32>,
@@ -208,13 +211,17 @@ pub(super) fn retarget(o: &mut Op, map: &dyn Fn(LabelId) -> LabelId) {
 /// Move a statement's locals up by `base`, so the callee's locals become the
 /// caller's newest ones.
 fn shift(o: &mut Op, base: u32) {
+    renumber_locals(o, &|local| local + base);
+}
+
+pub(super) fn renumber_locals(o: &mut Op, renumbered: &dyn Fn(u32) -> u32) {
     for written in o.written_locals_mut().into_iter().flatten() {
-        *written += base;
+        *written = renumbered(*written);
     }
     for_each_expr_mut(o, &mut |e| {
         visit_expr_mut(e, &mut |x| match x {
-            Expr::LocalGet(i) => *i += base,
-            Expr::LocalTee { idx, .. } => *idx += base,
+            Expr::LocalGet(i) => *i = renumbered(*i),
+            Expr::LocalTee { idx, .. } => *idx = renumbered(*idx),
             _ => {}
         })
     });
@@ -628,6 +635,12 @@ struct Slices {
     of_callee: Vec<(usize, u32)>,
 }
 
+impl InlinableCallee {
+    pub(super) fn passes_aggregates(&self) -> bool {
+        self.aggregates.is_some()
+    }
+}
+
 impl Slices {
     fn from(start: u32) -> Self {
         Slices {
@@ -899,7 +912,9 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
     true
 }
 
-pub(crate) fn module(m: &mut Module, limits: Limits) -> bool {
+pub(crate) type Simplify<'a> = &'a dyn Fn(&mut Function, &[ExternGlobal], &[ExternFunc]);
+
+pub(crate) fn module(m: &mut Module, limits: Limits, simplify: Simplify) -> bool {
     let (direct_calls, externally_ref) = count_uses(m);
     let mut declared_sigs = vec![None; m.functions.len()];
     for &(f, sig) in m.func_c_abi_sigs.iter() {
@@ -934,9 +949,18 @@ pub(crate) fn module(m: &mut Module, limits: Limits) -> bool {
     let mut candidates: Vec<Option<InlinableCallee>> =
         (0..m.functions.len()).map(|i| candidate(m, i)).collect();
     let mut changed = false;
+    let mut specialized = Specialized::new(m);
     for caller in callees_first(m) {
+        for made in specialized.calls_in(m, caller, &candidates, simplify) {
+            let f = &m.functions[made];
+            let inlined = is_worth_inlining(f).then(|| inlinable(f, m, limits, false, true));
+            candidates.push(inlined.flatten());
+        }
         if expand_calls(m, caller, &candidates) {
             changed = true;
+            if candidates[caller].is_some() {
+                simplify(&mut m.functions[caller], &m.extern_globals, &m.extern_funcs);
+            }
             candidates[caller] = candidate(m, caller);
         }
     }

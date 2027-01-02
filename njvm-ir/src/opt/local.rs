@@ -950,19 +950,11 @@ pub(crate) fn simplify(f: &mut Function, reuse: bool) -> bool {
     let resumes_anywhere = |o: &Op| matches!(o, Op::GotoIndirect { .. });
     let follows_graph =
         !f.body.is_empty() && cfg::is_flat(&f.body) && !f.body.iter().any(resumes_anywhere);
-    let mut changed = false;
-    for _ in 0..4 {
-        let round = if follows_graph {
-            run_flat(f, &types, reuse) | liveness::remove_dead_stores(f)
-        } else {
-            run_nested(&mut f.body, &types, reuse) | prune(&mut f.body, types.len())
-        };
-        changed |= round;
-        if !round {
-            break;
-        }
+    if follows_graph {
+        run_flat(f, &types, reuse) | liveness::remove_dead_stores(f)
+    } else {
+        run_nested(&mut f.body, &types, reuse) | prune(&mut f.body, types.len())
     }
-    changed
 }
 
 #[cfg(test)]
