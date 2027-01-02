@@ -24,8 +24,11 @@ import {
   NJVM_GPU_BUF_OFF_DEVICE_ADDR,
   NJVM_GPU_BUF_OFF_HANDLE,
   NJVM_GPU_BUF_OFF_SIZE,
+  NJVM_GPU_DESC_MAGIC,
   NJVM_GPU_DESC_SIZE,
+  NJVM_GPU_ERR_INVALID_ARG,
   NJVM_GPU_ERR_UNSUPPORTED,
+  NJVM_GPU_FORMAT_WGSL,
   NJVM_GPU_OK,
 } from './njvm_gpu_web.mjs';
 
@@ -95,12 +98,16 @@ class MockGpuBuffer {
 }
 
 class MockGpuDevice {
-  constructor(log) {
+  constructor(log, { explicitLayouts = false } = {}) {
     this.log = log;
+    this._explicitLayouts = explicitLayouts;
     const self = this;
     this.queue = {
       writeBuffer(buffer, offset, data) {
         const src = data instanceof Uint8Array ? data : new Uint8Array(data);
+        // WebGPU spec requires both bufferOffset and byteLength to be multiples of 4.
+        assert.equal(offset % 4, 0, 'WebGPU writeBuffer offset must be 4-byte aligned, got ' + offset);
+        assert.equal(src.byteLength % 4, 0, 'WebGPU writeBuffer size must be 4-byte aligned, got ' + src.byteLength);
         buffer.store.set(src, offset);
         self.log.writes.push({ buffer, offset, bytes: Buffer.from(src) });
       },
@@ -109,6 +116,18 @@ class MockGpuDevice {
       },
       async onSubmittedWorkDone() {},
     };
+    if (explicitLayouts) {
+      this.createBindGroupLayout = (desc) => {
+        const bgl = { _kind: 'explicit-bgl', entries: desc.entries };
+        this.log.bindGroupLayouts.push(bgl);
+        return bgl;
+      };
+      this.createPipelineLayout = (desc) => {
+        const pl = { _kind: 'explicit-pl', bindGroupLayouts: desc.bindGroupLayouts };
+        this.log.pipelineLayouts.push(pl);
+        return pl;
+      };
+    }
   }
 
   createBuffer({ size, usage }) {
@@ -120,20 +139,21 @@ class MockGpuDevice {
     return { code };
   }
 
-  createComputePipeline({ compute }) {
-    this.log.pipelines.push({ entryPoint: compute.entryPoint, code: compute.module.code });
+  createComputePipeline({ layout, compute }) {
+    this.log.pipelines.push({ layout, entryPoint: compute.entryPoint, code: compute.module.code });
     return {
+      _layout: layout,
       _module: compute.module,
       _entryPoint: compute.entryPoint,
       getBindGroupLayout() {
-        return {};
+        return { _kind: 'auto-bgl' };
       },
     };
   }
 
-  createBindGroup({ entries }) {
-    this.log.bindGroups.push(entries);
-    return { entries };
+  createBindGroup({ layout, entries }) {
+    this.log.bindGroups.push({ layout, entries });
+    return { layout, entries };
   }
 
   createCommandEncoder() {
@@ -174,31 +194,39 @@ class MockGpuDevice {
               } else if (op.kind === 'dispatch') {
                 const heapBuf = op.bindGroup.entries.find((e) => e.binding === 0).resource.buffer;
                 const paramsBuf = op.bindGroup.entries.find((e) => e.binding === 1).resource.buffer;
-                const paramsView = new DataView(
-                  paramsBuf.store.buffer,
-                  paramsBuf.store.byteOffset,
-                  paramsBuf.store.byteLength,
-                );
-                const aOff = Number(paramsView.getBigUint64(0, true));
-                const bOff = Number(paramsView.getBigUint64(8, true));
-                const outOff = Number(paramsView.getBigUint64(16, true));
-                const n = paramsView.getUint32(24, true);
-                self.log.dispatches.push({
-                  entryPoint: op.pipeline._entryPoint,
-                  grid: op.grid,
-                  paramsBytes: Buffer.from(paramsBuf.store.subarray(0, 28)),
-                  decoded: { aOff, bOff, outOff, n },
-                });
-                // Execute vec_add(a, b, out, n) on the shared storage heap buffer.
-                const heapView = new DataView(
-                  heapBuf.store.buffer,
-                  heapBuf.store.byteOffset,
-                  heapBuf.store.byteLength,
-                );
-                for (let i = 0; i < n; i++) {
-                  const va = heapView.getFloat32(aOff + i * 4, true);
-                  const vb = heapView.getFloat32(bOff + i * 4, true);
-                  heapView.setFloat32(outOff + i * 4, Math.fround(va + vb), true);
+                if (op.pipeline._entryPoint === 'vec_add') {
+                  const paramsView = new DataView(
+                    paramsBuf.store.buffer,
+                    paramsBuf.store.byteOffset,
+                    paramsBuf.store.byteLength,
+                  );
+                  const aOff = Number(paramsView.getBigUint64(0, true));
+                  const bOff = Number(paramsView.getBigUint64(8, true));
+                  const outOff = Number(paramsView.getBigUint64(16, true));
+                  const n = paramsView.getUint32(24, true);
+                  self.log.dispatches.push({
+                    entryPoint: op.pipeline._entryPoint,
+                    grid: op.grid,
+                    paramsBytes: Buffer.from(paramsBuf.store.subarray(0, 28)),
+                    decoded: { aOff, bOff, outOff, n },
+                  });
+                  // Execute vec_add(a, b, out, n) on the shared storage heap buffer.
+                  const heapView = new DataView(
+                    heapBuf.store.buffer,
+                    heapBuf.store.byteOffset,
+                    heapBuf.store.byteLength,
+                  );
+                  for (let i = 0; i < n; i++) {
+                    const va = heapView.getFloat32(aOff + i * 4, true);
+                    const vb = heapView.getFloat32(bOff + i * 4, true);
+                    heapView.setFloat32(outOff + i * 4, Math.fround(va + vb), true);
+                  }
+                } else {
+                  self.log.dispatches.push({
+                    entryPoint: op.pipeline._entryPoint,
+                    grid: op.grid,
+                    paramsBytes: Buffer.from(paramsBuf.store),
+                  });
                 }
               }
             }
@@ -210,11 +238,12 @@ class MockGpuDevice {
 }
 
 class MockBackend {
-  constructor(log) {
+  constructor(log, options = {}) {
     this.log = log;
+    this.options = options;
   }
   async requestDevice() {
-    return new MockGpuDevice(this.log);
+    return new MockGpuDevice(this.log, this.options);
   }
 }
 
@@ -311,6 +340,9 @@ async function main() {
   const bufOutDev = Number(memView.getBigUint64(scratchPtr + 64 + NJVM_GPU_BUF_OFF_DEVICE_ADDR, true));
   const bufOutSize = Number(memView.getBigUint64(scratchPtr + 64 + NJVM_GPU_BUF_OFF_SIZE, true));
   const bufOutHandle = memView.getUint32(scratchPtr + 64 + NJVM_GPU_BUF_OFF_HANDLE, true);
+  assert.ok(bufADev >= 8, 'bufA device_addr must be non-zero (>= 8) to avoid NULL sentinel collision');
+  assert.ok(bufBDev >= 8, 'bufB device_addr must be non-zero (>= 8)');
+  assert.ok(bufOutDev >= 8, 'bufOut device_addr must be non-zero (>= 8)');
   assert.equal(bufADev % 8, 0, 'bufA device_addr must be 8-byte aligned');
   assert.equal(bufBDev % 8, 0, 'bufB device_addr must be 8-byte aligned');
   assert.equal(bufOutDev % 8, 0, 'bufOut device_addr must be 8-byte aligned');
@@ -377,12 +409,137 @@ async function main() {
   }
   assert.equal(rtSync.buffers.size, 0, 'all buffers must be freed after full sync pipeline');
 
+  // 6. Verify WebGPU spec & C-ABI edge cases:
+  //    (a) First allocation returns non-zero device_addr === 8 (NULL guard slot).
+  //    (b) gridX/Y/Z == 0 and invalid paramsPtr/paramsLen return NJVM_GPU_ERR_INVALID_ARG.
+  //    (c) Non-4B-aligned uploadBuf / dispatch params zero-pad to 4B multiples; unaligned offset / mid-buffer fail.
+  //    (d) Explicit bind group & pipeline layout used when device supports createBindGroupLayout/createPipelineLayout
+  //        (supporting 0-parameter kernels that omit @binding(1) references), with 'auto' fallback otherwise.
+  {
+    const strictLog = {
+      shaderModules: [],
+      pipelines: [],
+      bindGroupLayouts: [],
+      pipelineLayouts: [],
+      bindGroups: [],
+      dispatches: [],
+      writes: [],
+    };
+    const rtStrict = createNjvmGpuRuntime({
+      backend: new MockBackend(strictLog, { explicitLayouts: true }),
+    });
+    assert.equal(await rtStrict.init(), NJVM_GPU_OK);
+    const strictMem = new WebAssembly.Memory({ initial: 1 });
+    rtStrict.attachMemory(strictMem);
+    const strictImports = createNjvmGpuImports(rtStrict);
+    const strictView = new DataView(strictMem.buffer);
+    const strictBytes = new Uint8Array(strictMem.buffer);
+
+    // (a) First buffer allocation must start at device_addr === 8 (never 0).
+    const bufPtr5 = 64;
+    assert.equal(strictImports.env.njvm_gpu_buf_alloc(5, bufPtr5), NJVM_GPU_OK);
+    const firstDevAddr = Number(strictView.getBigUint64(bufPtr5 + NJVM_GPU_BUF_OFF_DEVICE_ADDR, true));
+    assert.equal(firstDevAddr, 8, 'first allocation device_addr must be 8 (NULL guard [0, 8))');
+    const handle5 = strictView.getUint32(bufPtr5 + NJVM_GPU_BUF_OFF_HANDLE, true);
+
+    // (c1) Non-4B length upload to end of 5-byte buffer succeeds with 4B zero-padding.
+    const src5 = 256;
+    strictBytes.set([0x11, 0x22, 0x33, 0x44, 0x55], src5);
+    assert.equal(strictImports.env.njvm_gpu_buf_upload(bufPtr5, src5, 5, 0), NJVM_GPU_OK);
+    const lastWrite = strictLog.writes.at(-1);
+    assert.equal(lastWrite.offset, 8);
+    assert.equal(lastWrite.bytes.length, 8, '5-byte tail upload must zero-pad to 8 bytes for WebGPU writeBuffer');
+    assert.deepEqual(Array.from(lastWrite.bytes), [0x11, 0x22, 0x33, 0x44, 0x55, 0, 0, 0]);
+    const downloaded5 = await rtStrict.downloadBufBytes(handle5, 5, 0);
+    assert.deepEqual(Array.from(downloaded5), [0x11, 0x22, 0x33, 0x44, 0x55]);
+
+    // (c2) Unaligned dstOffset, mid-buffer non-4B length, and OOB/NULL srcPtr must fail with INVALID_ARG.
+    const bufPtr12 = 128;
+    assert.equal(strictImports.env.njvm_gpu_buf_alloc(12, bufPtr12), NJVM_GPU_OK);
+    assert.equal(
+      strictImports.env.njvm_gpu_buf_upload(bufPtr12, src5, 4, 2),
+      NJVM_GPU_ERR_INVALID_ARG,
+      'unaligned dstOffset must return NJVM_GPU_ERR_INVALID_ARG',
+    );
+    assert.equal(
+      strictImports.env.njvm_gpu_buf_upload(bufPtr12, src5, 5, 0),
+      NJVM_GPU_ERR_INVALID_ARG,
+      'mid-buffer non-4B upload must return NJVM_GPU_ERR_INVALID_ARG',
+    );
+    assert.equal(
+      strictImports.env.njvm_gpu_buf_upload(bufPtr12, 0, 4, 0),
+      NJVM_GPU_ERR_INVALID_ARG,
+      'NULL srcPtr with len > 0 must return NJVM_GPU_ERR_INVALID_ARG',
+    );
+    assert.equal(
+      strictImports.env.njvm_gpu_buf_upload(bufPtr12, strictMem.buffer.byteLength - 2, 4, 0),
+      NJVM_GPU_ERR_INVALID_ARG,
+      'out-of-bounds srcPtr must return NJVM_GPU_ERR_INVALID_ARG',
+    );
+
+    // Write a 0-parameter WGSL kernel descriptor (does not reference @binding(1)) into strictMem.
+    const zeroParamWgsl = [
+      '@group(0) @binding(0) var<storage, read_write> _njvm_heap: array<u32>;',
+      '@compute @workgroup_size(1, 1, 1) fn zero_param_kernel() { _njvm_heap[2] = 42u; }',
+    ].join('\n') + '\0';
+    const wgslEncoded = new TextEncoder().encode(zeroParamWgsl);
+    const descOff = 512;
+    strictView.setUint32(descOff + 0, NJVM_GPU_DESC_MAGIC, true);
+    strictView.setUint32(descOff + 4, NJVM_GPU_FORMAT_WGSL, true);
+    strictView.setBigUint64(descOff + 8, BigInt(wgslEncoded.byteLength), true);
+    strictView.setBigInt64(descOff + 16, BigInt(NJVM_GPU_DESC_SIZE), true);
+    strictView.setUint32(descOff + 24, 1, true);
+    strictView.setUint32(descOff + 28, 1, true);
+    strictView.setUint32(descOff + 32, 1, true);
+    strictView.setUint32(descOff + 36, 0, true);
+    strictBytes.set(wgslEncoded, descOff + NJVM_GPU_DESC_SIZE);
+
+    // (b) grid == 0 and invalid paramsPtr must return NJVM_GPU_ERR_INVALID_ARG.
+    assert.equal(strictImports.env.njvm_gpu_dispatch(descOff, 0, 1, 1, 0, 0), NJVM_GPU_ERR_INVALID_ARG);
+    assert.equal(strictImports.env.njvm_gpu_dispatch(descOff, 1, 0, 1, 0, 0), NJVM_GPU_ERR_INVALID_ARG);
+    assert.equal(strictImports.env.njvm_gpu_dispatch(descOff, 1, 1, 0, 0, 0), NJVM_GPU_ERR_INVALID_ARG);
+    assert.equal(strictImports.env.njvm_gpu_dispatch(descOff, 1, 1, 1, 0, 4), NJVM_GPU_ERR_INVALID_ARG);
+    assert.equal(
+      strictImports.env.njvm_gpu_dispatch(descOff, 1, 1, 1, strictMem.buffer.byteLength - 2, 4),
+      NJVM_GPU_ERR_INVALID_ARG,
+    );
+    assert.equal(strictLog.dispatches.length, 0, 'invalid dispatches must not submit GPU work');
+
+    // (d) Dispatch 0-parameter kernel via explicit bind group & pipeline layout.
+    assert.equal(strictImports.env.njvm_gpu_dispatch(descOff, 1, 1, 1, 0, 0), NJVM_GPU_OK);
+    assert.equal(strictLog.bindGroupLayouts.length, 1, 'explicit bindGroupLayout must be created once');
+    assert.deepEqual(
+      strictLog.bindGroupLayouts[0].entries.map((e) => [e.binding, e.buffer.type]),
+      [
+        [0, 'storage'],
+        [1, 'read-only-storage'],
+      ],
+    );
+    assert.equal(strictLog.pipelineLayouts.length, 1, 'explicit pipelineLayout must be created once');
+    assert.equal(strictLog.pipelines[0].layout, strictLog.pipelineLayouts[0]);
+    assert.equal(strictLog.bindGroups[0].layout, strictLog.bindGroupLayouts[0]);
+    assert.equal(strictLog.dispatches[0].entryPoint, 'zero_param_kernel');
+
+    // (c3) Dispatch with non-4B paramsLen (5 bytes) must zero-pad to 8 bytes.
+    assert.equal(strictImports.env.njvm_gpu_dispatch(descOff, 2, 1, 1, src5, 5), NJVM_GPU_OK);
+    assert.deepEqual(
+      Array.from(strictLog.dispatches.at(-1).paramsBytes),
+      [0x11, 0x22, 0x33, 0x44, 0x55, 0, 0, 0],
+    );
+
+    // Confirm lightweight mock without createBindGroupLayout still uses 'auto' fallback.
+    assert.equal(log.pipelines[0].layout, 'auto');
+    assert.equal(log.bindGroups[0].layout._kind, 'auto-bgl');
+
+    rtStrict.shutdown();
+  }
+
   rt.shutdown();
   rtSync.shutdown();
   assert.equal(rt.available(), 0, 'shutdown must clear the device');
 
   console.log(
-    'test_njvm_gpu_web: PASS (real njvm-emitted .wasm, alloc -> upload -> dispatch -> download -> free, WGSL + params + Atomics.wait verified)',
+    'test_njvm_gpu_web: PASS (real njvm-emitted .wasm, alloc -> upload -> dispatch -> download -> free, WGSL + params + Atomics.wait + WebGPU spec edge cases verified)',
   );
 }
 

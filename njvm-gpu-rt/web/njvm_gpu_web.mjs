@@ -43,6 +43,7 @@ const GPU_BUFFER_USAGE_COPY_SRC = 0x0004;
 const GPU_BUFFER_USAGE_COPY_DST = 0x0008;
 const GPU_BUFFER_USAGE_STORAGE = 0x0080;
 const GPU_MAP_MODE_READ = 0x0001;
+const GPU_SHADER_STAGE_COMPUTE = 0x0004;
 
 const HEAP_INITIAL_BYTES = 1 << 20; // 1 MiB; grown (doubled) on demand.
 
@@ -84,10 +85,11 @@ class DefaultWebGpuBackend {
   }
 }
 
-/** 8-byte-aligned bump + first-fit-free-list byte allocator over the shared heap. */
+/** 8-byte-aligned bump + first-fit-free-list byte allocator over the shared heap.
+ *  Offset [0, 8) is reserved as a NULL guard slot so valid device_addr values are always >= 8. */
 class HeapAllocator {
   constructor() {
-    this.cursor = 0;
+    this.cursor = 8;
     this.freeList = [];
   }
 
@@ -209,6 +211,8 @@ export class NjvmGpuRuntime {
     this.nextHandle = 1;
     this._initPromise = null;
     this._retiredBuffers = [];
+    this._bindGroupLayout = null;
+    this._pipelineLayout = null;
   }
 
   /** Bind the instantiated module's exported linear memory. */
@@ -255,6 +259,8 @@ export class NjvmGpuRuntime {
     }
     this.heapBuffer = null;
     this.heapCapacity = 0;
+    this._bindGroupLayout = null;
+    this._pipelineLayout = null;
     this.device = null;
     this._initPromise = null;
   }
@@ -338,6 +344,38 @@ export class NjvmGpuRuntime {
     return { wgX, wgY, wgZ, paramSize, wgsl };
   }
 
+  _getExplicitLayouts(device) {
+    if (
+      typeof device.createBindGroupLayout !== 'function' ||
+      typeof device.createPipelineLayout !== 'function'
+    ) {
+      return null;
+    }
+    if (!this._bindGroupLayout) {
+      this._bindGroupLayout = device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_SHADER_STAGE_COMPUTE,
+            buffer: { type: 'storage' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_SHADER_STAGE_COMPUTE,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      this._pipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this._bindGroupLayout],
+      });
+    }
+    return {
+      bindGroupLayout: this._bindGroupLayout,
+      pipelineLayout: this._pipelineLayout,
+    };
+  }
+
   _getPipeline(descPtr) {
     const key = descPtr >>> 0;
     let entry = this.pipelines.get(key);
@@ -346,11 +384,13 @@ export class NjvmGpuRuntime {
     const desc = this.readDesc(key);
     const entryPoint = parseWgslComputeEntryPoint(desc.wgsl);
     const module = device.createShaderModule({ code: desc.wgsl });
+    const layouts = this._getExplicitLayouts(device);
     const pipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: layouts ? layouts.pipelineLayout : 'auto',
       compute: { module, entryPoint },
     });
-    entry = { pipeline, entryPoint, ...desc };
+    const bindGroupLayout = layouts ? layouts.bindGroupLayout : pipeline.getBindGroupLayout(0);
+    entry = { pipeline, bindGroupLayout, entryPoint, ...desc };
     this.pipelines.set(key, entry);
     return entry;
   }
@@ -383,13 +423,39 @@ export class NjvmGpuRuntime {
     const device = this._requireDevice();
     const n = Number(len);
     const off = Number(dstOffset);
-    if (n < 0 || off < 0 || off + n > info.size) {
+    if (
+      !Number.isFinite(n) ||
+      !Number.isFinite(off) ||
+      !Number.isInteger(n) ||
+      !Number.isInteger(off) ||
+      n < 0 ||
+      off < 0 ||
+      off + n > info.size
+    ) {
       throw new NjvmGpuError(NJVM_GPU_ERR_INVALID_ARG, 'uploadBuf range exceeds buffer size');
     }
     if (n === 0) return;
+    if (off % 4 !== 0) {
+      throw new NjvmGpuError(NJVM_GPU_ERR_INVALID_ARG, 'uploadBuf dstOffset must be 4-byte aligned');
+    }
+    const mem = this._requireMemory();
     const ptr = srcPtr >>> 0;
-    const src = new Uint8Array(this._requireMemory().buffer, ptr, n);
-    device.queue.writeBuffer(this.heapBuffer, info.offset + off, src);
+    if (ptr === 0 || ptr + n > mem.buffer.byteLength) {
+      throw new NjvmGpuError(NJVM_GPU_ERR_INVALID_ARG, 'uploadBuf srcPtr out of linear memory bounds');
+    }
+    const src = new Uint8Array(mem.buffer, ptr, n);
+    if (n % 4 === 0) {
+      device.queue.writeBuffer(this.heapBuffer, info.offset + off, src);
+    } else if (off + n === info.size) {
+      const padded = new Uint8Array(align4(n));
+      padded.set(src, 0);
+      device.queue.writeBuffer(this.heapBuffer, info.offset + off, padded);
+    } else {
+      throw new NjvmGpuError(
+        NJVM_GPU_ERR_INVALID_ARG,
+        'uploadBuf non-4-byte-aligned length is only supported when writing to end of buffer',
+      );
+    }
   }
 
   /** Read `len` bytes of heap allocation `handle` (at `srcOffset`) into a fresh Uint8Array. */
@@ -399,8 +465,17 @@ export class NjvmGpuRuntime {
     const device = this._requireDevice();
     const n = Number(len);
     const off = Number(srcOffset);
-    if (n < 0 || off < 0 || off + n > info.size) {
-      throw new NjvmGpuError(NJVM_GPU_ERR_INVALID_ARG, 'downloadBuf range exceeds buffer size');
+    if (
+      !Number.isFinite(n) ||
+      !Number.isFinite(off) ||
+      !Number.isInteger(n) ||
+      !Number.isInteger(off) ||
+      n < 0 ||
+      off < 0 ||
+      off + n > info.size ||
+      (n > 0 && off % 4 !== 0)
+    ) {
+      throw new NjvmGpuError(NJVM_GPU_ERR_INVALID_ARG, 'downloadBuf range or alignment invalid');
     }
     if (n === 0) return new Uint8Array(0);
     const copyBytes = align4(n);
@@ -430,20 +505,56 @@ export class NjvmGpuRuntime {
   /** njvm_gpu_dispatch: run the kernel at `descPtr` with `(gridX, gridY, gridZ)` workgroups. */
   dispatch(descPtr, gridX, gridY, gridZ, paramsPtr, paramsLen) {
     const device = this._requireDevice();
-    const entry = this._getPipeline(descPtr);
-    this._ensureHeapCapacity(Math.max(this.allocator.required, 4));
+    const gx = Number(gridX);
+    const gy = Number(gridY);
+    const gz = Number(gridZ);
+    if (
+      !Number.isFinite(gx) ||
+      !Number.isFinite(gy) ||
+      !Number.isFinite(gz) ||
+      !Number.isInteger(gx) ||
+      !Number.isInteger(gy) ||
+      !Number.isInteger(gz) ||
+      gx <= 0 ||
+      gy <= 0 ||
+      gz <= 0
+    ) {
+      throw new NjvmGpuError(
+        NJVM_GPU_ERR_INVALID_ARG,
+        'njvm_gpu_dispatch requires positive integer grid dimensions',
+      );
+    }
     const n = Number(paramsLen);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
+      throw new NjvmGpuError(NJVM_GPU_ERR_INVALID_ARG, 'njvm_gpu_dispatch requires non-negative integer paramsLen');
+    }
+    let pPtr = 0;
+    if (n > 0) {
+      const mem = this._requireMemory();
+      pPtr = paramsPtr >>> 0;
+      if (pPtr === 0 || pPtr + n > mem.buffer.byteLength) {
+        throw new NjvmGpuError(NJVM_GPU_ERR_INVALID_ARG, 'njvm_gpu_dispatch paramsPtr out of linear memory bounds');
+      }
+    }
+    const entry = this._getPipeline(descPtr);
+    this._ensureHeapCapacity(Math.max(this.allocator.required, 8));
     const paramsBufSize = Math.max(4, align4(n));
     const paramsBuffer = device.createBuffer({
       size: paramsBufSize,
       usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_COPY_DST,
     });
     if (n > 0) {
-      const src = new Uint8Array(this._requireMemory().buffer, paramsPtr >>> 0, n);
-      device.queue.writeBuffer(paramsBuffer, 0, src);
+      const src = new Uint8Array(this._requireMemory().buffer, pPtr, n);
+      if (n % 4 === 0) {
+        device.queue.writeBuffer(paramsBuffer, 0, src);
+      } else {
+        const padded = new Uint8Array(paramsBufSize);
+        padded.set(src, 0);
+        device.queue.writeBuffer(paramsBuffer, 0, padded);
+      }
     }
     const bindGroup = device.createBindGroup({
-      layout: entry.pipeline.getBindGroupLayout(0),
+      layout: entry.bindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: this.heapBuffer } },
         { binding: 1, resource: { buffer: paramsBuffer } },
@@ -453,11 +564,7 @@ export class NjvmGpuRuntime {
     const pass = encoder.beginComputePass();
     pass.setPipeline(entry.pipeline);
     pass.setBindGroup(0, bindGroup);
-    pass.dispatchWorkgroups(
-      Math.max(1, Number(gridX)),
-      Math.max(1, Number(gridY)),
-      Math.max(1, Number(gridZ)),
-    );
+    pass.dispatchWorkgroups(gx, gy, gz);
     pass.end();
     device.queue.submit([encoder.finish()]);
     this._retireBuffer(paramsBuffer);
@@ -470,6 +577,9 @@ export function createNjvmGpuRuntime(options = {}) {
 
 function writeBufT(memory, bufPtr, hostPtr, deviceAddr, size, handle) {
   const ptr = bufPtr >>> 0;
+  if (ptr === 0 || ptr + NJVM_GPU_BUF_T_SIZE > memory.buffer.byteLength) {
+    throw new NjvmGpuError(NJVM_GPU_ERR_INVALID_ARG, 'invalid njvm_gpu_buf_t pointer ' + ptr);
+  }
   const view = new DataView(memory.buffer);
   view.setUint32(ptr + NJVM_GPU_BUF_OFF_HOST_PTR, hostPtr >>> 0, true);
   view.setUint32(ptr + 4, 0, true);
@@ -512,11 +622,14 @@ export function createNjvmGpuImports(rt) {
       },
       njvm_gpu_buf_alloc(size, outBufPtr) {
         try {
+          const mem = rt._requireMemory();
           const ptr = outBufPtr >>> 0;
-          if (ptr === 0) return NJVM_GPU_ERR_INVALID_ARG;
+          if (ptr === 0 || ptr + NJVM_GPU_BUF_T_SIZE > mem.buffer.byteLength) {
+            return NJVM_GPU_ERR_INVALID_ARG;
+          }
           const handle = rt.allocBuf(size);
           const info = rt.buffers.get(handle);
-          writeBufT(rt._requireMemory(), ptr, 0, info.offset, info.size, handle);
+          writeBufT(mem, ptr, 0, info.offset, info.size, handle);
           return NJVM_GPU_OK;
         } catch (e) {
           return e instanceof NjvmGpuError ? e.code : NJVM_GPU_ERR_ALLOC;
@@ -558,7 +671,9 @@ export function createNjvmGpuImports(rt) {
           const off = Number(srcOffset);
           if (n < 0 || off < 0 || off + n > info.size) return NJVM_GPU_ERR_INVALID_ARG;
           if (n === 0) return NJVM_GPU_OK;
-          const dst = new Uint8Array(mem.buffer, dstPtr >>> 0, n);
+          const dPtr = dstPtr >>> 0;
+          if (dPtr === 0 || dPtr + n > mem.buffer.byteLength) return NJVM_GPU_ERR_INVALID_ARG;
+          const dst = new Uint8Array(mem.buffer, dPtr, n);
           rt.syncDownload(handle, n, off, dst);
           return NJVM_GPU_OK;
         } catch (e) {
