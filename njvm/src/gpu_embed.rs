@@ -30,6 +30,10 @@ pub const NJVM_GPU_DESC_MAGIC: u32 = 0x4E4A_4750;
 pub const NJVM_GPU_FORMAT_SPIRV: u32 = 1;
 /// Shader blob format: Native Apple Metal Shading Language (MSL 3.x) UTF-8 source.
 pub const NJVM_GPU_FORMAT_MSL: u32 = 2;
+/// Shader blob format: WebGPU Shading Language (WGSL) UTF-8 source, NUL-terminated,
+/// inlined after the descriptor in a Wasm32 linear-memory Active Data Segment
+/// (see `crate::wasm::gpu_embed`) rather than the native `.rodata` Fat Object path.
+pub const NJVM_GPU_FORMAT_WGSL: u32 = 3;
 /// Byte size of `njvm_gpu_desc_t` header (5 * 8 = 40 bytes, 8-byte aligned).
 pub const NJVM_GPU_DESC_SIZE: usize = 40;
 
@@ -143,8 +147,15 @@ fn scan_expr_gpu(expr: &Expr, callees: &mut Vec<u32>) -> bool {
         | Expr::SimdTernary { a, b, c, .. } => {
             scan_expr_gpu(a, callees) | scan_expr_gpu(b, callees) | scan_expr_gpu(c, callees)
         }
-        Expr::Call { func_idx, args } | Expr::CallC { func_idx, args, .. } => {
+        Expr::Call { func_idx, args } => {
             callees.push(*func_idx);
+            let mut hit = false;
+            for a in args {
+                hit |= scan_expr_gpu(a, callees);
+            }
+            hit
+        }
+        Expr::CallC { args, .. } => {
             let mut hit = false;
             for a in args {
                 hit |= scan_expr_gpu(a, callees);
@@ -252,21 +263,18 @@ fn scan_ops_gpu(ops: &[Op], callees: &mut Vec<u32>) -> bool {
                     hit |= scan_expr_gpu(v, callees);
                 }
             }
-            Op::Call { func_idx, args }
-            | Op::ReturnCall { func_idx, args }
-            | Op::ReturnCallC { func_idx, args } => {
+            Op::Call { func_idx, args } | Op::ReturnCall { func_idx, args } => {
                 callees.push(*func_idx);
                 for a in args {
                     hit |= scan_expr_gpu(a, callees);
                 }
             }
-            Op::CallC {
-                func_idx,
-                args,
-                sret_dst,
-                ..
-            } => {
-                callees.push(*func_idx);
+            Op::ReturnCallC { args, .. } => {
+                for a in args {
+                    hit |= scan_expr_gpu(a, callees);
+                }
+            }
+            Op::CallC { args, sret_dst, .. } => {
                 for a in args {
                     hit |= scan_expr_gpu(a, callees);
                 }
@@ -334,12 +342,18 @@ pub fn slice_host_module(module: &Module) -> Module {
     }
 
     // Transitively mark any function that calls a device-only function as device-only.
+    // Call targets use the unified function index space (imported functions first).
+    let imported_funcs = module.imported_functions();
     let mut changed = true;
     while changed {
         changed = false;
         for (idx, callees) in call_graph.iter().enumerate() {
             let idx_u32 = idx as u32;
-            if !device_funcs.contains(&idx_u32) && callees.iter().any(|c| device_funcs.contains(c))
+            if !device_funcs.contains(&idx_u32)
+                && callees.iter().any(|&c| {
+                    c.checked_sub(imported_funcs)
+                        .is_some_and(|def_idx| device_funcs.contains(&def_idx))
+                })
             {
                 device_funcs.insert(idx_u32);
                 changed = true;

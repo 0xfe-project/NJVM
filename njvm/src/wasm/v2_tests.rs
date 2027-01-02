@@ -986,3 +986,28 @@ fn wasm32_rejects_op_alloca() {
         "expected alloca rejection error, got: {err}"
     );
 }
+
+#[cfg(not(feature = "gpu"))]
+#[test]
+fn wasm32_without_gpu_feature_rejects_gpu_kernels() {
+    let mut mb = ModuleBuilder::new();
+    mb.add_memory(MemoryType {
+        min: 1,
+        max: None,
+        shared: false,
+    });
+    let mut fb = FunctionBuilder::new(vec![], vec![], vec![]);
+    fb.push_op(Op::Return { vals: vec![] });
+    mb.add_function(fb.build());
+    let mut m = mb.build();
+    m.gpu_kernels.push(njvm_ir::GpuKernel {
+        func_idx: 0,
+        name: "dummy_kernel".into(),
+        workgroup_size: [1, 1, 1],
+    });
+    let err = emit(&m).expect_err("wasm emit without gpu feature must reject gpu_kernels");
+    assert!(
+        err.contains("gpu_kernels") && err.contains("gpu"),
+        "expected clear gpu feature error, got: {err}"
+    );
+}

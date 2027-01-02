@@ -28,6 +28,8 @@ use alloc::vec::Vec;
 pub mod call_c;
 pub mod encode;
 pub mod erase;
+#[cfg(feature = "gpu")]
+pub mod gpu_embed;
 pub mod stackify;
 
 #[cfg(test)]
@@ -57,11 +59,42 @@ pub fn verify_wasm32_module(module: &Module) -> Result<(), VerifyError> {
     verify_module(module)
 }
 
-/// The pipeline a module from a front end goes through, in order: Wasm32 target
-/// check, computed goto lowering, the verifier, setjmp lowering, CallC lowering,
-/// the verifier again, then encode -- which erases types, stackifies and writes
-/// the bytes.
+/// The pipeline a module from a front end goes through, in order: single-file
+/// Wasm32 + WGSL GPU-kernel embedding (only when `Module::gpu_kernels` is
+/// non-empty), Wasm32 target check, computed goto lowering, the verifier,
+/// setjmp lowering, CallC lowering, the verifier again, then encode -- which
+/// erases types, stackifies and writes the bytes.
+///
+/// When `module.gpu_kernels` is empty this is a pure pass-through to
+/// [`emit_checked`]: zero GPU imports, zero extra Data Segments, byte-identical
+/// to a build of `njvm` without the `gpu` feature.
 pub fn emit(module: &Module) -> Result<Vec<u8>, String> {
+    if !module.target_layout.is_wasm32() || module.target_layout.ptr_bytes != 4 {
+        return Err(format!(
+            "verifier (target): {:?}",
+            VerifyErrorKind::Wasm32TargetRequired
+        ));
+    }
+    if !module.gpu_kernels.is_empty() {
+        #[cfg(feature = "gpu")]
+        {
+            let host = gpu_embed::embed_gpu_kernels(module)?;
+            return emit_checked(&host);
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            return Err(
+                "module contains gpu_kernels but njvm::wasm was built without the `gpu` feature"
+                    .into(),
+            );
+        }
+    }
+    emit_checked(module)
+}
+
+/// The Wasm32-only half of [`emit`]: target check, computed goto lowering, the
+/// verifier, setjmp lowering, CallC lowering, the verifier again, then encode.
+fn emit_checked(module: &Module) -> Result<Vec<u8>, String> {
     if !module.target_layout.is_wasm32() || module.target_layout.ptr_bytes != 4 {
         return Err(format!(
             "verifier (target): {:?}",

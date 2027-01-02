@@ -17,6 +17,7 @@ mod vulkan;
 pub const NJVM_GPU_DESC_MAGIC: u32 = 0x4E4A_4750;
 pub const NJVM_GPU_FORMAT_SPIRV: u32 = 1;
 pub const NJVM_GPU_FORMAT_MSL: u32 = 2;
+pub const NJVM_GPU_FORMAT_WGSL: u32 = 3;
 
 pub const NJVM_GPU_OK: i32 = 0;
 pub const NJVM_GPU_ERR_INVALID_ARG: i32 = -1;

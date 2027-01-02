@@ -952,3 +952,45 @@ fn lower_module_to_gpu_supports_wasm32_and_native64_host_layouts() {
         "native64 host layout must lower identically to gpu64"
     );
 }
+
+/// Heterogeneous Wasm32 modules (such as WCC --target wasm32 with embedded libc)
+/// carry Wasm function-table ElementSegments listing host/libc functions that use
+/// host-only ops like MemoryFill or CallC. lower_module_to_gpu must ignore host
+/// element segments and only flatten functions actually reachable from the kernel.
+#[test]
+fn wasm32_host_element_segment_does_not_drag_host_funcs_into_gpu_kernel() {
+    use njvm_ir::{ElementSegment, InitExpr, SegmentMode, TableType};
+
+    let mut m = build_saxpy_module(TargetLayout::wasm32());
+    // func 1: host-only function using Op::MemoryFill (unsupported on GPU)
+    let mut host_fn = Function::new(vec![Type::Ptr], vec![], vec![]);
+    host_fn.body = vec![
+        Op::MemoryFill {
+            dest: Expr::LocalGet(0),
+            val: Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(0),
+            },
+            len: Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(64),
+            },
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(host_fn);
+    m.tables.push(TableType { min: 2, max: None });
+    m.elements.push(ElementSegment {
+        mode: SegmentMode::Active {
+            index: 0,
+            offset: InitExpr::i32(0),
+        },
+        funcs: vec![0, 1],
+    });
+
+    njvm_ir::verify_module(&m).expect("heterogeneous wasm32 module must verify");
+    let gpu = lower_module_to_gpu(&m, &LowerOptions::default())
+        .expect("host element segment must not drag host MemoryFill into GPU kernel");
+    verify_gpu_module(&gpu).expect("lowered gpu module must verify");
+    assert_eq!(gpu.kernels.len(), 1);
+}
