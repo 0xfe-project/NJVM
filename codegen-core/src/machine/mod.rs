@@ -32,6 +32,7 @@ pub mod machine_ir;
 mod optimize;
 mod ownership;
 pub mod peephole;
+mod rarely_run;
 pub mod regalloc;
 pub(crate) mod register_liveness;
 pub mod validate;
@@ -53,6 +54,7 @@ pub use lower_native::{
     lower_native_ssa_module, LoweredNativeMachineModule, NativeMachineFunctionMeta,
 };
 pub use optimize::{optimize_function, optimize_function_with_regalloc, optimize_module};
+pub use rarely_run::RarelyCalled;
 pub use regalloc::{
     FunctionRegallocRecord, NativeAbiRegs, RegallocOutcome, RegallocRunConfig, SpillArea,
 };
@@ -85,7 +87,7 @@ pub fn compile_ssa_to_object(
         .map_err(|_| crate::error::CodegenError::invalid("SSA result count exceeds u16"))?;
     let mut backend = target.backend_config();
     backend.optimization_level = level;
-    crate::middle::optimize_ssa_program_for_machine(&mut ssa, level);
+    crate::middle::optimize_ssa_program_for_machine(&mut ssa, &backend);
     let mut lowered = lower_module_with_table_dispatch_modes(
         LowerModuleInput {
             backend,
@@ -118,7 +120,7 @@ pub fn lower_ssa_for_testing(
     result_count: u16,
 ) -> Result<machine_ir::MachineFunction, crate::error::WasmError> {
     crate::middle::ssa_ir::validate_program(&ssa)?;
-    crate::middle::optimize_ssa_program_for_machine(&mut ssa, backend.optimization_level);
+    crate::middle::optimize_ssa_program_for_machine(&mut ssa, &backend);
     let mut runtime =
         crate::collections::vec![machine_ir::MachineFunctionAbi::default(); id.0 as usize + 1];
     let local_functions = crate::collections::vec![false; runtime.len()];

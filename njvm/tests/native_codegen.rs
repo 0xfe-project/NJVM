@@ -137,6 +137,201 @@ static void check_{name}({item} old, {item} given, {item} other) {{
     });
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn atomic_pair(op: AtomicOp) -> Function {
+    let (object, value, replacement, exchanged) = (0, 1, 2, 3);
+    let exchanges = op == AtomicOp::Cmpxchg;
+    Function {
+        params: list([Type::Ptr, Type::Ptr, Type::Ptr]),
+        locals: list([Type::I32]),
+        results: list([Type::I32]),
+        body: list([
+            Op::Atomic {
+                op,
+                width: 16,
+                offset: 16,
+                ptr: Some(Expr::LocalGet(object)),
+                val: Some(Expr::LocalGet(value)),
+                replacement: exchanges.then_some(Expr::LocalGet(replacement)),
+                dest: exchanges.then_some(exchanged),
+            },
+            Op::Return {
+                vals: list([Expr::LocalGet(exchanged)]),
+            },
+        ]),
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const PAIR_DRIVER: &str = "#include <pthread.h>
+typedef struct { _Alignas(16) unsigned long long low; unsigned long long high; } Pair;
+int pair_load(Pair *, Pair *, void *), pair_store(Pair *, Pair *, void *);
+int pair_exchange(Pair *, Pair *, Pair *);
+static _Atomic Pair items[2];
+enum { ROUNDS = 100000 };
+static int torn;
+static void *ours(void *unused) {
+  Pair seen;
+  for (int i = 0; i < ROUNDS; i++) {
+    pair_load((Pair *)items, &seen, 0);
+    Pair next;
+    do {
+      if (seen.high != ~seen.low) torn++;
+      next = (Pair){seen.low + 1, ~(seen.low + 1)};
+    } while (!pair_exchange((Pair *)items, &seen, &next));
+  }
+  return 0;
+}
+static void *theirs(void *unused) {
+  Pair seen = __c11_atomic_load(&items[1], 5), next;
+  for (int i = 0; i < ROUNDS; i++)
+    do {
+      if (seen.high != ~seen.low) torn++;
+      next = (Pair){seen.low + 1, ~(seen.low + 1)};
+    } while (!__c11_atomic_compare_exchange_strong(&items[1], &seen, next, 5, 5));
+  return 0;
+}
+int main(void) {
+  Pair zero = {0, ~0ull}, seen;
+  pair_store((Pair *)items, &zero, 0);
+  pthread_t threads[4];
+  for (int i = 0; i < 4; i++) pthread_create(&threads[i], 0, i % 2 ? ours : theirs, 0);
+  for (int i = 0; i < 4; i++) pthread_join(threads[i], 0);
+  pair_load((Pair *)items, &seen, 0);
+  if (torn || seen.low != 4 * ROUNDS || seen.high != ~seen.low) return 1;
+  Pair half = {seen.low, 0};
+  if (pair_exchange((Pair *)items, &half, &zero) || half.high != seen.high) return 2;
+  return 0;
+}";
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn sixteen_byte_atomics_work_with_those_of_the_c_compiler() {
+    let functions = [
+        ("pair_load", AtomicOp::Load),
+        ("pair_store", AtomicOp::Store),
+        ("pair_exchange", AtomicOp::Cmpxchg),
+    ];
+    for runner in Runner::available() {
+        let mut module = Module::with_target_layout(runner.layout());
+        for (name, op) in functions {
+            export(&mut module, name, atomic_pair(op));
+        }
+        for level in LEVELS {
+            if runner.target() == TargetSpec::darwin_arm64_aot() {
+                runner.run("atomic-pairs", &module, level, PAIR_DRIVER);
+            } else {
+                let error = runner.compile(&module, level).unwrap_err();
+                assert!(error.message.contains("AtomicWidth"), "{error:?}");
+            }
+        }
+    }
+}
+
+fn passes_on(module: &mut Module, layout: AbiStructLayout, leading: usize, name: &str) {
+    let aggregate = AbiType::Struct(AbiStructId(module.abi_structs.len() as u32));
+    module.abi_structs.push(layout);
+    let mut params = vec![AbiType::F64; leading];
+    params.extend([aggregate, AbiType::I32]);
+    let sig = CallCSig {
+        params: list(params),
+        ret: aggregate,
+        fixed_args: None,
+    };
+    let signature = module.call_c_sigs.len() as u32;
+    module.call_c_sigs.push(sig);
+    let func_idx = module.extern_funcs.len() as u32;
+    module.extern_funcs.push(ExternFunc {
+        name: format!("host_{name}").as_str().into(),
+        sig: signature,
+        noreturn: false,
+    });
+    let mut args: Vec<Expr> = (0..leading)
+        .map(|index| constant(Type::F64, index as i64))
+        .collect();
+    args.extend([Expr::LocalGet(1), constant(Type::I32, 7)]);
+    export(
+        module,
+        &format!("pass_{name}"),
+        Function {
+            params: list([Type::Ptr, Type::Ptr]),
+            locals: list([]),
+            results: list([]),
+            body: list([
+                Op::CallC {
+                    func_idx,
+                    sig_override: None,
+                    args: list(args),
+                    sret_dst: Some(Expr::LocalGet(0)),
+                    ret_local: None,
+                },
+                Op::Return { vals: list([]) },
+            ]),
+        },
+    );
+}
+
+#[test]
+fn aggregates_aligned_above_sixteen_bytes_reach_the_c_compiler() {
+    let mut driver = String::new();
+    let mut checks = String::new();
+    let mut shapes = Vec::new();
+    for (element, c_name, kind) in [
+        (AbiType::I64, "long long", "words"),
+        (AbiType::F64, "double", "doubles"),
+    ] {
+        for align in [32, 128] {
+            for leading in [0, 9] {
+                let name = format!("{kind}_{align}_{leading}");
+                let doubles: String = (0..leading).map(|i| format!("double a{i}, ")).collect();
+                let arrived: String = (0..leading).map(|i| format!(" || a{i} != {i}")).collect();
+                let count = align / 8;
+                writeln!(
+                    driver,
+                    "typedef struct {{ _Alignas({align}) {c_name} v[{count}]; }} T_{name};
+void pass_{name}(T_{name} *, T_{name} *);
+static int failed_{name} = 1;
+T_{name} host_{name}({doubles}T_{name} t, int last) {{
+  unsigned long address = (unsigned long)&t;
+  __asm__(\"\" : \"+r\"(address));
+  failed_{name} = last != 7 || address % {align}{arrived};
+  for (int i = 0; i < {count}; i++) {{ if (t.v[i] != i + 3) failed_{name} = 1; t.v[i] *= 2; }}
+  return t;
+}}
+static int check_{name}(void) {{
+  T_{name} in, out;
+  for (int i = 0; i < {count}; i++) in.v[i] = i + 3;
+  pass_{name}(&out, &in);
+  for (int i = 0; i < {count}; i++) if (in.v[i] != i + 3 || out.v[i] != 2 * i + 6) return 1;
+  return failed_{name};
+}}"
+                )
+                .unwrap();
+                writeln!(checks, "  failures += check_{name}();").unwrap();
+                let layout = AbiStructLayout {
+                    size: align,
+                    align,
+                    fields: list((0..count).map(|i| AbiField {
+                        ty: element,
+                        offset: i * 8,
+                    })),
+                };
+                shapes.push((name, layout, leading));
+            }
+        }
+    }
+    writeln!(
+        driver,
+        "int main(void) {{ int failures = 0;\n{checks}  return failures; }}"
+    )
+    .unwrap();
+    run_everywhere("over-aligned", &driver, |module| {
+        for (name, layout, leading) in &shapes {
+            passes_on(module, layout.clone(), *leading, name);
+        }
+    });
+}
+
 fn sums_a_constant_per_statement(statements: i64) -> Function {
     let (times, out) = (0, 1);
     let label = |id| Op::Label {
@@ -1834,5 +2029,110 @@ fn stack_storage_is_aligned_as_it_asks() {
             vals[0] = Expr::binary(BinaryOp::Or, calls, vals[0].clone(), Type::I64);
             export(module, &format!("calls_in_frame_{align}"), caller);
         }
+    });
+}
+
+fn calls_a_cold_function_in_a_loop(module: &mut Module) -> Function {
+    let signature = u32::try_from(module.call_c_sigs.len()).unwrap();
+    module.call_c_sigs.push(CallCSig {
+        params: list([AbiType::I64, AbiType::F64, AbiType::I64]),
+        ret: AbiType::I64,
+        fixed_args: None,
+    });
+    let rescue = u32::try_from(module.extern_funcs.len()).unwrap();
+    module.extern_funcs.push(ExternFunc {
+        name: "rescue".into(),
+        sig: signature,
+        noreturn: false,
+    });
+    module.cold_extern_funcs.push(rescue);
+    let (rounds, every, sum, scale, at) = (0, 1, 2, 3, 4);
+    let local = Expr::LocalGet;
+    let whole = |op, lhs, rhs| Expr::binary(op, lhs, rhs, Type::I64);
+    let set = |idx, val| Op::LocalSet { idx, val };
+    let label = |id| Op::Label {
+        id,
+        params: list([]),
+    };
+    let one = || constant(Type::I64, 1);
+    Function {
+        params: list([Type::I64, Type::I64, Type::I64, Type::F64]),
+        locals: list([Type::I64]),
+        results: list([Type::I64]),
+        body: list([
+            set(at, constant(Type::I64, 0)),
+            label(0),
+            Op::JmpIf {
+                cond: whole(BinaryOp::Ge, local(at), local(rounds)),
+                target: 3,
+            },
+            Op::JmpIf {
+                cond: whole(
+                    BinaryOp::Ne,
+                    whole(BinaryOp::And, local(at), local(every)),
+                    constant(Type::I64, 0),
+                ),
+                target: 1,
+            },
+            Op::CallC {
+                func_idx: rescue,
+                sig_override: None,
+                args: list([local(at), local(scale), local(sum)]),
+                sret_dst: None,
+                ret_local: Some(sum),
+            },
+            label(1),
+            set(
+                sum,
+                whole(
+                    BinaryOp::Add,
+                    whole(BinaryOp::Mul, local(sum), constant(Type::I64, 3)),
+                    local(at),
+                ),
+            ),
+            set(
+                scale,
+                Expr::binary(
+                    BinaryOp::Add,
+                    local(scale),
+                    constant(Type::F64, 1),
+                    Type::F64,
+                ),
+            ),
+            set(at, whole(BinaryOp::Add, local(at), one())),
+            Op::Jmp { target: 0 },
+            label(3),
+            Op::Return {
+                vals: list([whole(BinaryOp::Add, local(sum), local(every))]),
+            },
+        ]),
+    }
+}
+
+#[test]
+fn values_held_across_a_cold_call_come_back_from_it() {
+    let driver = "long long folds(long long rounds, long long every, long long sum, double scale);
+long long rescue(long long at, double scale, long long sum) {
+  volatile double held[40];
+  for (int i = 0; i < 40; i++) held[i] = at * i + scale;
+  return sum + at * 7 + (long long)(held[39] * 2);
+}
+int main(void) {
+  for (long long every = 0; every < 9; every++) {
+    long long sum = 5;
+    double scale = 0.5;
+    for (long long at = 0; at < 20; at++) {
+      if (!(at & every)) sum = rescue(at, scale, sum);
+      sum = sum * 3 + at;
+      scale += 1;
+    }
+    if (folds(20, every, 5, 0.5) != sum + every) return (int)every + 1;
+  }
+  return 0;
+}
+";
+    run_everywhere("cold_call", driver, |module| {
+        let function = calls_a_cold_function_in_a_loop(module);
+        export(module, "folds", function);
     });
 }

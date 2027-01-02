@@ -22,7 +22,7 @@ use super::frame::{frame_binding, width};
 use crate::collections::{vec, Vec};
 use crate::computed_goto::{for_each_expr, for_each_expr_mut, visit_expr, visit_expr_mut};
 use crate::expr::Expr;
-use crate::module::{AbiStructLayout, CallCSig, ExternGlobal, Function, Module};
+use crate::module::{AbiStructLayout, CallCSig, ExternGlobal, Function, InlineHint, Module};
 use crate::op::{LabelId, Op};
 use crate::types::{AbiStructId, AbiType, BinaryOp, ConstVal, MemType, Type};
 
@@ -80,6 +80,7 @@ fn intern_frame_global(m: &mut Module, size: u32, align: u32) -> u32 {
 
 #[derive(Clone)]
 struct InlinableCallee {
+    is_required: bool,
     aggregates: Option<AggregatePassing>,
     func: Function,
     /// Optional leading `__wcc_frame_<size>` binding: `(frame_local_idx, size_bytes)`.
@@ -92,13 +93,17 @@ fn inlinable(
     m: &Module,
     limits: Limits,
     called_little: bool,
+    is_required: bool,
 ) -> Option<InlinableCallee> {
-    let (max_body, max_calling_body) = if called_little {
+    let (max_body, max_calling_body) = if is_required {
+        (usize::MAX, usize::MAX)
+    } else if called_little {
         (MAX_SINGLE_CALL_BODY, MAX_SINGLE_CALL_BODY)
     } else {
         (limits.body, limits.calling_body)
     };
-    if f.body.len() > max_body || f.params.len() > MAX_PARAMS || f.results.len() > 1 {
+    let has_many_params = f.params.len() > MAX_PARAMS && !is_required;
+    if f.body.len() > max_body || has_many_params || f.results.len() > 1 {
         return None;
     }
     let frame = frame_binding(f, &m.extern_globals)
@@ -152,19 +157,21 @@ fn inlinable(
             })
         });
     }
-    let calls_too_much = f.body.len() > max_calling_body || (repeats && !called_little);
+    let calls_too_much =
+        f.body.len() > max_calling_body || (repeats && !called_little && !is_required);
     if fixed_in_place || (calls && calls_too_much) {
         return None;
     }
     Some(InlinableCallee {
         aggregates: None,
+        is_required,
         func: f.clone(),
         frame,
         zeroed: locals_that_may_be_read_unwritten(f),
     })
 }
 
-fn highest_label(body: &[Op]) -> LabelId {
+pub(super) fn highest_label(body: &[Op]) -> LabelId {
     let mut highest = 0;
     for o in body.iter() {
         if let Op::Label { id, .. } = o {
@@ -174,7 +181,7 @@ fn highest_label(body: &[Op]) -> LabelId {
     highest
 }
 
-fn retarget(o: &mut Op, map: &dyn Fn(LabelId) -> LabelId) {
+pub(super) fn retarget(o: &mut Op, map: &dyn Fn(LabelId) -> LabelId) {
     match o {
         Op::Label { id, .. } => *id = map(*id),
         Op::Jmp { target } => *target = map(*target),
@@ -819,7 +826,15 @@ fn expand_calls(m: &mut Module, caller: usize, candidates: &[Option<InlinableCal
     let mut next_label = highest_label(&f.body) + 1;
     let mut out: Vec<Op> = Vec::with_capacity(f.body.len());
     for (op, expanded) in core::mem::take(&mut f.body).into_iter().zip(expanded_at) {
-        let expanded = expanded && out.len() < MAX_CALLER_BODY;
+        let is_required = || {
+            let callee = AggregateCall::of(&op)
+                .map(|call| call.callee)
+                .or_else(|| call_site(&op).map(|(callee, ..)| callee));
+            callee
+                .and_then(|callee| candidates[callee].as_ref())
+                .is_some_and(|candidate| candidate.is_required)
+        };
+        let expanded = expanded && (out.len() < MAX_CALLER_BODY || is_required());
         if let Some(call) = AggregateCall::of(&op).filter(|_| expanded) {
             let callee = candidates[call.callee].as_ref();
             let passing = callee.and_then(|callee| callee.aggregates.as_ref());
@@ -893,8 +908,14 @@ pub(crate) fn module(m: &mut Module, limits: Limits) -> bool {
         }
     }
     let replaceable = m.functions_the_linker_may_replace();
+    let mut hints = vec![None; m.functions.len()];
+    for &(f, hint) in m.inline_hints.iter() {
+        if let Some(known) = hints.get_mut(f as usize) {
+            *known = Some(hint);
+        }
+    }
     let candidate = |m: &Module, i: usize| {
-        if direct_calls[i] == 0 || replaceable[i] {
+        if direct_calls[i] == 0 || replaceable[i] || hints[i] == Some(InlineHint::Never) {
             return None;
         }
         let f = &m.functions[i];
@@ -903,7 +924,8 @@ pub(crate) fn module(m: &mut Module, limits: Limits) -> bool {
             None => None,
         };
         let called_little = direct_calls[i] <= 2 && !externally_ref[i] && m.functions.len() > 2;
-        let callee = inlinable(f, m, limits, called_little)?;
+        let is_required = hints[i] == Some(InlineHint::Always);
+        let callee = inlinable(f, m, limits, called_little, is_required)?;
         Some(InlinableCallee {
             aggregates,
             ..callee

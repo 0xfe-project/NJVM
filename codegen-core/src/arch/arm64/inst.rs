@@ -18,9 +18,10 @@ use super::{
 
 use super::fusion::{
     add_sub_imm_pair, cmp_imm_inst, int_binary_imm_inst, map_float_cond, map_int_cond, ExactCopy18,
+    GpPair,
 };
 use super::native::TEMPORARY;
-use super::native_moves::ADDRESS_SCRATCH;
+use super::native_moves::{ADDRESS_SCRATCH, DATA_SCRATCH};
 use crate::arch::common::helpers::convert_result_float_width;
 use crate::arch::common::overflow::OverflowChecked;
 use crate::arch::common::scratch_pool::ScratchPool;
@@ -102,6 +103,19 @@ pub(super) fn prepare_gp<'p>(
             materialize_u64_into(text, *scratch, v);
             Ok(PreparedGp::Scratch(scratch))
         }
+    }
+}
+
+fn prepare_stored_gp<'p>(
+    config: BackendConfig,
+    fp_widths: &[Option<MachineFloatWidth>],
+    text: &mut TextEmitter,
+    pool: &'p ScratchPool<Arm64Reg, 2>,
+    value: MachineValue,
+) -> Result<PreparedGp<'p>, WasmError> {
+    match value {
+        MachineValue::Imm64(0) => Ok(PreparedGp::Mapped(abi::zero_reg())),
+        _ => prepare_gp(config, fp_widths, text, pool, value),
     }
 }
 
@@ -1096,6 +1110,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             | MachineInstKind::AtomicStore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicCmpxchgPair { .. }
             | MachineInstKind::AtomicFence
             | MachineInstKind::AtomicWait32 { .. }
             | MachineInstKind::AtomicWait64 { .. }
@@ -1123,7 +1138,14 @@ impl<'a> super::backend::Arm64Backend<'a> {
             MachineInstKind::NativeMemcpy {
                 dst_ptr,
                 src_ptr,
+                as_one_pair: true,
+                ..
+            } => self.copy_one_pair(*dst_ptr, *src_ptr),
+            MachineInstKind::NativeMemcpy {
+                dst_ptr,
+                src_ptr,
                 size,
+                as_one_pair: false,
             } => self.lower_native_memcpy_arm64(*dst_ptr, *src_ptr, *size),
             MachineInstKind::NativeCallC {
                 target,
@@ -1325,8 +1347,68 @@ impl<'a> super::backend::Arm64Backend<'a> {
                     .patch_u32(skip_fixup, enc::b_cond(enc::Cond::Ne, skip_imm19));
                 Ok(())
             }
+            MachineInstKind::AtomicCmpxchgPair {
+                dst,
+                addr,
+                expected,
+                replacement,
+            } => {
+                let dst = self.map_gp_reg(dst)?;
+                let object = self.atomic_address_reg(addr)?;
+                let expected = self.atomic_operand_reg(expected)?;
+                let replacement = self.atomic_operand_reg(replacement)?;
+                self.compare_exchange_pair(dst, object, expected, replacement);
+                Ok(())
+            }
             _ => Err(WasmError::internal("arm64 lower_atomic: non-atomic inst")),
         }
+    }
+
+    fn compare_exchange_pair(
+        &mut self,
+        dst: Arm64Reg,
+        object: Arm64Reg,
+        expected: Arm64Reg,
+        replacement: Arm64Reg,
+    ) {
+        let [x0, x1, x2, x3] = [0, 1, 2, 3].map(Arm64Reg::from_raw);
+        let sp = abi::stack_reg();
+        let object_copy = ADDRESS_SCRATCH;
+        let expected_copy = DATA_SCRATCH;
+        let succeeded = ADDRESS_SCRATCH;
+        for instruction in [
+            enc::stp_64_pre_index(x0, x1, sp, -32),
+            enc::stp_64(x2, x3, sp, 2),
+            enc::mov_reg_64(object_copy, object),
+            enc::mov_reg_64(expected_copy, expected),
+            enc::ldp_64(x2, x3, replacement, 0),
+            enc::ldp_64(x0, x1, expected_copy, 0),
+            enc::caspal(x0, x2, object_copy),
+            enc::ldp_64(x2, x3, expected_copy, 0),
+            enc::cmp_reg_64(x0, x2),
+            enc::ccmp_reg_64(x1, x3, 0, enc::Cond::Eq),
+            enc::cset_32(succeeded, enc::Cond::Eq),
+            enc::b_cond(enc::Cond::Eq, 2),
+            enc::stp_64(x0, x1, expected_copy, 0),
+            enc::ldp_64(x2, x3, sp, 2),
+            enc::ldp_64_post_index(x0, x1, sp, 32),
+            enc::mov_reg_64(dst, succeeded),
+        ] {
+            self.core.text.emit_u32(instruction);
+        }
+    }
+
+    fn copy_one_pair(
+        &mut self,
+        dst_ptr: MachineValue,
+        src_ptr: MachineValue,
+    ) -> Result<(), WasmError> {
+        let dst = self.atomic_operand_reg(dst_ptr)?;
+        let src = self.atomic_operand_reg(src_ptr)?;
+        let text = &mut self.core.text;
+        text.emit_u32(enc::ldp_64(ADDRESS_SCRATCH, DATA_SCRATCH, src, 0));
+        text.emit_u32(enc::stp_64(ADDRESS_SCRATCH, DATA_SCRATCH, dst, 0));
+        Ok(())
     }
 
     fn atomic_address_reg(&self, addr: MachineAddr) -> Result<Arm64Reg, WasmError> {
@@ -1966,23 +2048,13 @@ impl<'a> super::backend::Arm64Backend<'a> {
                 return Ok(());
             }
         }
-        // Fast path: store zero -> use xzr directly (no materialization).
-        if matches!(src, MachineValue::Imm64(0)) && width == MachineMemWidth::U64 {
-            let offset = addr.offset as i64;
-            if offset >= 0 && (offset % 8) == 0 && (offset / 8) < 4096 {
-                self.core
-                    .text
-                    .emit_u32(enc::str_zero_64(base, (offset / 8) as u32));
-                return Ok(());
-            }
-        }
         let offset = addr.offset as i64;
         if offset >= 0 {
             // Fast path: aligned scaled-imm12 offset -> single store.
             let bytes = i64::from(width.bytes());
             if (offset % bytes) == 0 && (offset / bytes) < 4096 {
                 let imm12 = (offset / bytes) as u32;
-                let src_reg = prepare_gp(
+                let src_reg = prepare_stored_gp(
                     self.core.compiled.backend(),
                     &self.core.fp_reg_widths,
                     &mut self.core.text,
@@ -2001,7 +2073,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
             if offset >= 4096 && offset <= i64::from(u32::MAX) {
                 let idx_scratch = *self.gp_scratch.scoped_alloc();
                 materialize_u64_into(&mut self.core.text, idx_scratch, offset as u64);
-                let src_reg = prepare_gp(
+                let src_reg = prepare_stored_gp(
                     self.core.compiled.backend(),
                     &self.core.fp_reg_widths,
                     &mut self.core.text,
@@ -2019,7 +2091,7 @@ impl<'a> super::backend::Arm64Backend<'a> {
         }
         let addr_scratch = *self.gp_scratch.scoped_alloc();
         self.lower_addr_into(addr_scratch, addr)?;
-        let src_reg = prepare_gp(
+        let src_reg = prepare_stored_gp(
             self.core.compiled.backend(),
             &self.core.fp_reg_widths,
             &mut self.core.text,
@@ -2210,6 +2282,33 @@ impl<'a> super::backend::Arm64Backend<'a> {
         self.gp_scratch.free_index(src_addr_index);
         self.gp_scratch.free_index(dst_addr_index);
         Ok(())
+    }
+
+    pub(super) fn try_lower_gp_pair(&mut self, pair: &GpPair) -> Result<bool, WasmError> {
+        let values = [pair.first, pair.second];
+        let is_fp = |value| matches!(value, MachineValue::Reg(reg) if self.core.is_fp_reg(reg));
+        if values.into_iter().any(is_fp) {
+            return Ok(false);
+        }
+        let bytes = 2 * pair.width.bytes() as u8;
+        if pair.is_load && self.recent_store_partially_overlaps(pair.base, pair.offset, bytes) {
+            return Ok(false);
+        }
+        let register = |value| match value {
+            MachineValue::Reg(reg) => self.map_gp_reg(reg),
+            _ => Ok(abi::zero_reg()),
+        };
+        let (first, second) = (register(pair.first)?, register(pair.second)?);
+        let base = self.map_gp_reg(pair.base)?;
+        let scaled = pair.offset / pair.width.bytes() as i32;
+        self.core.text.emit_u32(match (pair.width, pair.is_load) {
+            (MachineMemWidth::U64, false) => enc::stp_64(first, second, base, scaled),
+            (MachineMemWidth::U64, true) => enc::ldp_64(first, second, base, scaled),
+            (_, false) => enc::stp_32(first, second, base, scaled),
+            (_, true) => enc::ldp_32(first, second, base, scaled),
+        });
+        self.select_flags = None;
+        Ok(true)
     }
 
     /// Try to fuse a pair of consecutive `Store`/`Load` MIR ops into a single

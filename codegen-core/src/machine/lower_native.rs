@@ -143,7 +143,7 @@ pub fn lower_native_ssa_module(
                     mut program: Program|
      -> Result<(LowerFunctionInput, NativeMachineFunctionMeta), WasmError> {
         validate_program(&program)?;
-        crate::middle::optimize_ssa_program_for_machine(&mut program, level);
+        crate::middle::optimize_ssa_program_for_machine(&mut program, &physical_backend);
         validate_program(&program)?;
 
         let (spilled_program, mut total_frame_bytes, param_spill_offsets) =
@@ -319,6 +319,7 @@ pub fn lower_native_ssa_module(
                 is_native: true,
                 input_config: use_virtual_regalloc.then_some(virtual_backend),
                 native_abi: native_ssa.target.native_abi_regs().with_entry_params(meta),
+                rarely_called: Some(&native_ssa.rarely_called),
             },
         );
         if use_virtual_regalloc && !outcome.record.whole_function {

@@ -116,6 +116,7 @@ pub(super) fn reuse_loaded_values(
             | MachineInstKind::AtomicStore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicCmpxchgPair { .. }
             | MachineInstKind::AtomicFence
             | MachineInstKind::RefFunc { .. }
             | MachineInstKind::RefAsNonNull { .. }

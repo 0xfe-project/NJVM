@@ -1205,6 +1205,11 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
                 ext_func_intern.insert(ef.name.clone(), id);
                 id
             };
+            if p.meta.cold_extern_funcs.contains(&(efm.len() as u32))
+                && !merged.cold_extern_funcs.contains(&new_ef)
+            {
+                merged.cold_extern_funcs.push(new_ef);
+            }
             efm.push(ExternFuncRemap::KeepExtern(new_ef));
         }
         ext_func_maps.push(efm);
@@ -1509,6 +1514,20 @@ pub fn merge_nir_bytes(inputs: &[&[u8]], options: &MergeOptions) -> Result<Merge
             if live_funcs[m][fi as usize] {
                 let nf = new_func_id[m][fi as usize];
                 merged.func_c_abi_sigs.push((nf, sig_maps[m][si as usize]));
+            }
+        }
+
+        for &(fi, hint) in &p.meta.inline_hints {
+            if live_funcs[m][fi as usize] {
+                merged
+                    .inline_hints
+                    .push((new_func_id[m][fi as usize], hint));
+            }
+        }
+
+        for &fi in &p.meta.cold_functions {
+            if live_funcs[m][fi as usize] {
+                merged.cold_functions.push(new_func_id[m][fi as usize]);
             }
         }
 

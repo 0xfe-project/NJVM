@@ -362,6 +362,9 @@ pub(crate) fn body(f: &mut Function) -> bool {
                 let Op::LocalSet { idx, val } = &ops[k] else {
                     continue;
                 };
+                if moved[k] {
+                    continue;
+                }
                 if !local::is_pure(val) || !local::is_memory_free(val) {
                     continue;
                 }
@@ -415,7 +418,6 @@ pub(crate) fn body(f: &mut Function) -> bool {
                 break;
             }
         }
-        chosen.sort_by_key(|i| candidates[*i].3);
         if chosen.is_empty() {
             continue;
         }
@@ -423,9 +425,6 @@ pub(crate) fn body(f: &mut Function) -> bool {
         let mut target: Option<usize> = None;
         for i in chosen {
             let (_, val, _, k) = candidates[i];
-            if moved[k] {
-                continue;
-            }
             moved[k] = true;
             let at = *target.get_or_insert(hoists.len());
             if at == hoists.len() {
@@ -469,4 +468,102 @@ pub(crate) fn body(f: &mut Function) -> bool {
     }
     *ops = out;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::op::LabelId;
+    use crate::types::ConstVal;
+    use alloc::boxed::Box;
+
+    fn i32c(v: i32) -> Expr {
+        Expr::Const {
+            ty: Type::I32,
+            val: ConstVal::I32(v),
+        }
+    }
+
+    fn of(op: BinaryOp, local: u32, with: i32) -> Expr {
+        Expr::Binary {
+            op,
+            lhs: Box::new(Expr::LocalGet(local)),
+            rhs: Box::new(i32c(with)),
+            ty: Type::I32,
+        }
+    }
+
+    fn set(idx: u32, val: Expr) -> Op {
+        Op::LocalSet { idx, val }
+    }
+
+    fn label(id: LabelId) -> Op {
+        Op::Label { id, params: vec![] }
+    }
+
+    #[test]
+    fn a_value_leaves_the_loop_after_the_ones_it_is_made_from_wherever_they_are_written() {
+        const COUNTER: u32 = 0;
+        const FIRST: u32 = 1;
+        const SECOND: u32 = 2;
+        let mut f = Function::new(vec![], vec![Type::I32], vec![Type::I32; 3]);
+        f.body = vec![
+            set(COUNTER, i32c(0)),
+            label(1),
+            Op::Jmp { target: 4 },
+            label(2),
+            set(SECOND, of(BinaryOp::Add, FIRST, 1)),
+            set(COUNTER, of(BinaryOp::Add, COUNTER, 1)),
+            Op::JmpIf {
+                cond: of(BinaryOp::Lt, COUNTER, 9),
+                target: 1,
+            },
+            Op::Return {
+                vals: vec![Expr::LocalGet(SECOND)],
+            },
+            label(4),
+            set(FIRST, i32c(4)),
+            Op::Jmp { target: 2 },
+        ];
+        assert!(body(&mut f));
+        let at = |op: Op| f.body.iter().position(|o| *o == op).unwrap();
+        let first = at(set(FIRST, i32c(4)));
+        let second = at(set(SECOND, of(BinaryOp::Add, FIRST, 1)));
+        assert!(first < second && second < at(label(1)), "{:#?}", f.body);
+    }
+
+    #[test]
+    fn a_value_does_not_leave_the_outer_loop_ahead_of_one_that_only_left_the_inner() {
+        const OUTER: u32 = 0;
+        const INNER: u32 = 1;
+        const FIRST: u32 = 2;
+        const SECOND: u32 = 3;
+        let again = |counter, target| Op::JmpIf {
+            cond: of(BinaryOp::Lt, counter, 9),
+            target,
+        };
+        let mut f = Function::new(vec![], vec![Type::I32], vec![Type::I32; 4]);
+        f.body = vec![
+            set(OUTER, i32c(0)),
+            label(1),
+            set(INNER, i32c(0)),
+            label(2),
+            set(FIRST, i32c(4)),
+            set(INNER, of(BinaryOp::Add, INNER, 1)),
+            again(INNER, 2),
+            set(SECOND, of(BinaryOp::Add, FIRST, 1)),
+            set(OUTER, of(BinaryOp::Add, OUTER, 1)),
+            again(OUTER, 1),
+            Op::Return {
+                vals: vec![Expr::LocalGet(SECOND)],
+            },
+        ];
+        while body(&mut f) {
+            let at = |op: Op| f.body.iter().position(|o| *o == op).unwrap();
+            let first = at(set(FIRST, i32c(4)));
+            let second = at(set(SECOND, of(BinaryOp::Add, FIRST, 1)));
+            assert!(first < second, "{:#?}", f.body);
+        }
+        assert!(f.body[..4].contains(&set(SECOND, of(BinaryOp::Add, FIRST, 1))));
+    }
 }

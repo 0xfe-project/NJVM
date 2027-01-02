@@ -172,6 +172,7 @@ pub(crate) const fn compile_native_backend_config() -> BackendConfig {
     )
     .with_preserved_lane_save_overhead(5)
     .with_gp32_zero_extending_defs()
+    .with_stores_at_any_address()
 }
 
 #[inline]
@@ -197,6 +198,7 @@ pub(crate) const fn compile_backend_config() -> BackendConfig {
     // r32-form instructions clear bits 63:32, so the peephole may drop
     // ZeroExtend32 index obligations whose index was defined by one.
     .with_gp32_zero_extending_defs()
+    .with_stores_at_any_address()
 }
 
 // ── Scratch pool construction ────────────────────────────────────────────────

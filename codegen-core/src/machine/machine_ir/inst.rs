@@ -745,6 +745,12 @@ pub enum MachineInstKind {
         expected: MachineValue,
         replacement: MachineValue,
     },
+    AtomicCmpxchgPair {
+        dst: MachineReg,
+        addr: MachineAddr,
+        expected: MachineValue,
+        replacement: MachineValue,
+    },
     /// Sequentially consistent memory fence. No operands.
     AtomicFence,
 
@@ -808,6 +814,7 @@ pub enum MachineInstKind {
         dst_ptr: MachineValue,
         src_ptr: MachineValue,
         size: u32,
+        as_one_pair: bool,
     },
     /// Native C ABI call (direct extern function or indirect function pointer).
     /// Carries the classified C ABI plan, evaluated argument operands, optional
@@ -934,6 +941,7 @@ impl MachineInstKind {
             | Self::SimdVolatileLoad { .. }
             | Self::AtomicRmw { .. }
             | Self::AtomicCmpxchg { .. }
+            | Self::AtomicCmpxchgPair { .. }
             | Self::AtomicWait32 { .. }
             | Self::AtomicWait64 { .. }
             | Self::AtomicNotify { .. }
@@ -1032,6 +1040,7 @@ impl MachineInstKind {
             | Self::SimdVolatileLoad { dst, .. }
             | Self::AtomicRmw { dst, .. }
             | Self::AtomicCmpxchg { dst, .. }
+            | Self::AtomicCmpxchgPair { dst, .. }
             | Self::AtomicWait32 { dst, .. }
             | Self::AtomicWait64 { dst, .. }
             | Self::AtomicNotify { dst, .. }

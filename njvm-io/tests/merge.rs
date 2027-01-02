@@ -501,3 +501,72 @@ fn merge_preserves_extern_func_noreturn_flag() {
         .expect("die_now extern_func");
     assert!(ef.noreturn);
 }
+
+#[test]
+fn merge_keeps_which_functions_are_cold() {
+    let unit = |cold: bool| {
+        let mut m = Module::with_target_layout(TargetLayout::linux_x86_64());
+        m.call_c_sigs.push(CallCSig {
+            params: vec![],
+            ret: AbiType::Void,
+            fixed_args: None,
+        });
+        for name in ["outside", "fail"] {
+            m.extern_funcs.push(ExternFunc {
+                name: name.into(),
+                sig: 0,
+                noreturn: false,
+            });
+        }
+        if cold {
+            m.cold_extern_funcs.push(1);
+        }
+        m
+    };
+    let call = |func_idx| Op::CallC {
+        func_idx,
+        sig_override: None,
+        args: vec![],
+        sret_dst: None,
+        ret_local: None,
+    };
+    let mut callers = [unit(false), unit(true)];
+    for (i, m) in callers.iter_mut().enumerate() {
+        let mut f = Function::new(vec![], vec![], vec![]);
+        f.body = vec![call(0), call(1), Op::Return { vals: vec![] }];
+        for (function, name) in [(make_const_fn(1), "first"), (f, "second")] {
+            m.exports.push(Export {
+                name: format!("{name}{i}").into(),
+                kind: ExportKind::Function,
+                index: m.functions.len() as u32,
+            });
+            m.functions.push(function);
+        }
+        m.cold_functions.push(i as u32);
+    }
+    let bytes: Vec<Vec<u8>> = callers.iter().map(write_module).collect();
+    let bytes: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+    let output = merge_nir_bytes(&bytes, &MergeOptions::default()).unwrap();
+    let merged = read_module(&output.bytes).unwrap();
+
+    let cold = |index: &u32| merged.extern_funcs[*index as usize].name.to_string();
+    let cold: Vec<String> = merged.cold_extern_funcs.iter().map(cold).collect();
+    assert_eq!(cold, ["fail"]);
+    let name = |index: &u32| {
+        let export = merged.exports.iter().find(|export| export.index == *index);
+        export.unwrap().name.to_string()
+    };
+    let cold: Vec<String> = merged.cold_functions.iter().map(name).collect();
+    assert_eq!(cold, ["first0", "second1"]);
+}
+
+#[test]
+fn a_module_without_cold_functions_takes_no_room_for_them() {
+    let mut m = Module::with_target_layout(TargetLayout::linux_x86_64());
+    m.functions.push(make_const_fn(1));
+    let plain = write_module(&m);
+    m.cold_functions.push(0);
+    let marked = write_module(&m);
+    assert!(plain.len() < marked.len());
+    assert_eq!(read_module(&marked).unwrap(), m);
+}

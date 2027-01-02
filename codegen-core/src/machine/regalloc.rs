@@ -11,14 +11,15 @@
 //! bank) values, multi-block CFGs with block parameters, call clobbers
 //! (`NativeCallC`, `CallRuntime`, `MachineTerminator::Call`), and full edit
 //! materialization (register-to-register moves, cycle-broken parallel moves,
-//! and spill/reload against dedicated 16-byte aligned spill slots).
+//! and spill/reload against dedicated spill slots).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 use regalloc2::{
     self, Algorithm, Allocation, Block, Edit, Function as RegallocFunction, Inst, InstOrEdit,
-    InstRange, MachineEnv, Operand, Output, PReg, PRegSet, RegClass, RegallocOptions, VReg,
+    InstRange, MachineEnv, Operand, OperandConstraint, Output, PReg, PRegSet, RegClass,
+    RegallocOptions, VReg,
 };
 
 use crate::backend::BackendConfig;
@@ -31,7 +32,8 @@ use crate::machine::machine_ir::{
     MachineResultSrc, MachineReturnValue, MachineStorageType, MachineTerminator, MachineValue,
     MACHINE_FIXED_REG_COUNT, MACHINE_FP_REG,
 };
-use crate::machine::peephole::helpers;
+use crate::machine::peephole::{helpers, visit_edges};
+use crate::machine::rarely_run::{rarely_run_blocks, RarelyCalled};
 use crate::machine::NativeMachineFunctionMeta;
 use crate::native::Place;
 use crate::optimization::RegisterAllocator;
@@ -57,19 +59,22 @@ pub struct FunctionRegallocRecord {
     pub whole_function_reject: Option<&'static str>,
 }
 
+const SPILL_SLOT_BYTES: u32 = 8;
+
 /// Spill-slot layout descriptor for materializing regalloc2 stack edits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpillArea {
     /// No spill area available (e.g. frozen Wasm frame where spills are not legal).
     #[default]
     None,
-    /// Native64 frame: 16-byte aligned slots placed at `MACHINE_FP_REG + base_offset + slot * 16`.
+    /// Native64 frame: slots placed at `MACHINE_FP_REG + base_offset + slot * 8`, a vector in two
+    /// that are 16-byte aligned together.
     NativeFrame { base_offset: u32 },
 }
 
 /// Optional regalloc2 execution constraints (used by stress tests to force spills/reloads).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RegallocRunConfig {
+pub struct RegallocRunConfig<'a> {
     /// Optional cap on allocatable GP dynamic registers (None = use full backend config).
     pub max_gp_regs: Option<u8>,
     /// Optional cap on allocatable FP/SIMD dynamic registers (None = use full backend config).
@@ -82,6 +87,7 @@ pub struct RegallocRunConfig {
     /// the real physical `config`.
     pub input_config: Option<BackendConfig>,
     pub native_abi: NativeAbiRegs,
+    pub rarely_called: Option<&'a RarelyCalled>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -233,7 +239,7 @@ fn env_contains(env: &MachineEnv, preg: PReg) -> bool {
 /// full bank to the active class when only one is used.
 fn build_machine_env(
     config: BackendConfig,
-    run_cfg: RegallocRunConfig,
+    run_cfg: RegallocRunConfig<'_>,
     has_float: bool,
     has_vector: bool,
 ) -> (MachineEnv, PRegSet) {
@@ -415,6 +421,14 @@ impl MachineRegallocAdapter {
         }
     }
 
+    fn push_copy(&mut self, from: VReg, to: VReg) {
+        self.inst_operands
+            .push(vec![Operand::reg_use(from), Operand::reg_def(to)]);
+        self.inst_clobbers.push(PRegSet::empty());
+        self.is_ret.push(false);
+        self.is_branch.push(false);
+    }
+
     fn fresh(&mut self, kind: RegValKind) -> VReg {
         let id = self.vreg_kinds.len();
         self.vreg_kinds.push(kind);
@@ -465,9 +479,11 @@ impl RegallocFunction for MachineRegallocAdapter {
     fn num_vregs(&self) -> usize {
         self.vreg_kinds.len()
     }
-    fn spillslot_size(&self, _regclass: RegClass) -> usize {
-        // Every spill slot in our unified frame is 16 bytes (holds GP, FP, or V128).
-        1
+    fn spillslot_size(&self, regclass: RegClass) -> usize {
+        match regclass {
+            RegClass::Int | RegClass::Float => 1,
+            RegClass::Vector => 2,
+        }
     }
     fn is_block_cold(&self, block: Block) -> bool {
         self.block_cold.get(block.index()).copied().unwrap_or(false)
@@ -476,9 +492,9 @@ impl RegallocFunction for MachineRegallocAdapter {
 
 fn result_operand(kind: &MachineInstKind, v: VReg) -> Operand {
     match kind {
-        MachineInstKind::AtomicRmw { .. } | MachineInstKind::AtomicCmpxchg { .. } => {
-            Operand::reg_def_at_start(v)
-        }
+        MachineInstKind::AtomicRmw { .. }
+        | MachineInstKind::AtomicCmpxchg { .. }
+        | MachineInstKind::AtomicCmpxchgPair { .. } => Operand::reg_def_at_start(v),
         _ => Operand::reg_def(v),
     }
 }
@@ -529,6 +545,17 @@ fn inst_def_kind(kind: &MachineInstKind, reg: MachineReg, config: BackendConfig)
     }
 }
 
+fn registers_passed_on(terminator: &MachineTerminator) -> BTreeSet<MachineReg> {
+    let mut passed = BTreeSet::new();
+    visit_edges(terminator, |edge| {
+        passed.extend(edge.args.iter().filter_map(|arg| match arg {
+            MachineValue::Reg(reg) => Some(*reg),
+            _ => None,
+        }));
+    });
+    passed
+}
+
 fn is_call_inst(kind: &MachineInstKind) -> bool {
     matches!(
         kind,
@@ -548,7 +575,7 @@ fn is_call_inst(kind: &MachineInstKind) -> bool {
 pub fn allocate_machine_program(
     program: &mut MachineProgram,
     config: BackendConfig,
-    run_cfg: RegallocRunConfig,
+    run_cfg: RegallocRunConfig<'_>,
 ) -> RegallocOutcome {
     let algorithm = match config.optimization_level.requested_allocator() {
         RegisterAllocator::Legacy => {
@@ -734,7 +761,7 @@ fn edges_to_distinct_blocks(entries: &[MachineEdge]) -> impl Iterator<Item = &Ma
 fn try_allocate_whole_function(
     program: &mut MachineProgram,
     config: BackendConfig,
-    run_cfg: RegallocRunConfig,
+    run_cfg: RegallocRunConfig<'_>,
     algorithm: Algorithm,
 ) -> Result<RegallocOutcome, &'static str> {
     let in_cfg = run_cfg.input_config.unwrap_or(config);
@@ -943,13 +970,13 @@ fn try_allocate_whole_function(
         }
     }
     let has_any_loop = !back_edges.is_empty();
-    let mut block_cold = vec![false; nblocks];
+    let rarely_run = rarely_run_blocks(&program.blocks, program.entry, run_cfg.rarely_called);
+    let mut block_cold: Vec<bool> = rpo_to_orig.iter().map(|&at| rarely_run[at]).collect();
     for (rpo, &orig_bi) in rpo_to_orig.iter().enumerate() {
-        let blk = &program.blocks[orig_bi];
-        if matches!(blk.terminator, MachineTerminator::Trap { .. }) && !blk.ends_in_tail_call() {
-            block_cold[rpo] = true;
+        if block_cold[rpo] {
             continue;
         }
+        let blk = &program.blocks[orig_bi];
         let has_extern_call = blk.ops.iter().any(|inst| {
             matches!(
                 inst.kind,
@@ -1024,6 +1051,7 @@ fn try_allocate_whole_function(
             imm: u64,
             kind: RegValKind,
         },
+        Copy(RegValKind),
         Term,
     }
     let mut inst_origins: Vec<InstOrigin> = Vec::new();
@@ -1075,6 +1103,18 @@ fn try_allocate_whole_function(
             for &(v, mreg, kind) in &block_param_vregs[orig_bi] {
                 reg_map[mreg.0 as usize] = Some((v, kind));
             }
+        }
+
+        let is_rare = adapter.block_cold[rpo];
+        let passed_on = if is_rare {
+            registers_passed_on(&block.terminator)
+        } else {
+            BTreeSet::new()
+        };
+        let mut shared_with_other_blocks: BTreeSet<usize> = BTreeSet::new();
+        if is_rare {
+            let on_entry = reg_map.iter().flatten();
+            shared_with_other_blocks.extend(on_entry.map(|(v, _)| v.vreg()));
         }
 
         for (op_idx, inst) in block.ops.iter().enumerate() {
@@ -1138,6 +1178,29 @@ fn try_allocate_whole_function(
             if !ok {
                 return Err("undef_inst_use");
             }
+            let is_rare_call = is_rare && is_call_inst(&inst.kind);
+            if is_rare_call {
+                for operand in &mut ops {
+                    let OperandConstraint::FixedReg(_) = operand.constraint() else {
+                        continue;
+                    };
+                    let passed = operand.vreg();
+                    if !shared_with_other_blocks.contains(&passed.vreg()) {
+                        continue;
+                    }
+                    let kind = adapter.vreg_kinds[passed.vreg()];
+                    let argument = adapter.fresh(kind);
+                    adapter.push_copy(passed, argument);
+                    inst_origins.push(InstOrigin::Copy(kind));
+                    *operand = Operand::new(
+                        argument,
+                        operand.constraint(),
+                        operand.kind(),
+                        operand.pos(),
+                    );
+                }
+            }
+            let mut returned = None;
             let is_call = is_call_inst(&inst.kind);
             let is_lookup = matches!(inst.kind, MachineInstKind::NativeThreadLocalLookup { .. });
             let mut clobbers = if is_call {
@@ -1175,6 +1238,10 @@ fn try_allocate_whole_function(
                         ops.push(result_operand(&inst.kind, v));
                     }
                     reg_map[mreg.0 as usize] = Some((v, kind));
+                    if passed_on.contains(&mreg) {
+                        returned = Some((mreg, v, kind));
+                        shared_with_other_blocks.insert(v.vreg());
+                    }
                 }
             });
             adapter.inst_operands.push(ops);
@@ -1182,6 +1249,13 @@ fn try_allocate_whole_function(
             adapter.is_ret.push(false);
             adapter.is_branch.push(false);
             inst_origins.push(InstOrigin::RealOp(op_idx));
+            if let Some((mreg, result, kind)) = returned.filter(|_| is_rare_call) {
+                let kept = adapter.fresh(kind);
+                adapter.push_copy(result, kept);
+                inst_origins.push(InstOrigin::Copy(kind));
+                reg_map[mreg.0 as usize] = Some((kept, kind));
+                shared_with_other_blocks.insert(kept.vreg());
+            }
         }
 
         let mut term_ops = Vec::new();
@@ -1490,7 +1564,8 @@ fn try_allocate_whole_function(
                             num_spills += 1;
                             let slot = to.as_stack().ok_or("spill_to_not_stack")?;
                             let src_m = preg_to_machine_reg(src_p, config);
-                            let offset = (spill_base + (slot.index() as u32) * 16) as i32;
+                            let offset =
+                                (spill_base + (slot.index() as u32) * SPILL_SLOT_BYTES) as i32;
                             emit_spill_inst(&mut new_ops, src_p.class(), src_m, offset);
                         }
                         (None, Some(dst_p)) => {
@@ -1503,7 +1578,8 @@ fn try_allocate_whole_function(
                                 });
                                 continue;
                             }
-                            let offset = (spill_base + (slot.index() as u32) * 16) as i32;
+                            let offset =
+                                (spill_base + (slot.index() as u32) * SPILL_SLOT_BYTES) as i32;
                             emit_reload_inst(&mut new_ops, dst_p.class(), dst_m, offset);
                         }
                         (None, None) => return Err("stack_to_stack_edit"),
@@ -1524,7 +1600,7 @@ fn try_allocate_whole_function(
                                         owner: orig_p.owner,
                                     });
                                 } else if let Some(slot) = alloc.as_stack() {
-                                    let off = spill_base + (slot.index() as u32) * 16;
+                                    let off = spill_base + (slot.index() as u32) * SPILL_SLOT_BYTES;
                                     entry_param_spills[pi] = Some(off);
                                 } else {
                                     return Err("entry_alloc_none");
@@ -1573,8 +1649,8 @@ fn try_allocate_whole_function(
                                                         p, config,
                                                     ));
                                                 } else if let Some(slot) = alloc.as_stack() {
-                                                    let off =
-                                                        spill_base + (slot.index() as u32) * 16;
+                                                    let off = spill_base
+                                                        + (slot.index() as u32) * SPILL_SLOT_BYTES;
                                                     *arg = crate::machine::machine_ir::NativeCallCArg::FrameOffset(off);
                                                 } else {
                                                     return Err("callc_arg_alloc_none");
@@ -1602,6 +1678,20 @@ fn try_allocate_whole_function(
                                 cursor += 1;
                             });
                             new_ops.push(op);
+                        }
+                        InstOrigin::Copy(kind) => {
+                            let from = allocs[0].as_reg().ok_or("copy_from_stack")?;
+                            let to = allocs[1].as_reg().ok_or("copy_to_stack")?;
+                            if from != to {
+                                new_ops.push(MachineInst {
+                                    kind: MachineInstKind::Move {
+                                        owner: MachineRegOwner::LinearValue,
+                                        ty: kind.storage_type(),
+                                        dst: preg_to_machine_reg(to, config),
+                                        src: MachineValue::Reg(preg_to_machine_reg(from, config)),
+                                    },
+                                });
+                            }
                         }
                         InstOrigin::ImmEdgeArg { imm, kind, .. } => {
                             let p = allocs[0].as_reg().ok_or("imm_edge_arg_not_reg")?;
@@ -1731,7 +1821,7 @@ fn try_allocate_whole_function(
         }
     }
 
-    let spill_frame_bytes = ((out.num_spillslots as u32) * 16 + 15) & !15;
+    let spill_frame_bytes = ((out.num_spillslots as u32) * SPILL_SLOT_BYTES).next_multiple_of(16);
 
     Ok(RegallocOutcome {
         record: FunctionRegallocRecord {
@@ -1829,7 +1919,7 @@ fn emit_reload_inst(ops: &mut Vec<MachineInst>, class: RegClass, dst: MachineReg
 fn allocate_per_block_regions(
     program: &mut MachineProgram,
     config: BackendConfig,
-    run_cfg: RegallocRunConfig,
+    run_cfg: RegallocRunConfig<'_>,
     algorithm: Algorithm,
 ) -> RegallocOutcome {
     let mut record = FunctionRegallocRecord {
@@ -1905,7 +1995,7 @@ fn is_region_eligible(inst: &MachineInst, config: BackendConfig) -> bool {
 fn allocate_straight_line_region(
     ops: &[MachineInst],
     config: BackendConfig,
-    run_cfg: RegallocRunConfig,
+    run_cfg: RegallocRunConfig<'_>,
     algorithm: Algorithm,
 ) -> Option<(Vec<MachineInst>, FunctionRegallocRecord)> {
     let mut has_float = false;
@@ -2186,6 +2276,7 @@ fn is_rewritable_inst(kind: &MachineInstKind) -> bool {
             | MachineInstKind::NativeStackRestore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicCmpxchgPair { .. }
             | MachineInstKind::AtomicFence
     )
 }
@@ -2335,6 +2426,12 @@ fn rewrite_dynamic_uses(
             expected,
             replacement,
             ..
+        }
+        | MachineInstKind::AtomicCmpxchgPair {
+            addr,
+            expected,
+            replacement,
+            ..
         } => {
             rewrite_reg_dyn(&mut addr.base, config, &mut f);
             rewrite_val_dyn(expected, config, &mut f);
@@ -2412,7 +2509,8 @@ fn rewrite_dynamic_defs(
         | MachineInstKind::VolatileLoad { dst, .. }
         | MachineInstKind::SimdVolatileLoad { dst, .. }
         | MachineInstKind::AtomicRmw { dst, .. }
-        | MachineInstKind::AtomicCmpxchg { dst, .. } => {
+        | MachineInstKind::AtomicCmpxchg { dst, .. }
+        | MachineInstKind::AtomicCmpxchgPair { dst, .. } => {
             rewrite_reg_dyn(dst, config, &mut f);
         }
         MachineInstKind::NativeCallC { result, .. } => {

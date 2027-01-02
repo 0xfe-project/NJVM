@@ -165,6 +165,7 @@ fn preserves_load(kind: &MachineInstKind, load: ContextLoad) -> bool {
         | MachineInstKind::AtomicStore { .. }
         | MachineInstKind::AtomicRmw { .. }
         | MachineInstKind::AtomicCmpxchg { .. }
+        | MachineInstKind::AtomicCmpxchgPair { .. }
         | MachineInstKind::AtomicFence
         | MachineInstKind::MemoryGrow { .. }
         | MachineInstKind::TableGrow { .. }

@@ -334,9 +334,23 @@ fn try_fuse_shifted_binop(
     })
 }
 
+fn any_bit_set(
+    kind: MachineCompareKind,
+    mask: MachineValue,
+    expected: u64,
+) -> Option<MachineCompareKind> {
+    use MachineCompareKind::{Eq, Ne};
+    let is_the_only_bit = expected.is_power_of_two() && mask == MachineValue::Imm64(expected);
+    match kind {
+        Eq | Ne if expected == 0 => Some(kind),
+        Eq if is_the_only_bit => Some(Ne),
+        Ne if is_the_only_bit => Some(Eq),
+        _ => None,
+    }
+}
+
 // ── Pattern 3: TST ───────────────────────────────────────────────────────────
 
-/// Match `And(src, mask) + IntCompare(and_result, 0, Eq/Ne)`.
 fn try_fuse_test_bits(
     first: &MachineInst,
     second: &MachineInst,
@@ -356,7 +370,6 @@ fn try_fuse_test_bits(
         _ => return None,
     };
 
-    // Second: IntCompare { kind: Eq|Ne, dst: cmp_dst, lhs: Reg(and_dst), rhs: Imm64(0) }
     let (cmp_kind, cmp_dst) = match second.kind {
         MachineInstKind::IntCompare {
             width: w2,
@@ -364,13 +377,8 @@ fn try_fuse_test_bits(
             sign: MachineSign::Unsigned,
             dst,
             lhs: MachineValue::Reg(lhs),
-            rhs: MachineValue::Imm64(0),
-        } if w2 == width
-            && lhs == and_dst
-            && matches!(kind, MachineCompareKind::Eq | MachineCompareKind::Ne) =>
-        {
-            (kind, dst)
-        }
+            rhs: MachineValue::Imm64(expected),
+        } if w2 == width && lhs == and_dst => (any_bit_set(kind, mask, expected)?, dst),
         _ => return None,
     };
 

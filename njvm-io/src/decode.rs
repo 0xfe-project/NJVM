@@ -481,6 +481,24 @@ pub(crate) fn decode_module_meta(
     let n = r.read_u32()? as usize;
     module.extern_tls_globals = r.read_slice(n)?.to_vec();
 
+    if r.is_empty() {
+        return Ok(());
+    }
+    let n = r.read_u32()? as usize;
+    for _ in 0..n {
+        let func_idx = r.read_u32()?;
+        let word = r.read_u32()?;
+        let hint =
+            decode_inline_hint(word).ok_or_else(|| err(format!("invalid InlineHint: {word}")))?;
+        module.inline_hints.push((func_idx, hint));
+    }
+
+    if r.is_empty() {
+        return Ok(());
+    }
+    let n = r.read_u32()? as usize;
+    module.cold_functions = r.read_slice(n)?.to_vec();
+
     Ok(())
 }
 
@@ -566,10 +584,13 @@ pub(crate) fn decode_abi_info(
 
     let n = r.read_u32()? as usize;
     module.extern_funcs = Vec::with_capacity(n);
-    for _ in 0..n {
+    for index in 0..n {
         let name = get_str(strtab, r.read_u32()?)?.to_owned();
         let sig = r.read_u32()?;
         let flags = r.read_u32()?;
+        if flags & EXTERN_FUNC_COLD != 0 {
+            module.cold_extern_funcs.push(index as u32);
+        }
         module.extern_funcs.push(ExternFunc {
             name,
             sig,

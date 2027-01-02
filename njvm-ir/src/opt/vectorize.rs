@@ -1,14 +1,9 @@
-//! Loop unrolling and 128-bit SIMD (`Type::V128`) auto-vectorization on flat NJVM-IR bodies.
+//! 128-bit SIMD (`Type::V128`) auto-vectorization on flat NJVM-IR bodies.
 //!
-//! Runs at optimization level O2 and above:
-//! 1. **Small counted loop full unrolling**: unrolls tiny constant-trip-count
-//!    straight-line counted loops (e.g. 6-iteration Newton-Raphson inner loops).
-//! 2. **128-bit SIMD auto-vectorization**: detects single-block counted loops over
-//!    contiguous `F64` (`F64x2`), `F32` (`F32x4`), or `I32` (`I32x4`) arrays, emits
-//!    an exact runtime no-overlap guard for distinct pointers, a 2x-unrolled V128
-//!    main loop + 1x V128 cleanup step, and keeps the original scalar loop as the
-//!    tail/fallback path. Every elementwise lane is bit-for-bit IEEE-754 / two's
-//!    complement identical to scalar execution.
+//! Single-block counted loops over contiguous `F64`, `F32` or `I32` arrays get a
+//! vector loop behind an exact runtime no-overlap guard; the scalar loop stays
+//! as the tail and the fallback. Every lane is bit-for-bit identical to scalar
+//! execution.
 
 use alloc::boxed::Box;
 
@@ -128,17 +123,6 @@ fn expr_is_pure_and_mem_free_for_unroll(e: &Expr) -> bool {
         _ => {}
     });
     ok
-}
-
-fn op_is_straight_line_unrollable(op: &Op) -> bool {
-    match op {
-        Op::LocalSet { val, .. } => expr_is_pure_and_mem_free_for_unroll(val),
-        Op::Store { ptr, val, .. } => {
-            expr_is_pure_and_mem_free_for_unroll(ptr) && expr_is_pure_and_mem_free_for_unroll(val)
-        }
-        Op::Nop => true,
-        _ => false,
-    }
 }
 
 fn sorted_jump_targets(ops: &[Op]) -> Vec<LabelId> {
@@ -398,188 +382,6 @@ fn subst_expr_local(e: &mut Expr, from: u32, replacement: &Expr) {
         | Expr::GpuBuiltin(_)
         | Expr::GpuSharedAddr(_) => {}
     }
-}
-
-fn substitute_local(op: &mut Op, from: u32, replacement: &Expr) {
-    for_each_expr_mut(op, &mut |e| {
-        subst_expr_local(e, from, replacement);
-    });
-}
-
-/// Unrolls small constant-trip-count single-block counted loops (1..=8 iterations).
-pub(crate) fn unroll_small_loops(f: &mut Function) -> bool {
-    if f.body.len() < 5 || !cfg::is_flat(&f.body) {
-        return false;
-    }
-    const MAX_TRIPS: i64 = 8;
-    const MAX_EXPANDED_OPS: usize = 64;
-
-    let mut changed = false;
-    let mut jump_targets = sorted_jump_targets(&f.body);
-    let mut i = 0;
-    while i + 3 < f.body.len() {
-        let Op::Label {
-            id: head_lbl,
-            params,
-        } = &f.body[i]
-        else {
-            i += 1;
-            continue;
-        };
-        if !params.is_empty() {
-            i += 1;
-            continue;
-        }
-        let head_lbl = *head_lbl;
-
-        // Require the loop head to be targeted ONLY by its own back-edge (entered by fallthrough).
-        if !is_jumped_to_once(&jump_targets, head_lbl) {
-            i += 1;
-            continue;
-        }
-
-        // Find the exit guard immediately after the head label (allow 0..2 temp LocalSets computing cond).
-        let Some((guard_idx, iv, UpperBound::Const(end_val), exit_lbl)) =
-            find_header_guard(&f.body, i + 1)
-        else {
-            i += 1;
-            continue;
-        };
-
-        // Find the latch `Jmp { target: head_lbl }` without crossing any other Label or jump.
-        let mut latch_idx = None;
-        for j in (guard_idx + 1)..f.body.len() {
-            match &f.body[j] {
-                Op::Jmp { target } if *target == head_lbl => {
-                    latch_idx = Some(j);
-                    break;
-                }
-                Op::Label { .. }
-                | Op::Jmp { .. }
-                | Op::JmpIf { .. }
-                | Op::BrTable { .. }
-                | Op::Return { .. }
-                | Op::ReturnCall { .. }
-                | Op::ReturnCallC { .. }
-                | Op::ReturnCallCIndirect { .. } => break,
-                _ => {}
-            }
-        }
-        let Some(latch) = latch_idx else {
-            i += 1;
-            continue;
-        };
-        if latch <= guard_idx + 1 {
-            i += 1;
-            continue;
-        }
-        // Must be followed immediately by `Label { id: exit_lbl }`.
-        let next_is_exit = matches!(
-            f.body.get(latch + 1),
-            Some(Op::Label { id, params }) if *id == exit_lbl && params.is_empty()
-        );
-        if !next_is_exit {
-            i += 1;
-            continue;
-        }
-
-        // Check step op right before latch.
-        let step_idx = latch - 1;
-        let Some(step) = parse_iv_step(&f.body[step_idx], iv) else {
-            i += 1;
-            continue;
-        };
-
-        // Look backwards from `i` in the preheader (same straight-line block) for `iv = Const(I32(start))`.
-        let mut start_val = None;
-        for p in (0..i).rev() {
-            match &f.body[p] {
-                Op::LocalSet {
-                    idx,
-                    val:
-                        Expr::Const {
-                            ty: Type::I32,
-                            val: ConstVal::I32(v),
-                        },
-                } if *idx == iv => {
-                    start_val = Some(*v);
-                    break;
-                }
-                Op::Label { .. }
-                | Op::Jmp { .. }
-                | Op::JmpIf { .. }
-                | Op::BrTable { .. }
-                | Op::Return { .. }
-                | Op::ReturnCall { .. }
-                | Op::ReturnCallC { .. }
-                | Op::ReturnCallCIndirect { .. } => break,
-                o => {
-                    let mut w = Vec::new();
-                    op_writes_any(o, &mut w);
-                    if w.contains(&iv) {
-                        break;
-                    }
-                }
-            }
-        }
-        let Some(start) = start_val else {
-            i += 1;
-            continue;
-        };
-
-        let diff = i64::from(end_val) - i64::from(start);
-        if diff <= 0 {
-            i += 1;
-            continue;
-        }
-        let trips = (diff + i64::from(step) - 1) / i64::from(step);
-        if trips < 1 || trips > MAX_TRIPS {
-            i += 1;
-            continue;
-        }
-
-        let body_slice = &f.body[(guard_idx + 1)..step_idx];
-        if body_slice.is_empty() || body_slice.len() * (trips as usize) > MAX_EXPANDED_OPS {
-            i += 1;
-            continue;
-        }
-        let body_ok = body_slice.iter().all(|op| {
-            if !op_is_straight_line_unrollable(op) {
-                return false;
-            }
-            let mut w = Vec::new();
-            op_writes_any(op, &mut w);
-            !w.contains(&iv)
-        });
-        if !body_ok {
-            i += 1;
-            continue;
-        }
-
-        // Expand unrolled copies!
-        let mut expanded = Vec::with_capacity(body_slice.len() * (trips as usize) + 1);
-        for t in 0..trips {
-            let cur_iv = (i64::from(start) + t * i64::from(step)) as i32;
-            let repl = c_i32(cur_iv);
-            for op in body_slice {
-                let mut cloned = op.clone();
-                substitute_local(&mut cloned, iv, &repl);
-                expanded.push(cloned);
-            }
-        }
-        let final_iv = (i64::from(start) + trips * i64::from(step)) as i32;
-        expanded.push(Op::LocalSet {
-            idx: iv,
-            val: c_i32(final_iv),
-        });
-
-        let expanded_len = expanded.len();
-        f.body.splice(i..=latch, expanded);
-        jump_targets = sorted_jump_targets(&f.body);
-        changed = true;
-        i += expanded_len;
-    }
-    changed
 }
 
 /// Finds the exit guard `JmpIf` at `start` (or after 1..2 simple local copies of the compare).

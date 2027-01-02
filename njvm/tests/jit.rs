@@ -47,7 +47,7 @@ fn native_cli() {
             .unwrap()
     };
     let out = run(
-        "native",
+        "njvm",
         r#"
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,7 +66,7 @@ int main(void) {
     assert_eq!(out.stdout, b"hello\nn=42 1.5\n3 2\n");
     assert!(out.stderr.is_empty());
     let out = run(
-        "native",
+        "njvm",
         r#"
 #include <stdio.h>
 static unsigned long half(unsigned long x) { return x / 2; }
@@ -86,12 +86,12 @@ int main(int argc, char **argv) {
     for (target, source, msg) in [
         (other, "int main(void){return 0;}", "expected host layout"),
         (
-            "native",
+            "njvm",
             "extern int missing_t7(void); int main(void){return missing_t7();}",
             "unresolved host symbol: missing_t7",
         ),
         (
-            "native",
+            "njvm",
             "extern int missing_data_t7; int main(void){return missing_data_t7;}",
             "unresolved host symbol: missing_data_t7",
         ),

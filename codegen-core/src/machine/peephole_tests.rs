@@ -3831,3 +3831,114 @@ fn volatile_load_and_store_block_forwarding_and_load_reuse() {
         "normal Load after volatile barrier must not be forwarded"
     );
 }
+
+fn masked(width: MachineIntWidth, mask: u64) -> MachineInst {
+    MachineInst {
+        kind: MachineInstKind::IntBinary {
+            width,
+            op: MachineIntBinaryOp::And,
+            dst: MachineReg(8),
+            lhs: MachineValue::Reg(MachineReg(7)),
+            rhs: MachineValue::Imm64(mask),
+        },
+    }
+}
+
+fn branch_of(
+    ops: impl IntoIterator<Item = MachineInst>,
+    cond: MachineBranchCond,
+    passed: MachineReg,
+) -> MachineBlock {
+    let edge = |target| MachineEdge {
+        target: MachineBlockId(target),
+        args: collections::vec![MachineValue::Reg(passed)],
+    };
+    let block = |id, terminator| MachineBlock {
+        id: MachineBlockId(id),
+        params: collections::vec![MachineBlockParam::gp_word(MachineReg(7))],
+        ops: collections::vec![clz_use(MachineReg(7))],
+        terminator,
+    };
+    let mut first = block(
+        0,
+        MachineTerminator::Branch {
+            cond,
+            then_edge: edge(1),
+            else_edge: edge(2),
+        },
+    );
+    first.ops = ops.into_iter().collect();
+    let mut program = MachineProgram {
+        entry: MachineBlockId(0),
+        fp_reg_init_widths: collections::Vec::new(),
+        blocks: collections::vec![
+            first,
+            block(1, MachineTerminator::Return),
+            block(2, MachineTerminator::Return)
+        ],
+    };
+    optimize(&mut program, test_config(7, 8, 12, 16, 0));
+    program.blocks.swap_remove(0)
+}
+
+fn tests_of(block: &MachineBlock) -> Option<(MachineCompareKind, MachineValue)> {
+    match block.terminator {
+        MachineTerminator::Branch {
+            cond:
+                MachineBranchCond::TestBits {
+                    kind,
+                    src: MachineValue::Reg(MachineReg(7)),
+                    mask,
+                    ..
+                },
+            ..
+        } if block.ops.is_empty() => Some((kind, mask)),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_bit_compared_with_itself_is_a_test_for_any_bit() {
+    use MachineCompareKind::{Eq, Lt, Ne};
+    let compared = |mask, kind, expected| {
+        let width = MachineIntWidth::I64;
+        let cond = MachineBranchCond::Value(MachineValue::Reg(MachineReg(9)));
+        let compare = MachineInst {
+            kind: MachineInstKind::IntCompare {
+                width,
+                kind,
+                sign: MachineSign::Unsigned,
+                dst: MachineReg(9),
+                lhs: MachineValue::Reg(MachineReg(8)),
+                rhs: MachineValue::Imm64(expected),
+            },
+        };
+        let block = branch_of([masked(width, mask), compare], cond, MachineReg(7));
+        tests_of(&block).map(|(kind, _)| kind)
+    };
+    assert_eq!(compared(1 << 40, Eq, 1 << 40), Some(Ne));
+    assert_eq!(compared(1, Ne, 1), Some(Eq));
+    assert_eq!(compared(6, Ne, 0), Some(Ne));
+    assert_eq!(compared(3, Eq, 3), None);
+    assert_eq!(compared(1, Eq, 2), None);
+    assert_eq!(compared(1, Lt, 1), None);
+}
+
+#[test]
+fn a_branch_on_a_narrow_masked_value_tests_the_bits() {
+    let cond = || MachineBranchCond::Value(MachineValue::Reg(MachineReg(8)));
+    let sign = 0x8000_0000;
+    let narrow = branch_of([masked(MachineIntWidth::I32, sign)], cond(), MachineReg(7));
+    assert_eq!(
+        tests_of(&narrow),
+        Some((MachineCompareKind::Ne, MachineValue::Imm64(sign)))
+    );
+    for (width, passed) in [
+        (MachineIntWidth::I64, MachineReg(7)),
+        (MachineIntWidth::I32, MachineReg(8)),
+    ] {
+        let kept = branch_of([masked(width, sign)], cond(), passed);
+        assert_eq!(tests_of(&kept), None);
+        assert_eq!(kept.ops.len(), 1);
+    }
+}

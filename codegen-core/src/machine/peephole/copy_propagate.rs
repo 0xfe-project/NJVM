@@ -438,6 +438,12 @@ fn rewrite_sources(kind: &mut MachineInstKind, aliases: &[Option<MachineReg>]) {
             expected,
             replacement,
             ..
+        }
+        | MachineInstKind::AtomicCmpxchgPair {
+            addr,
+            expected,
+            replacement,
+            ..
         } => {
             rewrite_addr(addr, aliases);
             rewrite_value(expected, aliases);

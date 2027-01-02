@@ -24,20 +24,27 @@ mod budget;
 mod byte_swap;
 mod cfg;
 mod cleanup;
+mod constant_stores;
 mod counter_forward;
 mod discipline;
 mod divide;
 mod final_signals;
 mod joint_plan;
 mod optimize;
+mod overwritten_stores;
 pub mod ssa_passes;
 mod truth;
 
 pub(crate) fn optimize_ssa_program_for_machine(
     program: &mut ssa_ir::SsaProgram,
-    level: crate::OptimizationLevel,
+    backend: &crate::backend::BackendConfig,
 ) {
+    let level = backend.optimization_level;
     optimize::optimize_program(program, level);
+    if backend.stores_at_any_address && level != crate::OptimizationLevel::O0 {
+        constant_stores::join_neighbours(program);
+        ssa_passes::dce(program);
+    }
 }
 
 #[doc(hidden)]

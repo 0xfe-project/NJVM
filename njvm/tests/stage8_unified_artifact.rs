@@ -417,7 +417,7 @@ fn wcc_four_benchmarks_run_on_both_njvm_jit_and_aot_with_matching_checksums() {
         let aot_path = dir.join(format!("{name}.aot"));
 
         let build_mp = Command::new(cc.join("wcc"))
-            .arg("--target=native")
+            .arg("--target=njvm")
             .arg(&src)
             .arg("-o")
             .arg(&mp_path)

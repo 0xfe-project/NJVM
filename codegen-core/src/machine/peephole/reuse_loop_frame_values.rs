@@ -256,6 +256,7 @@ fn loop_preserves_frame_value(
             | MachineInstKind::AtomicStore { .. }
             | MachineInstKind::AtomicRmw { .. }
             | MachineInstKind::AtomicCmpxchg { .. }
+            | MachineInstKind::AtomicCmpxchgPair { .. }
             | MachineInstKind::AtomicFence => false,
             _ => true,
         }) && !matches!(

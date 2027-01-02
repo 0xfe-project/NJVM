@@ -376,6 +376,11 @@ fn is_same_width_convert(from: Type, to: Type) -> bool {
     bits(from).is_some() && bits(from) == bits(to)
 }
 
+fn constant_bits(e: &Expr, ty: Type) -> Option<u64> {
+    let (_, val) = fold::as_const(e)?;
+    fold::read_int(val, ty)
+}
+
 fn is_plain_value(e: &Expr) -> bool {
     match e {
         Expr::Const { .. } | Expr::LocalGet(_) => true,
@@ -502,6 +507,13 @@ impl Rewriter<'_> {
             *e = original;
             return true;
         }
+        if let Some(simpler) = self
+            .decided_by_set_bits(e)
+            .or_else(|| self.before_tagging(e))
+        {
+            *e = simpler;
+            return true;
+        }
         if let Expr::Load {
             ty, ptr, offset, ..
         } = e
@@ -514,6 +526,125 @@ impl Rewriter<'_> {
             }
         }
         changed
+    }
+
+    fn held<'e>(&'e self, e: &'e Expr) -> &'e Expr {
+        match e {
+            Expr::LocalGet(i) => match self.facts.get(*i) {
+                Some(Fact::Computed(held)) => held,
+                _ => e,
+            },
+            _ => e,
+        }
+    }
+
+    fn always_set_bits(&self, e: &Expr) -> u64 {
+        match self.held(e) {
+            Expr::Binary {
+                op: BinaryOp::Or,
+                rhs,
+                ty,
+                ..
+            } => constant_bits(rhs, *ty).unwrap_or(0),
+            Expr::Convert { from, to, val } if is_same_width_convert(*from, *to) => {
+                match self.held(val) {
+                    Expr::Binary {
+                        op: BinaryOp::Or,
+                        rhs,
+                        ty,
+                        ..
+                    } => constant_bits(rhs, *ty).unwrap_or(0),
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    fn decided_by_set_bits(&self, e: &Expr) -> Option<Expr> {
+        let Expr::Binary { op, lhs, rhs, ty } = e else {
+            return None;
+        };
+        match op {
+            BinaryOp::And if is_pure(lhs) => {
+                let mask = constant_bits(rhs, *ty)?;
+                (mask & !self.always_set_bits(lhs) == 0).then(|| (**rhs).clone())
+            }
+            BinaryOp::Eq | BinaryOp::Ne if is_pure(lhs) && constant_bits(rhs, *ty)? == 0 => {
+                let Expr::Binary {
+                    op: BinaryOp::And,
+                    lhs: tested,
+                    rhs: mask,
+                    ty,
+                } = self.held(lhs)
+                else {
+                    return None;
+                };
+                let mask = constant_bits(mask, *ty)?;
+                (mask & self.always_set_bits(tested) != 0).then(|| Expr::Const {
+                    ty: Type::I32,
+                    val: ConstVal::I32(i32::from(*op == BinaryOp::Ne)),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn before_tagging(&self, e: &Expr) -> Option<Expr> {
+        let Expr::Binary {
+            op: BinaryOp::Shr,
+            lhs: tagged,
+            rhs: by,
+            ty: Type::I64,
+        } = e
+        else {
+            return None;
+        };
+        let by = constant_bits(by, Type::I64).filter(|by| (1..=32).contains(by))?;
+        let tagged = match self.held(tagged) {
+            Expr::Convert {
+                from: Type::U64,
+                to: Type::I64,
+                val,
+            } => self.held(val),
+            other => other,
+        };
+        let Expr::Binary {
+            op: BinaryOp::Or,
+            lhs: shifted,
+            rhs: tag,
+            ty: Type::I64 | Type::U64,
+        } = tagged
+        else {
+            return None;
+        };
+        let Expr::Binary {
+            op: BinaryOp::Shl,
+            lhs: value,
+            rhs: shifted_by,
+            ty: Type::I64 | Type::U64,
+        } = self.held(shifted)
+        else {
+            return None;
+        };
+        let fits = constant_bits(tag, Type::I64)? >> by == 0
+            && constant_bits(shifted_by, Type::I64)? == by;
+        let widened = match self.held(value) {
+            Expr::Convert {
+                from: Type::I64,
+                to: Type::U64,
+                val,
+            } => self.held(val),
+            other => other,
+        };
+        match widened {
+            Expr::Convert {
+                from: Type::I32,
+                to: Type::I64,
+                val,
+            } if fits && matches!(**val, Expr::LocalGet(_)) => Some(widened.clone()),
+            _ => None,
+        }
     }
 
     fn before_round_trip(&self, e: &Expr) -> Option<Expr> {
@@ -832,4 +963,132 @@ pub(crate) fn simplify(f: &mut Function, reuse: bool) -> bool {
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::boxed::Box;
+
+    fn binary(op: BinaryOp, lhs: Expr, rhs: i64, ty: Type) -> Expr {
+        Expr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(Expr::Const {
+                ty,
+                val: ConstVal::I64(rhs),
+            }),
+            ty,
+        }
+    }
+
+    fn convert(from: Type, to: Type, val: Expr) -> Expr {
+        Expr::Convert {
+            from,
+            to,
+            val: Box::new(val),
+        }
+    }
+
+    fn tagged(value: Expr, by: i64, tag: i64) -> Expr {
+        let shifted = binary(BinaryOp::Shl, value, by, Type::U64);
+        binary(BinaryOp::Or, shifted, tag, Type::U64)
+    }
+
+    fn result_of(value: Type, tagged: Expr, asked: Expr, result: Type) -> Expr {
+        let mut f = Function::new(vec![value], vec![result], vec![Type::U64, result]);
+        f.body = vec![
+            Op::LocalSet {
+                idx: 1,
+                val: tagged,
+            },
+            Op::LocalSet { idx: 2, val: asked },
+            Op::Return {
+                vals: vec![Expr::LocalGet(1), Expr::LocalGet(2)],
+            },
+        ];
+        simplify(&mut f, true);
+        match f.body.last() {
+            Some(Op::Return { vals }) => match &vals[1] {
+                Expr::LocalGet(2) => match &f.body[1] {
+                    Op::LocalSet { val, .. } => val.clone(),
+                    other => panic!("{other:?}"),
+                },
+                known => known.clone(),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn widened() -> Expr {
+        convert(
+            Type::I64,
+            Type::U64,
+            convert(Type::I32, Type::I64, Expr::LocalGet(0)),
+        )
+    }
+
+    fn untagged(by: i64) -> Expr {
+        let value = convert(Type::U64, Type::I64, Expr::LocalGet(1));
+        binary(BinaryOp::Shr, value, by, Type::I64)
+    }
+
+    fn test_of(op: BinaryOp, mask: i64) -> Expr {
+        let masked = binary(BinaryOp::And, Expr::LocalGet(1), mask, Type::U64);
+        binary(op, masked, 0, Type::U64)
+    }
+
+    fn truth(v: i32) -> Expr {
+        Expr::Const {
+            ty: Type::I32,
+            val: ConstVal::I32(v),
+        }
+    }
+
+    #[test]
+    fn a_tag_just_set_is_not_tested() {
+        let ask = |asked| result_of(Type::U64, tagged(Expr::LocalGet(0), 1, 1), asked, Type::I32);
+        assert_eq!(ask(test_of(BinaryOp::Ne, 1)), truth(1));
+        assert_eq!(ask(test_of(BinaryOp::Eq, 3)), truth(0));
+        assert!(!matches!(ask(test_of(BinaryOp::Eq, 2)), Expr::Const { .. }));
+    }
+
+    #[test]
+    fn untagging_a_widened_int_gives_it_back() {
+        let ask = |tagged, asked| result_of(Type::I32, tagged, asked, Type::I64);
+        let value = convert(Type::I32, Type::I64, Expr::LocalGet(0));
+        assert_eq!(ask(tagged(widened(), 1, 1), untagged(1)), value);
+        assert_ne!(ask(tagged(widened(), 2, 1), untagged(1)), value);
+        assert_ne!(ask(tagged(widened(), 1, 3), untagged(1)), value);
+    }
+
+    #[test]
+    fn untagging_a_value_that_may_have_lost_its_top_bit_stays() {
+        let asked = result_of(
+            Type::U64,
+            tagged(Expr::LocalGet(0), 1, 1),
+            untagged(1),
+            Type::I64,
+        );
+        assert!(matches!(asked, Expr::Binary { .. }), "{asked:?}");
+    }
+
+    #[test]
+    fn a_decided_tag_keeps_the_call_it_is_made_from() {
+        let called = Expr::Call {
+            func_idx: 0,
+            args: vec![],
+        };
+        let tested = binary(
+            BinaryOp::And,
+            binary(BinaryOp::Or, called, 1, Type::U64),
+            1,
+            Type::U64,
+        );
+        let mut f = Function::new(vec![], vec![Type::U64], vec![]);
+        f.body = vec![Op::Return { vals: vec![tested] }];
+        let before = f.body.clone();
+        simplify(&mut f, true);
+        assert_eq!(f.body, before);
+    }
 }

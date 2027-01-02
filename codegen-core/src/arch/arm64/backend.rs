@@ -66,6 +66,8 @@ pub(super) enum BranchFixupKind {
     BCond(enc::Cond),
     Cbz(Arm64Reg),
     Cbnz(Arm64Reg),
+    Tbz(Arm64Reg, u32),
+    Tbnz(Arm64Reg, u32),
     /// `bl <label>` — branch with link, populates LR.
     Bl,
 }
@@ -121,6 +123,7 @@ pub struct Arm64Backend<'a> {
     pub(super) framed_blocks: FramedBlocks,
     pub(super) fixups: collections::Vec<BranchFixup>,
     pub(super) fixups_since_island: usize,
+    pub(super) pending_bit_branches: collections::Vec<usize>,
     pub(super) last_island_at: usize,
     pub(super) gp_scratch: ScratchPool<Arm64Reg, 2>,
     pub(super) fp_scratch: ScratchPool<Arm64FpReg, 2>,
@@ -727,6 +730,7 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
             framed_blocks: FramedBlocks::default(),
             fixups: collections::Vec::new(),
             fixups_since_island: 0,
+            pending_bit_branches: collections::Vec::new(),
             last_island_at: 0,
             gp_scratch: abi::new_gp_scratch_pool(),
             fp_scratch: abi::new_fp_scratch_pool(),
@@ -884,6 +888,10 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     /// veneer loads the absolute callee address and tail-branches to it,
     /// preserving the LR produced by the original `bl`.
     fn lower_function_literal_pool(&mut self) -> Result<(), WasmError> {
+        const VENEER_BYTES_AT_MOST: usize = 32;
+        self.keep_bit_branches_in_reach_over(
+            self.pending_direct_calls.len() * VENEER_BYTES_AT_MOST + self.fp_literals.byte_len(),
+        );
         let pending = core::mem::take(&mut self.pending_direct_calls);
         let mut veneers: collections::Vec<DirectCallFallbackVeneer> = collections::Vec::new();
         for call in pending {
@@ -1059,12 +1067,10 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                     return Ok(());
                 }
             }
-            if let Some((base, imm7)) = super::fusion::zero_store_pair_fusion(prev, inst) {
-                let base_reg = self.map_gp_reg(base)?;
-                self.core.text.emit_u32(enc::stp_zero_64(base_reg, imm7));
-                self.gp_scratch.assert_all_free();
-                self.fp_scratch.assert_all_free();
-                return Ok(());
+            if let Some(pair) = super::fusion::gp_pair_fusion(prev, inst) {
+                if self.try_lower_gp_pair(&pair)? {
+                    return Ok(());
+                }
             }
             if let Some(fusion) = super::fusion::bit_clear_fusion(prev, inst) {
                 if fusion.not_result == fusion.dst || self.core.dead_after(index, fusion.not_result)
@@ -1085,6 +1091,16 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                     self.select_flags = publish.then_some((fusion.dst, enc::Cond::Ne));
                     self.gp_scratch.assert_all_free();
                     self.fp_scratch.assert_all_free();
+                    return Ok(());
+                }
+            }
+            if let Some(field) = super::fusion::narrowed_shift_fusion(prev, inst) {
+                if field.shifted == field.dst || self.core.dead_after(index, field.shifted) {
+                    let (dst, src) = (self.map_gp_reg(field.dst)?, self.map_gp_reg(field.src)?);
+                    self.core
+                        .text
+                        .emit_u32(enc::ubfx_64(dst, src, field.lsb, 32));
+                    self.select_flags = None;
                     return Ok(());
                 }
             }
@@ -1160,6 +1176,8 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
     fn patch_fixups(&mut self) -> Result<(), WasmError> {
         const IMM19_WORD_MIN: isize = -(1 << 18);
         const IMM19_WORD_MAX: isize = (1 << 18) - 1;
+        const IMM14_WORD_MIN: isize = -(1 << 13);
+        const IMM14_WORD_MAX: isize = (1 << 13) - 1;
         const IMM26_WORD_MIN: isize = -(1 << 25);
         const IMM26_WORD_MAX: isize = (1 << 25) - 1;
         for fixup in &self.fixups {
@@ -1196,6 +1214,14 @@ impl<'a> ArchBackend<'a> for Arm64Backend<'a> {
                 BranchFixupKind::Cbnz(_) => (
                     "cbnz",
                     (IMM19_WORD_MIN..=IMM19_WORD_MAX).contains(&delta_words),
+                ),
+                BranchFixupKind::Tbz(..) => (
+                    "tbz",
+                    (IMM14_WORD_MIN..=IMM14_WORD_MAX).contains(&delta_words),
+                ),
+                BranchFixupKind::Tbnz(..) => (
+                    "tbnz",
+                    (IMM14_WORD_MIN..=IMM14_WORD_MAX).contains(&delta_words),
                 ),
             };
             if !in_range {
