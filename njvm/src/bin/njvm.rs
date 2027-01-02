@@ -8,6 +8,7 @@ enum EmitTarget {
     Wasm,
     Spirv,
     Metal,
+    Wgsl,
 }
 
 fn main() -> ExitCode {
@@ -21,7 +22,7 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> &'static str {
-    "usage: njvm --target <wasm|spirv|metal> <input.nir> <output> [--kernel <name>]"
+    "usage: njvm --target <wasm|spirv|metal|wgsl> <input.nir> <output> [--kernel <name>]"
 }
 
 fn parse_target(s: &str) -> Result<EmitTarget, String> {
@@ -29,8 +30,9 @@ fn parse_target(s: &str) -> Result<EmitTarget, String> {
         "wasm" | "wasm32" => Ok(EmitTarget::Wasm),
         "spirv" | "spv" => Ok(EmitTarget::Spirv),
         "metal" | "msl" => Ok(EmitTarget::Metal),
+        "wgsl" => Ok(EmitTarget::Wgsl),
         other => Err(format!(
-            "unsupported --target '{other}' (expected wasm, spirv, or metal)"
+            "unsupported --target '{other}' (expected wasm, spirv, metal, or wgsl)"
         )),
     }
 }
@@ -93,6 +95,9 @@ fn run() -> Result<(), String> {
         EmitTarget::Spirv => njvm::spirv::compile_module_to_spirv(&module, kernel_name.as_deref())?,
         EmitTarget::Metal => {
             njvm_metal::compile_module_to_metal(&module, kernel_name.as_deref())?.into_bytes()
+        }
+        EmitTarget::Wgsl => {
+            njvm::wgsl::compile_module_to_wgsl(&module, kernel_name.as_deref())?.into_bytes()
         }
     };
 

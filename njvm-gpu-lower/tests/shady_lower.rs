@@ -813,3 +813,142 @@ fn uniform_barrier_inside_reducible_loop_avoids_reconvergence_ring() {
         "no internal barrier ring var"
     );
 }
+
+fn build_saxpy_module(layout: TargetLayout) -> Module {
+    let mut m = Module::with_target_layout(layout);
+    let mut f = Function::new(
+        vec![Type::F32, Type::Ptr, Type::Ptr, Type::Ptr, Type::U32],
+        vec![],
+        vec![Type::U32, Type::Ptr, Type::F32, Type::F32],
+    );
+    f.body = vec![
+        Op::LocalSet {
+            idx: 5,
+            val: Expr::GpuBuiltin(GpuBuiltin::GlobalInvocationIdX),
+        },
+        Op::If {
+            cond: Expr::binary(
+                BinaryOp::Ge,
+                Expr::LocalGet(5),
+                Expr::LocalGet(4),
+                Type::U32,
+            ),
+            then_body: vec![Op::Return { vals: vec![] }],
+            else_body: vec![],
+        },
+        Op::LocalSet {
+            idx: 6,
+            val: Expr::Convert {
+                from: Type::U32,
+                to: Type::Ptr,
+                val: Box::new(Expr::binary(
+                    BinaryOp::Mul,
+                    Expr::LocalGet(5),
+                    Expr::Const {
+                        ty: Type::U32,
+                        val: ConstVal::I32(4),
+                    },
+                    Type::U32,
+                )),
+            },
+        },
+        Op::LocalSet {
+            idx: 7,
+            val: Expr::Load {
+                ty: MemType::F32,
+                ptr: Box::new(Expr::binary(
+                    BinaryOp::Add,
+                    Expr::LocalGet(1),
+                    Expr::LocalGet(6),
+                    Type::Ptr,
+                )),
+                offset: 0,
+                align: 4,
+            },
+        },
+        Op::LocalSet {
+            idx: 8,
+            val: Expr::Load {
+                ty: MemType::F32,
+                ptr: Box::new(Expr::binary(
+                    BinaryOp::Add,
+                    Expr::LocalGet(2),
+                    Expr::LocalGet(6),
+                    Type::Ptr,
+                )),
+                offset: 0,
+                align: 4,
+            },
+        },
+        Op::Store {
+            ty: MemType::F32,
+            ptr: Expr::binary(
+                BinaryOp::Add,
+                Expr::LocalGet(3),
+                Expr::LocalGet(6),
+                Type::Ptr,
+            ),
+            val: Expr::binary(
+                BinaryOp::Add,
+                Expr::binary(
+                    BinaryOp::Mul,
+                    Expr::LocalGet(0),
+                    Expr::LocalGet(7),
+                    Type::F32,
+                ),
+                Expr::LocalGet(8),
+                Type::F32,
+            ),
+            offset: 0,
+            align: 4,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(f);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "saxpy".into(),
+        workgroup_size: [64, 1, 1],
+    });
+    m
+}
+
+/// lower_module_to_gpu must accept GPU-kernel-bearing modules regardless of the *host*
+/// target_layout's pointer width: Wasm32 hosts (ptr_bytes == 4, e.g. a fat object produced
+/// for the njvm::wasm target with embedded GPU kernels) and Native64 hosts (ptr_bytes == 8)
+/// must lower to the exact same backend-neutral GpuModule as the existing Gpu64 target,
+/// since GPU device addresses are always represented as a 64-bit GpuScalarType::U64
+/// regardless of the host word size -- this is a 100%-no-regression requirement versus the
+/// existing Gpu64-only SPIR-V/Metal call sites.
+#[test]
+fn lower_module_to_gpu_supports_wasm32_and_native64_host_layouts() {
+    let gpu64_module = build_saxpy_module(TargetLayout::gpu64());
+    let wasm32_module = build_saxpy_module(TargetLayout::wasm32());
+    let native64_module = build_saxpy_module(TargetLayout::linux_x86_64());
+
+    njvm_ir::verify_module(&gpu64_module).expect("gpu64 module must verify");
+    njvm_ir::verify_module(&wasm32_module).expect("wasm32 module must verify");
+    njvm_ir::verify_module(&native64_module).expect("native64 module must verify");
+
+    let gpu64 = lower_module_to_gpu(&gpu64_module, &LowerOptions::default())
+        .expect("gpu64 host layout must lower");
+    let wasm32 = lower_module_to_gpu(&wasm32_module, &LowerOptions::default())
+        .expect("wasm32 host layout (ptr_bytes == 4) must lower with no regression");
+    let native64 = lower_module_to_gpu(&native64_module, &LowerOptions::default())
+        .expect("native64 host layout (ptr_bytes == 8) must lower with no regression");
+
+    verify_gpu_module(&gpu64).expect("gpu64-lowered module must verify");
+    verify_gpu_module(&wasm32).expect("wasm32-lowered module must verify");
+    verify_gpu_module(&native64).expect("native64-lowered module must verify");
+
+    // Device-side GPU addresses are always 64-bit regardless of host ptr_bytes, so the three
+    // lowered GpuModule values must be structurally identical.
+    assert_eq!(
+        gpu64, wasm32,
+        "wasm32 host layout must lower identically to gpu64"
+    );
+    assert_eq!(
+        gpu64, native64,
+        "native64 host layout must lower identically to gpu64"
+    );
+}
