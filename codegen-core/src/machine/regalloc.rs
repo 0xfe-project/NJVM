@@ -376,6 +376,10 @@ impl MachineRegallocAdapter {
                 incoming[successor.index()].push((b, edge));
             }
         }
+        let incoming_args: Vec<Vec<&[VReg]>> = incoming
+            .iter()
+            .map(|edges| edges.iter().map(|e| &self.branch_params[e][..]).collect())
+            .collect();
         let mut changed = true;
         while changed {
             changed = false;
@@ -385,8 +389,8 @@ impl MachineRegallocAdapter {
                         continue;
                     }
                     let mut only = None;
-                    let one_source = incoming[b].iter().all(|edge| {
-                        let arg = resolve(&mut source, self.branch_params[edge][at]);
+                    let one_source = incoming_args[b].iter().all(|args| {
+                        let arg = resolve(&mut source, args[at]);
                         arg == param || *only.get_or_insert(arg) == arg
                     });
                     let kinds = &self.vreg_kinds;

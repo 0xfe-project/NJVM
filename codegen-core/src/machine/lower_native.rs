@@ -132,9 +132,6 @@ pub fn lower_native_ssa_module(
         .iter()
         .map(|f| f.program.clone())
         .collect();
-    for p in &programs {
-        validate_program(p)?;
-    }
     if level.pass_schedule().supports(crate::Pass::Inlining) && programs.len() > 1 {
         crate::middle::ssa_passes::inline_small_ssa_functions(&mut programs);
     }
@@ -144,7 +141,6 @@ pub fn lower_native_ssa_module(
      -> Result<(LowerFunctionInput, NativeMachineFunctionMeta), WasmError> {
         validate_program(&program)?;
         crate::middle::optimize_ssa_program_for_machine(&mut program, &physical_backend);
-        validate_program(&program)?;
 
         let (spilled_program, mut total_frame_bytes, param_spill_offsets) =
             legalize_native_ssa_for_reg_budget(

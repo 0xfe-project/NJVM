@@ -16,6 +16,7 @@ mod liveness;
 pub mod local;
 pub mod loops;
 mod noreturn;
+mod specialize;
 mod tail_call;
 mod thread_jumps;
 mod thread_locals;
@@ -70,7 +71,9 @@ pub fn optimize_module(m: &mut Module, level: Level) -> bool {
     }
     let mut changed = each_function(m, &|f, externs| prepare(f, level, externs));
     changed |= noreturn::module(m);
-    changed |= inline::module(m, level.inline());
+    changed |= inline::module(m, level.inline(), &|f, globals, functions| {
+        optimize_with_frame(f, level, Externs { globals, functions });
+    });
     let thread_locals = m.extern_tls_globals.clone();
     changed |= each_function(m, &|f, externs| {
         optimize_with_frame(f, level, externs) | thread_locals::share_addresses(f, &thread_locals)
@@ -133,28 +136,23 @@ pub fn optimize_function(f: &mut Function, level: Level) -> bool {
 
 fn optimize_with_frame(f: &mut Function, level: Level, externs: Externs) -> bool {
     let mut changed = false;
-    // Three rounds are enough for the transformations here to reach a fixed
-    // point in practice: each round only exposes work for the next one by
-    // removing a branch, a copy, or a store.
     for _ in 0..3 {
-        let mut round = cfg::simplify(&mut f.body);
-        round |= fold::body(&mut f.body);
-        round |= local::simplify(f, level.cse());
-        round |= copies::expand(f, externs.functions, level.vectorize());
-        round |= frame::promote(f, externs.globals);
+        changed |= cfg::simplify(&mut f.body);
+        changed |= fold::body(&mut f.body);
+        changed |= local::simplify(f, level.cse());
+        changed |= copies::expand(f, externs.functions, level.vectorize());
+        changed |= frame::promote(f, externs.globals);
         if level.cse() {
-            round |= thread_jumps::body(f);
+            changed |= thread_jumps::body(f);
         }
-        if level.vectorize() {
-            round |= unroll::body(f);
-        }
+        let unrolled = level.vectorize() && unroll::body(f);
+        changed |= unrolled;
         if level.licm() {
-            round |= loops::body(f);
+            changed |= loops::body(f);
         }
-        if !round {
+        if !unrolled {
             break;
         }
-        changed = true;
     }
     if level.vectorize() {
         if vectorize::vectorize_loops(f) {
@@ -504,7 +502,7 @@ mod tests {
         ];
         let mut m = Module::new();
         m.functions = vec![callee, caller];
-        inline::module(&mut m, Level::O2.inline());
+        inline::module(&mut m, Level::O2.inline(), &|_, _, _| {});
         assert!(
             m.functions[1].body.contains(&set(3, i32c(0))),
             "{:#?}",
@@ -603,7 +601,7 @@ mod tests {
             vals: vec![read(1)],
         });
         let mut m = module_of(vec![callee, caller]);
-        inline::module(&mut m, level.inline());
+        inline::module(&mut m, level.inline(), &|_, _, _| {});
         let is_call = |o: &&Op| {
             matches!(
                 o,
@@ -641,7 +639,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, main]);
-        assert!(inline::module(&mut m, Level::O2.inline()));
+        assert!(inline::module(&mut m, Level::O2.inline(), &|_, _, _| {}));
         let body = &m.functions[1].body;
         assert!(
             !body.iter().any(|o| matches!(
@@ -711,7 +709,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![passes_on_to(1), passes_on_to(0), main]);
-        assert!(inline::module(&mut m, Level::O2.inline()));
+        assert!(inline::module(&mut m, Level::O2.inline(), &|_, _, _| {}));
         crate::verify::verify_module(&m).unwrap();
         let main = &m.functions[2];
         assert!(!main.body.iter().any(|o| o.is_return_call()), "{main:#?}");
@@ -737,7 +735,7 @@ mod tests {
             index: 2,
             kind: ExportKind::Function,
         });
-        assert!(inline::module(&mut m, Level::O2.inline()));
+        assert!(inline::module(&mut m, Level::O2.inline(), &|_, _, _| {}));
         crate::verify::verify_module(&m).unwrap();
         let caller = &m.functions[1];
         assert_eq!(calls_to(caller, 0), 0, "{caller:#?}");
@@ -1051,7 +1049,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, other]);
-        assert!(!inline::module(&mut m, Level::O2.inline()));
+        assert!(!inline::module(&mut m, Level::O2.inline(), &|_, _, _| {}));
         assert_eq!(m.functions[1].body.len(), 2, "{:#?}", m.functions[1].body);
     }
 
@@ -1093,7 +1091,7 @@ mod tests {
         }
         let before = m.functions[2].body.len();
         assert!(!noreturn::module(&mut m));
-        assert!(!inline::module(&mut m, Level::O2.inline()));
+        assert!(!inline::module(&mut m, Level::O2.inline(), &|_, _, _| {}));
         assert_eq!(m.functions[2].body.len(), before);
 
         m.weak_exports.clear();
@@ -1116,7 +1114,7 @@ mod tests {
             },
         }];
         let mut m = module_of(vec![callee, main]);
-        assert!(!inline::module(&mut m, Level::O2.inline()));
+        assert!(!inline::module(&mut m, Level::O2.inline(), &|_, _, _| {}));
     }
 
     /// A small callee that only makes an external CallC (cold helper) is still
@@ -1148,7 +1146,7 @@ mod tests {
             },
         ];
         let mut m = module_of(vec![callee, main]);
-        assert!(inline::module(&mut m, Level::O2.inline()));
+        assert!(inline::module(&mut m, Level::O2.inline(), &|_, _, _| {}));
         assert!(!m.functions[1].body.iter().any(|o| matches!(
             o,
             Op::LocalSet {
@@ -1205,7 +1203,7 @@ mod tests {
             size: 16,
             align: 16,
         });
-        assert!(inline::module(&mut m, Level::O2.inline()));
+        assert!(inline::module(&mut m, Level::O2.inline(), &|_, _, _| {}));
         let Op::LocalSet {
             idx: 0,
             val: Expr::ExternGlobalAddr(merged_gid),

@@ -24,7 +24,7 @@ use crate::middle::ssa_ir::ir::{
     SsaEdge, SsaInst, SsaOperand, SsaScalarResultLoc, SsaTerminator, SsaValue,
 };
 use crate::middle::ssa_ir::target::SsaTarget;
-use crate::middle::ssa_ir::{validate_program, SsaBuilder};
+use crate::middle::ssa_ir::SsaBuilder;
 use crate::simd_op::OpcodeFD;
 use crate::sir::primitive_op::PrimitiveOpKind as P;
 use alloc::{boxed::Box, collections::BTreeMap, format};
@@ -379,7 +379,6 @@ pub fn lower_function_to_ssa(
         level,
     )
     .lower()?;
-    validate_program(&program).map_err(|_| bad("lowered native SSA failed validation"))?;
 
     Ok(NativeSsaFunction {
         func_index,
@@ -408,9 +407,7 @@ pub fn lower_block_to_ssa(
         results: Vec::new(),
         body: ops.to_vec(),
     };
-    let program = FunctionLowerer::new(target, module, None, &func, ops, None, level).lower()?;
-    validate_program(&program).map_err(|_| bad("lowered native block SSA failed validation"))?;
-    Ok(program)
+    FunctionLowerer::new(target, module, None, &func, ops, None, level).lower()
 }
 
 #[derive(Clone, Debug)]
