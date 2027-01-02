@@ -40,6 +40,12 @@ fn find_tool(name: &str) -> Option<String> {
             if candidate.is_file() {
                 return Some(candidate.to_string_lossy().into_owned());
             }
+            if cfg!(windows) {
+                let candidate_exe = dir.join(format!("{name}.exe"));
+                if candidate_exe.is_file() {
+                    return Some(candidate_exe.to_string_lossy().into_owned());
+                }
+            }
         }
     }
     let fallback = format!("/usr/sbin/{name}");
@@ -901,4 +907,173 @@ fn wgsl_64bit_atomic_is_explicit_error_not_illegal_wgsl() {
         err.contains("64-bit") || err.contains("atomic"),
         "expected an explicit 64-bit-atomic-unsupported WgslError, got: {err}"
     );
+}
+
+#[test]
+fn wgsl_volatile_global_and_shared_without_rmw_validate() {
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    m.gpu_shared_vars.push(GpuSharedVar {
+        name: "scratch".into(),
+        elem_ty: Type::I32,
+        elem_count: 16,
+        align: 4,
+    });
+    // Params: (ptr: Ptr); locals: (v: I32, s: I32)
+    let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![Type::I32, Type::I32]);
+    let ptr_plus_4 = Expr::Binary {
+        op: BinaryOp::Add,
+        ty: Type::Ptr,
+        lhs: Box::new(Expr::LocalGet(0)),
+        rhs: Box::new(Expr::Const {
+            ty: Type::Ptr,
+            val: ConstVal::I64(4),
+        }),
+    };
+    kernel.body = vec![
+        Op::VolatileLoad {
+            ty: MemType::I32,
+            ptr: Expr::LocalGet(0),
+            dst: 1,
+        },
+        Op::VolatileStore {
+            ty: MemType::I32,
+            ptr: Expr::GpuSharedAddr(0),
+            val: Expr::LocalGet(1),
+        },
+        Op::VolatileLoad {
+            ty: MemType::I32,
+            ptr: Expr::GpuSharedAddr(0),
+            dst: 2,
+        },
+        Op::VolatileStore {
+            ty: MemType::I32,
+            ptr: ptr_plus_4,
+            val: Expr::LocalGet(2),
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(kernel);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "vol_only".into(),
+        workgroup_size: [1, 1, 1],
+    });
+    njvm_ir::verify_module(&m).unwrap();
+    let wgsl = compile_module_to_wgsl(&m, Some("vol_only")).unwrap();
+    assert!(wgsl.contains("atomic<u32>"));
+    validate_wgsl("vol_only", &wgsl);
+}
+
+#[test]
+fn wgsl_i64_arithmetic_shr_preserves_sign_on_lavapipe() {
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    // Params: (out_ptr: Ptr); writes (-16i64 >> 2) == -4i64 to out_ptr[0]
+    let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![]);
+    let neg16 = Expr::Const {
+        ty: Type::I64,
+        val: ConstVal::I64(-16),
+    };
+    let shift2 = Expr::Const {
+        ty: Type::I64,
+        val: ConstVal::I64(2),
+    };
+    let shifted = Expr::Binary {
+        op: BinaryOp::Shr,
+        ty: Type::I64,
+        lhs: Box::new(neg16),
+        rhs: Box::new(shift2),
+    };
+    kernel.body = vec![
+        Op::Store {
+            ty: MemType::I64,
+            ptr: Expr::LocalGet(0),
+            offset: 0,
+            align: 8,
+            val: shifted,
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(kernel);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "i64_ashr".into(),
+        workgroup_size: [1, 1, 1],
+    });
+    njvm_ir::verify_module(&m).unwrap();
+    let wgsl = compile_module_to_wgsl(&m, Some("i64_ashr")).unwrap();
+    assert!(
+        wgsl.contains("_ashr64("),
+        "expected _ashr64 call in WGSL:\n{wgsl}"
+    );
+    let spv = validate_wgsl("i64_ashr", &wgsl);
+
+    if !wgsl_lvp_e2e_part::lvp_dispatch::vulkan_available() {
+        if std::env::var("NJVM_REQUIRE_GPU_RT").as_deref() == Ok("1") {
+            panic!("NJVM_REQUIRE_GPU_RT=1 but Vulkan is unavailable");
+        }
+        return;
+    }
+    let mut heap = vec![0u8; 64];
+    let mut params = vec![0u8; 8];
+    params[0..4].copy_from_slice(&0u32.to_le_bytes());
+    wgsl_lvp_e2e_part::lvp_dispatch::dispatch_compute(
+        &spv,
+        "i64_ashr",
+        &mut heap,
+        &params,
+        (1, 1, 1),
+    )
+    .expect("lavapipe dispatch i64_ashr failed");
+    let got = i64::from_le_bytes(heap[0..8].try_into().unwrap());
+    assert_eq!(got, -4i64, "arithmetic right shift -16i64 >> 2 must be -4");
+}
+
+#[test]
+fn wgsl_cli_target_wgsl_smoke() {
+    let mut m = Module::with_target_layout(TargetLayout::gpu64());
+    let mut kernel = Function::new(vec![Type::Ptr], vec![], vec![]);
+    kernel.body = vec![
+        Op::Store {
+            ty: MemType::I32,
+            ptr: Expr::LocalGet(0),
+            offset: 0,
+            align: 4,
+            val: Expr::Const {
+                ty: Type::I32,
+                val: ConstVal::I32(42),
+            },
+        },
+        Op::Return { vals: vec![] },
+    ];
+    m.functions.push(kernel);
+    m.gpu_kernels.push(GpuKernel {
+        func_idx: 0,
+        name: "cli_smoke".into(),
+        workgroup_size: [1, 1, 1],
+    });
+    let nir = njvm_io::write_module(&m);
+    let dir = std::env::temp_dir().join(format!("njvm_wgsl_cli_smoke_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let nir_path = dir.join("smoke.nir");
+    let wgsl_path = dir.join("smoke.wgsl");
+    std::fs::write(&nir_path, &nir).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_njvm"))
+        .args([
+            "--target",
+            "wgsl",
+            "-o",
+            wgsl_path.to_str().unwrap(),
+            nir_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("failed to execute njvm --target wgsl");
+    assert!(
+        out.status.success(),
+        "njvm --target wgsl failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let wgsl = std::fs::read_to_string(&wgsl_path).unwrap();
+    validate_wgsl("cli_smoke", &wgsl);
+    let _ = std::fs::remove_dir_all(&dir);
 }

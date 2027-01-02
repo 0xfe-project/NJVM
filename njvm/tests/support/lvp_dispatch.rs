@@ -343,6 +343,7 @@ struct VkFenceCreateInfo {
 
 // ---------------- Dynamic loader ----------------
 
+#[cfg(unix)]
 unsafe fn load_lib() -> Option<*mut c_void> {
     use std::os::raw::c_int;
     extern "C" {
@@ -358,12 +359,23 @@ unsafe fn load_lib() -> Option<*mut c_void> {
     None
 }
 
+#[cfg(not(unix))]
+unsafe fn load_lib() -> Option<*mut c_void> {
+    None
+}
+
+#[cfg(unix)]
 unsafe fn load_sym(handle: *mut c_void, name: &str) -> *mut c_void {
     extern "C" {
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
     let cname = format!("{name}\0");
     dlsym(handle, cname.as_ptr() as *const c_char)
+}
+
+#[cfg(not(unix))]
+unsafe fn load_sym(_handle: *mut c_void, _name: &str) -> *mut c_void {
+    std::ptr::null_mut()
 }
 
 macro_rules! load_fn {
