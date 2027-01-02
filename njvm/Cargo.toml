@@ -13,6 +13,7 @@ aot-core = { path = "../aot-core" }
 tracked_alloc = { package = "njvm-tracked-alloc", path = "../tools/tracked-alloc" }
 wasmparser = "0.246.2"
 wat = "1.246.2"
+naga = { version = "26", features = ["wgsl-in", "spv-out"] }
 
 [features]
 default = ["gpu", "wasm", "cli"]

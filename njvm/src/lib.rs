@@ -9,6 +9,8 @@ pub mod gpu_embed;
 pub mod spirv;
 #[cfg(feature = "wasm")]
 pub mod wasm;
+#[cfg(feature = "gpu")]
+pub mod wgsl;
 pub use codegen_core::native::{NativeSsaFunction, NativeSsaModule};
 use codegen_core::{native, CodegenError, CompiledObject, TargetSpec};
 pub use codegen_core::{
