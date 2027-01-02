@@ -11,6 +11,7 @@ extern "C" {
 #define NJVM_GPU_DESC_MAGIC   0x4E4A4750u /* "NJGP" */
 #define NJVM_GPU_FORMAT_SPIRV 1u          /* Vulkan 1.2+ SPIR-V 1.5 */
 #define NJVM_GPU_FORMAT_MSL   2u          /* Apple Metal Shading Language 3.x */
+#define NJVM_GPU_FORMAT_WGSL  3u          /* WebGPU Shading Language, UTF-8, NUL-terminated (njvm::wasm embed) */
 
 #define NJVM_GPU_OK                  0
 #define NJVM_GPU_ERR_INVALID_ARG    -1
@@ -24,7 +25,7 @@ extern "C" {
 /* Embedded in .rodata.__njvm_gpu_<sym> as __njvm_gpu_desc_<sym> (40 bytes). */
 typedef struct njvm_gpu_desc {
     uint32_t magic;       /* NJVM_GPU_DESC_MAGIC */
-    uint32_t format;      /* NJVM_GPU_FORMAT_SPIRV or NJVM_GPU_FORMAT_MSL */
+    uint32_t format;      /* NJVM_GPU_FORMAT_SPIRV, NJVM_GPU_FORMAT_MSL, or NJVM_GPU_FORMAT_WGSL */
     uint64_t blob_len;    /* Shader byte length (excluding NUL for MSL) */
     int64_t  blob_offset; /* Byte offset from &desc to shader blob (40 when inline) */
     uint32_t wg_x;        /* Workgroup X dimension */
